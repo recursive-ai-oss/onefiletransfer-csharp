@@ -170,7 +170,8 @@ internal sealed class SigV4Request
             }
         }
 
-        string? payloadHash = headers["x-amz-content-sha256"];
+        // A presigned URL signs no body unless its signature also covers the header that says otherwise.
+        string? payloadHash = presigned && !names.Contains("x-amz-content-sha256", StringComparer.Ordinal) ? null : headers["x-amz-content-sha256"];
         if (payloadHash is null)
         {
             payloadHash = presigned

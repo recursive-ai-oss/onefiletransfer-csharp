@@ -244,13 +244,19 @@ public sealed partial class S3RequestHandler
         }
     }
 
+    // Parameters that SDKs add to presigned URLs besides the authentication ones.
+    private static bool IsSdkParameter(string name) =>
+        name is "x-id" or "x-amz-sdk-checksum-algorithm" or "x-amz-user-agent"
+        || name.StartsWith("X-Amz-", StringComparison.Ordinal)
+        || name.StartsWith(Checksum.HeaderPrefix, StringComparison.Ordinal);
+
     // A parameter the operation does not know could ask for something else entirely, such as ?tagging on a PUT, so it is
     // refused rather than ignored.
     private static void Allow(S3Query query, params ReadOnlySpan<string> names)
     {
         foreach ((string name, _) in query.All)
         {
-            if (name != "x-id" && !name.StartsWith("X-Amz-", StringComparison.Ordinal) && !names.Contains(name))
+            if (!IsSdkParameter(name) && !names.Contains(name))
             {
                 throw S3Error.NotImplemented("A query parameter of this request is not supported.");
             }

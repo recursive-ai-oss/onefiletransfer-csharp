@@ -1,6 +1,9 @@
+using System.Net;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Auditing;
+using RecursiveAI.OneFileTransfer.S3;
 using RecursiveAI.OneFileTransfer.Stores;
+using RecursiveAI.OneFileTransfer.Users;
 
 namespace OneFileTransfer.Tests;
 
@@ -196,7 +199,8 @@ public class S3ServerTests
                     {
                         string text = (await OkAsync(rig.SendAsync("alice", "GET",
                             $"/bkt?max-keys={size}&delimiter={Uri.EscapeDataString(delimiter)}" + (second ? "&list-type=2" : "") + next))).Text;
-                        List<string> page = [.. All(text, "Key"), .. All(text, "Prefix").Skip(1)];
+                        // Common prefixes are the Prefix elements inside CommonPrefixes; the request's own prefix comes before them.
+                        List<string> page = [.. All(text, "Key"), .. All(text, "CommonPrefixes><Prefix")];
                         Assert.True(page.Count <= size);
                         seen.AddRange(page.Order(StringComparer.Ordinal));
                         next = Between(text, "IsTruncated") == "true"
@@ -297,6 +301,33 @@ public class S3ServerTests
         (string head, _) = rig.Sign("alice", "PUT", "/dir/k", host: "bkt.s3.example.test:9000");
         await OkAsync(rig.RawAsync(head, "x"u8.ToArray()));
         Assert.True(await rig.ExistsAsync("alice/bkt/dir/k"));
+    }
+
+    [Fact]
+    public async Task ListenTakesUsersFromConfiguration()
+    {
+        var store = new MemoryFileStore();
+        await store.CreateDirectoryAsync(VirtualPath.Parse("erin"));
+        await store.CreateDirectoryAsync(VirtualPath.Parse("erin/bkt"));
+        StaticUserProvider users = StaticUserProvider.FromJson(
+            """{ "users": [ { "name": "erin", "accessKeys": [ { "accessKeyId": "TESTKEY", "secretAccessKey": "test-secret" } ] } ] }"""u8,
+            new Dictionary<string, Storage> { ["default"] = Storage.Custom(store) });
+        List<string> uploads = [];
+        await using S3Server server = S3Server.Listen(
+            0, tls: null, users, onUpload: (e, _) => { uploads.Add(e.Path.Value); return default; }, address: IPAddress.Loopback);
+        var client = new S3Client(new S3ClientSettings
+        {
+            Endpoint = new Uri($"http://127.0.0.1:{server.LocalEndPoint.Port}"),
+            AllowInsecureHttp = true,
+            Addressing = S3AddressingStyle.Path,
+            Credentials = AwsCredentialProviders.Static("TESTKEY", "test-secret"),
+            Region = "eu-west-1",
+        });
+
+        await client.PutObjectAsync("bkt", "a b", new byte[] { 1, 2, 3 });
+
+        Assert.Equal(3, (await client.HeadObjectAsync("bkt", "a b"))!.Length);
+        Assert.Equal(["/bkt/a b"], uploads);
     }
 
     [Fact]

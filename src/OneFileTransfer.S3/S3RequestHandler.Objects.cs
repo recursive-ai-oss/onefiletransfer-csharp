@@ -415,7 +415,7 @@ public sealed partial class S3RequestHandler
             {
                 await request.Session.CreateDirectoryAsync(directory, request.Aborted).ConfigureAwait(false);
             }
-            catch (PathConflictException) when (request.Session.User.Permissions != Permissions.None)
+            catch (PathConflictException)
             {
                 if (!await request.Session.DirectoryExistsAsync(directory, request.Aborted).ConfigureAwait(false))
                 {

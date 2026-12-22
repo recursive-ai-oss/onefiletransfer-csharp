@@ -13,6 +13,7 @@ using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.As2;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Http;
+using RecursiveAI.OneFileTransfer.S3;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Tls;
@@ -200,6 +201,35 @@ using (As2OutgoingMessage receipt = await received.CreateReceiptAsync())
 Require(uploaded.SequenceEqual(["/in/data.bin", "/parts"]), "events");
 Require(audited > 0, "audit");
 Require(await SftpSmoke.RunAsync(), "sftp round trip");
+
+// The S3 server, driven over loopback by the library's own client: single and multipart uploads, listing and download.
+var s3ServerStore = new MemoryFileStore();
+await s3ServerStore.CreateDirectoryAsync(VirtualPath.Parse("erin"));
+await s3ServerStore.CreateDirectoryAsync(VirtualPath.Parse("erin/smoke"));
+var keyUsers = new StaticUserProvider(
+[
+    new StaticUser("erin", Storage.Custom(s3ServerStore)) { AccessKeys = [new AccessKeyConfiguration { AccessKeyId = "SMOKEKEY", SecretAccessKey = "smoke-test-secret" }] },
+]);
+await using (S3Server s3Server = S3Server.Listen(0, tls: null, keyUsers, address: IPAddress.Loopback))
+{
+    var client = new S3Client(new S3ClientSettings
+    {
+        Endpoint = new Uri($"http://127.0.0.1:{s3Server.LocalEndPoint.Port}"),
+        AllowInsecureHttp = true,
+        Addressing = S3AddressingStyle.Path,
+        Credentials = AwsCredentialProviders.Static("SMOKEKEY", "smoke-test-secret"),
+        Region = "us-east-1",
+    });
+    await client.PutObjectAsync("smoke", "a b", new byte[] { 1, 2, 3 });
+    string upload = await client.CreateMultipartUploadAsync("smoke", "parts");
+    UploadPart part = await client.UploadPartAsync("smoke", "parts", upload, 1, new byte[] { 4, 5 });
+    await client.CompleteMultipartUploadAsync("smoke", "parts", upload, [part]);
+    Require((await client.ListObjectsAsync("smoke")).Items.Select(static i => i.Key).SequenceEqual(["a b", "parts"]), "s3 server listing");
+    await using Stream body = await client.GetObjectAsync("smoke", "a b");
+    var received = new MemoryStream();
+    await body.CopyToAsync(received);
+    Require(received.ToArray().SequenceEqual(new byte[] { 1, 2, 3 }), "s3 server round trip");
+}
 
 // The S3 client: signing and reading a listing, answered without a network.
 var s3 = new S3Client(new S3ClientSettings
