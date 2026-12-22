@@ -1,7 +1,5 @@
 using System.Net.Security;
-using System.Runtime.Versioning;
 using System.Security.Authentication;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace RecursiveAI.OneFileTransfer.Tls;
@@ -50,10 +48,10 @@ public sealed class TlsSettings : IDisposable
             throw new ArgumentException("The certificate has no private key.", nameof(certificate));
         }
 
-        if (OperatingSystem.IsWindows() && HasMemoryOnlyKey(certificate))
+        if (OperatingSystem.IsWindows() && TlsCertificates.HasMemoryOnlyKey(certificate))
         {
             _given = certificate;
-            certificate = WithStoredKey(certificate);
+            certificate = TlsCertificates.WithStoredKey(certificate);
         }
 
         Certificate = certificate;
@@ -162,37 +160,6 @@ public sealed class TlsSettings : IDisposable
             {
                 intermediate.Dispose();
             }
-        }
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static bool HasMemoryOnlyKey(X509Certificate2 certificate)
-    {
-        using RSA? rsa = certificate.GetRSAPrivateKey();
-        using ECDsa? ec = certificate.GetECDsaPrivateKey();
-        return rsa is RSACng { Key.IsEphemeral: true } || ec is ECDsaCng { Key.IsEphemeral: true };
-    }
-
-    private static X509Certificate2 WithStoredKey(X509Certificate2 certificate)
-    {
-        try
-        {
-            byte[] pkcs12 = certificate.Export(X509ContentType.Pkcs12);
-            try
-            {
-                return X509CertificateLoader.LoadPkcs12(pkcs12, null);
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(pkcs12);
-            }
-        }
-        catch (CryptographicException e)
-        {
-            throw new ArgumentException(
-                "Windows cannot serve TLS with a private key that is only in memory, and this one cannot be exported to be stored.",
-                nameof(certificate),
-                e);
         }
     }
 

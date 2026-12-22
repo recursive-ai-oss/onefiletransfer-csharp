@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Linq;
@@ -21,6 +22,11 @@ internal sealed class Http1Connection
     private CancellationTokenSource? _idleWait;
     private readonly CancellationTokenSource _aborted;
     private CancellationTokenSource? _writeTimer;
+    private readonly Lock _watchLock = new();
+    private bool _handling;
+
+    // Seconds the peer may still keep us waiting to send; what it takes earns more.
+    private double _sendAllowance;
     private Stream _stream = Stream.Null;
 
     public Http1Connection(HttpServer server, Socket socket, IDisposable lease, IPEndPoint? remote)
@@ -31,6 +37,7 @@ internal sealed class Http1Connection
         _aborted = CancellationTokenSource.CreateLinkedTokenSource(server.Aborting);
         RemoteEndPoint = remote;
         LocalEndPoint = (IPEndPoint?)socket.LocalEndPoint;
+        _sendAllowance = server.Settings.Host.Limits.ResponseGracePeriod.TotalSeconds;
     }
 
     public HttpServer Server { get; }
@@ -88,7 +95,17 @@ internal sealed class Http1Connection
                 options.ApplicationProtocols = [SslApplicationProtocol.Http11];
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(_aborted.Token, Server.Stopping);
                 handshake.CancelAfter(Limits.LoginTimeout);
-                await secured.AuthenticateAsServerAsync(options, handshake.Token).ConfigureAwait(false);
+                try
+                {
+                    await secured.AuthenticateAsServerAsync(options, handshake.Token).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is AuthenticationException or IOException or OperationCanceledException
+                    && !_aborted.IsCancellationRequested && !Server.Stopping.IsCancellationRequested)
+                {
+                    Server.Settings.Host.ReportHandshakeFailure(new TransferConnection(Server.Settings.Protocol, RemoteEndPoint, isEncrypted: false), e);
+                    throw;
+                }
+
                 IsEncrypted = true;
                 ClientCertificate = secured.RemoteCertificate as X509Certificate2;
             }
@@ -139,6 +156,34 @@ internal sealed class Http1Connection
     /// <summary>Called when reading or writing fails.</summary>
     public void Fail() => _aborted.Cancel();
 
+    /// <summary>
+    /// While a handler that has all of the request is busy, reads ahead so that a peer that leaves is noticed. What arrives is
+    /// kept for the next request. A peer that only stops sending cannot be told from one that has gone.
+    /// </summary>
+    public void WatchForPeer()
+    {
+        lock (_watchLock)
+        {
+            if (_handling)
+            {
+                Input.ReadAhead(PeerGone, _aborted.Token);
+            }
+        }
+    }
+
+    private void PeerGone()
+    {
+        try
+        {
+            // Not Cancel, which would run the handler's continuations inside this read.
+            _ = _aborted.CancelAsync();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The connection is already closed.
+        }
+    }
+
     public async ValueTask WriteAsync(ReadOnlyMemory<byte> data)
     {
         try
@@ -153,14 +198,37 @@ internal sealed class Http1Connection
 
                 // In slices, so that the timeout measures a stalled peer and not a large write.
                 int count = Math.Min(data.Length, WriteSlice);
-                _writeTimer.CancelAfter(Limits.IdleTimeout);
+                TimeSpan timeout = Limits.IdleTimeout;
+                int rate = Limits.MinResponseBytesPerSecond;
+                double earned = rate > 0 ? (double)count / rate : 0;
+                if (rate > 0 && (timeout == Timeout.InfiniteTimeSpan || _sendAllowance + earned < timeout.TotalSeconds))
+                {
+                    timeout = TimeSpan.FromSeconds(Math.Max(0, _sendAllowance + earned));
+                }
+
+                _writeTimer.CancelAfter(timeout);
+                long started = Stopwatch.GetTimestamp();
                 await _stream.WriteAsync(data[..count], _writeTimer.Token).ConfigureAwait(false);
                 _writeTimer.CancelAfter(Timeout.InfiniteTimeSpan);
+
+                // Not capped: the operating system takes a burst into its buffer and then nothing for as long as a slow peer
+                // needs to drain it, which only what was earned over the whole connection covers.
+                if (rate > 0)
+                {
+                    _sendAllowance += earned - Stopwatch.GetElapsedTime(started).TotalSeconds;
+                }
+
                 data = data[count..];
             }
         }
         catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
         {
+            // Too slow: reset, so that what is buffered is dropped and cannot pass for a whole response.
+            if (_writeTimer is { IsCancellationRequested: true } && !_aborted.IsCancellationRequested)
+            {
+                Abort();
+            }
+
             Fail();
             throw new TransferProtocolException("The peer stopped receiving the response.", e);
         }
@@ -266,7 +334,31 @@ internal sealed class Http1Connection
     {
         try
         {
-            await Server.Settings.Handler(exchange).ConfigureAwait(false);
+            Task handled = Server.Settings.Handler(exchange);
+            if (!handled.IsCompleted)
+            {
+                lock (_watchLock)
+                {
+                    _handling = true;
+                }
+
+                if (exchange.HasWholeRequest)
+                {
+                    WatchForPeer();
+                }
+            }
+
+            try
+            {
+                await handled.ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_watchLock)
+                {
+                    _handling = false;
+                }
+            }
         }
         catch (Exception e)
         {

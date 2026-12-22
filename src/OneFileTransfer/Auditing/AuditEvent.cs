@@ -32,11 +32,17 @@ public enum AuditAction
     /// <summary>Parsing a path the peer sent.</summary>
     ResolvePath,
 
-    /// <summary>A new connection.</summary>
+    /// <summary>A new connection, or a data connection a protocol opens beside it.</summary>
     Connect,
 
     /// <summary>An application event handler.</summary>
     Handler,
+
+    /// <summary>
+    /// A TLS handshake that failed. <see cref="AuditEvent.Detail"/> says why. Their number is limited; see
+    /// <see cref="Limits.TransferLimits.MaxHandshakeReportsPerMinute"/>.
+    /// </summary>
+    Handshake,
 }
 
 /// <summary>How it went.</summary>
@@ -94,6 +100,8 @@ public sealed record AuditEvent
     /// <summary>Bytes transferred.</summary>
     public long Bytes { get; init; }
 
-    /// <summary>A short fixed explanation or the kind of failure.</summary>
+    /// <summary>
+    /// A short explanation or the kind of failure. For a failed handshake it includes the platform's error text.
+    /// </summary>
     public string? Detail { get; init; }
 }

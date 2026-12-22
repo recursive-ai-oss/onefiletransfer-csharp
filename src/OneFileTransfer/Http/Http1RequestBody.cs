@@ -37,6 +37,9 @@ internal sealed class Http1RequestBody : Stream
     /// <summary>The client is still waiting to be told to send.</summary>
     public bool ContinuePending { get; private set; }
 
+    /// <summary>Whether all of the body has been read.</summary>
+    public bool IsComplete => _done;
+
     /// <summary>Something has tried to read.</summary>
     public bool Touched { get; private set; }
 
@@ -101,6 +104,11 @@ internal sealed class Http1RequestBody : Stream
         {
             timer.CancelAfter(timeout);
             count = await ReadFramedAsync(buffer, timer.Token).ConfigureAwait(false);
+            if (_done)
+            {
+                _connection.WatchForPeer();
+            }
+
             return count;
         }
         catch (TransferProtocolException e)

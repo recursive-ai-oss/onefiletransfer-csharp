@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using RecursiveAI.OneFileTransfer.Tls;
 
 namespace RecursiveAI.OneFileTransfer.Ftp.Client;
 
@@ -457,7 +458,7 @@ internal sealed class FtpConnection : IAsyncDisposable
             TargetHost = SpellHost(TargetHost),
             EnabledSslProtocols = _settings.TlsProtocols,
             CertificateRevocationCheckMode = _settings.CertificateRevocationCheck, // A custom chain policy carries its own.
-            ClientCertificates = _settings.ClientCertificates,
+            ClientCertificates = TlsCertificates.ForClient(_settings.ClientCertificates),
             AllowRenegotiation = false,
         };
         if (_settings.AcceptAnyCertificate)

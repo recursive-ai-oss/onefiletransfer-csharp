@@ -21,6 +21,8 @@ All limits are on by default and set in one place, shared by the protocol server
 | HTTP header and trailer fields / time for the header | 100 / 30 s |
 | HTTP request body, slowest rate / grace period | 240 bytes per second / 30 s |
 | HTTP unread request body dropped to keep a connection | 1 MiB |
+| HTTP response, slowest rate / grace period | 240 bytes per second / 30 s |
+| Failed TLS handshakes recorded per minute, one per address | 20 |
 | Time to log in / idle time | 1 min / 5 min |
 | Memory target capacity | 256 MiB |
 
@@ -32,3 +34,7 @@ first, is not closed; if no other can be, the new one is refused.
 ## Login back-off
 
 After the free failures, each further one doubles the wait. While waiting, attempts are refused without the credential being checked. Once an address has a failure, attempts still in progress count against the free ones, so parallel connections gain no extra guesses. A successful login does not clear the count. Over SFTP, the public keys a connection offers in vain count together as one failure, and not at all if it then logs in. An IPv6 /64 counts as one address. The per-name figure slows guessing spread over many addresses; its wait is kept short because anyone can trigger it.
+
+## HTTP response rate
+
+A response has to be taken at 240 bytes per second or better once 30 seconds of waiting are used up, or the connection is reset. These are the figures used for request bodies, and the rate is also the documented default of ASP.NET Core's Kestrel for responses: far below any link a person would use (a 56 kbit/s modem carries about 7 kB a second), so it only removes peers that are not really receiving. Only time spent waiting for the peer counts, over the whole connection, and bytes the operating system has accepted into its buffers count as taken. So a fast start earns time, and with large buffers a peer that stops reading altogether is usually closed by the idle timeout (5 minutes for one write) before the rate runs out. Raise `MinResponseBytesPerSecond` to be stricter. Hosting on Kestrel uses Kestrel's limits instead.

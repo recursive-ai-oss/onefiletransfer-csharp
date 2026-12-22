@@ -50,7 +50,11 @@ Limits on headers, body rate and unread bodies belong to the carrying server: un
 - A body the handler did not read is dropped, up to 1 MiB, to keep the connection; a longer one closes it.
 - Closing while the peer may still be sending stops sending first and reads on for up to 2 seconds, so the reply is not
   lost to a reset.
-- A response cut short (a handler failure after the start, or fewer bytes than declared) resets the connection.
+- A response cut short (a handler failure after the start, fewer bytes than declared, or a peer too slow to take it) resets the connection.
+- `Aborted` is cancelled when the peer leaves while a handler is busy and the whole request has been read: the server
+  reads ahead, and what arrives is kept for the next request. A peer that closes only its sending side cannot be told
+  from one that has gone, so it gets no response from a handler that had to wait for something. It is not noticed while
+  part of the request body is unread (the next read finds out), or after the peer has already sent a further request.
 - Stopping closes idle connections, lets requests in progress finish and closes each after its response; cancelling the
   stop cuts them off.
 
@@ -71,19 +75,27 @@ Each of these is answered and the connection closed, so that no later bytes are 
 | A header or body that is too slow | 408 |
 | Another `Expect` value / HTTP version / `CONNECT` | 417 / 505 / 501 |
 
+## Failed TLS handshakes
+
+A handshake that fails, or does not finish within the login timeout, is recorded as a `Handshake` audit event with the
+peer and the platform's reason (see [events](events-and-commits.md#audit)). A client that rejects the server's certificate
+shows up only if it does so during the handshake. Clients that check afterwards, curl 8.18.0 and .NET's `SslStream` on
+Linux among them, finish the handshake and close, which the server cannot tell from a client with nothing to ask.
+
 ## TLS certificates on Windows
 
 This applies to every protocol that uses `TlsSettings`.
 
 - Windows cannot use a private key that exists only in memory, as `X509Certificate2.CreateFromPem` and `CertificateRequest.CreateSelfSigned` make. `TlsSettings` reloads such a server certificate through PKCS#12, which keeps the key in the user's key storage until the settings are disposed.
-- The same limit holds for a certificate a .NET client presents: load it from PKCS#12.
+- The same limit holds for a certificate a .NET client presents. The FTP and WebDAV clients reload an in-memory one by
+  themselves (`TlsCertificates.ForClient` does the same for your own `SslStream` or `HttpClient`).
 - Client certificates work with a curl built on LibreSSL (8.24.0, PEM or PKCS#12 files). The curl that comes with Windows (8.23.0) and with Git for Windows (8.11.0) use the Windows TLS stack, which refused a certificate given as a PKCS#12 file (`SEC_E_UNKNOWN_CREDENTIALS`) before connecting. A certificate from the Windows certificate store was not tried.
 
 ## Limits
 
 From `TransferLimits`: connections in all and per address, header bytes (32 KiB) and count (100), header time (30 s, also
 the wait for a connection's first request), idle time between requests and for a stalled write (5 min), body rate (240
-bytes per second after 30 s of grace, counting only time spent waiting), unread body (1 MiB) and the TLS handshake (the
+bytes per second after 30 s of grace, counting only time spent waiting), response rate (the same figures), unread body (1 MiB) and the TLS handshake (the
 login timeout, 1 min). The server does not cap body size: storage limits files, and `ReadRequestDocumentAsync` limits
 documents.
 

@@ -6,6 +6,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- Server safeguards an operator can see and set: failed TLS handshakes and refused FTP data connections in the audit records, a minimum response rate on the HTTP server, and cancellation of HTTP requests whose client has gone.
 - Sample programs for each common job: servers for FTPS, SFTP, WebDAV, S3 and AS2, per-user S3 storage, refusing an upload, and pulling files over FTPS or SFTP.
 - The HTTP servers close the longest-idle connection of an address at the connection limit, so that the Windows WebDAV client, which opens many, keeps working.
 - A WebDAV server (classes 1 and 2, with locks and quota properties) over any storage target.
