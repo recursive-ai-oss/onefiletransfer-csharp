@@ -10,6 +10,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/OneFileTransfer.AotSmoke.csproj" />
+    <Project Path="tests/Interop/Ftp/OneFileTransfer.Interop.Ftp.csproj" />
     <Project Path="tests/OneFileTransfer.Tests/OneFileTransfer.Tests.csproj" />
   </Folder>
   <Folder Name="/fuzz/">

@@ -18,6 +18,7 @@
 !/src/
 !/tests/
 !/fuzz/
+!/tools/
 !/docs/
 
 bin/

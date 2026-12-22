@@ -8,4 +8,8 @@
     <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(LibName).Tests" />
+  </ItemGroup>
+
 </Project>
