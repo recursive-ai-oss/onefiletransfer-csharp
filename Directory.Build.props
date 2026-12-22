@@ -1,0 +1,57 @@
+<Project>
+
+  <PropertyGroup Label="Name">
+    <!-- The one place the project name lives. Project folders are $(LibName) plus the add-on. -->
+    <LibName>OneFileTransfer</LibName>
+    <!-- NuGet package IDs and assembly names carry the publisher prefix; this is the only place it is written. -->
+    <PackagePrefix>RecursiveAI.</PackagePrefix>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Output">
+    <!-- Build output stays out of the source folders. Set ONEFILETRANSFER_ARTIFACTS to choose where; the default is artifacts/ at
+         the repository root, which .gitignore covers. -->
+    <ArtifactsPath Condition="'$(ONEFILETRANSFER_ARTIFACTS)' != ''">$(ONEFILETRANSFER_ARTIFACTS)</ArtifactsPath>
+    <ArtifactsPath Condition="'$(ONEFILETRANSFER_ARTIFACTS)' == ''">$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Optional packages">
+    <!-- The SFTP package builds on OneSsh. It is left empty and unpacked unless this is true. -->
+    <IncludeSftp Condition="'$(IncludeSftp)' == ''">false</IncludeSftp>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Language and analysis">
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- Safe, bounds-checked C# throughout: no pointers. -->
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <Deterministic>true</Deterministic>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Package metadata">
+    <Authors>Recursive AI, LLC</Authors>
+    <Company>Recursive AI, LLC</Company>
+    <Copyright>Copyright (c) Recursive AI, LLC</Copyright>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <!-- The one place the package version lives. Every package shares it. -->
+    <Version>1.0.0</Version>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/recursive-ai-oss/onefiletransfer-csharp</RepositoryUrl>
+    <PackageProjectUrl>https://recursiveai.org/onefiletransfer/</PackageProjectUrl>
+  </PropertyGroup>
+
+  <ItemGroup Label="Global usings">
+    <Using Include="System" />
+    <Using Include="System.Collections.Generic" />
+    <Using Include="System.IO" />
+    <Using Include="System.Threading" />
+    <Using Include="System.Threading.Tasks" />
+  </ItemGroup>
+
+</Project>

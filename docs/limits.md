@@ -1,0 +1,26 @@
+# Limits
+
+All limits are on by default and set in one place, shared by the protocol servers that use it.
+
+| Limit | Default |
+|---|---|
+| Connections, all / per address | 1024 / 64 |
+| Sessions per user | 64 |
+| Open transfers per session | 64 |
+| Failed logins before waiting, per address / per user name | 5 / 50 |
+| Logins in progress per address | 16 |
+| Back-off, first / longest per address / longest per name | 1 s / 15 min / 1 min |
+| Failures forgotten after | 15 min without another |
+| User name length | 256 |
+| File size | 16 GiB |
+| Listing page / entries per enumeration, recursive delete or copy | 1000 / 100 000 |
+| Pending multipart and suspended uploads per user | 1000 |
+| Parts per upload | 10 000 |
+| Quota recount interval | 10 min |
+| Command line / request headers / request document | 8 KiB / 32 KiB / 1 MiB |
+| Time to log in / idle time | 1 min / 5 min |
+| Memory target capacity | 256 MiB |
+
+## Login back-off
+
+After the free failures, each further one doubles the wait. While waiting, attempts are refused without the credential being checked. Once an address has a failure, attempts still in progress count against the free ones, so parallel connections gain no extra guesses. A successful login does not clear the count. An IPv6 /64 counts as one address. The per-name figure slows guessing spread over many addresses; its wait is kept short because anyone can trigger it.

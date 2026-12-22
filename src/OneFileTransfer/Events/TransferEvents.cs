@@ -1,0 +1,158 @@
+using RecursiveAI.OneFileTransfer.Stores;
+
+namespace RecursiveAI.OneFileTransfer.Events;
+
+/// <summary>
+/// The application's hooks. Notifications are awaited after the action has happened and before the peer gets its reply; an
+/// exception from one does not undo or fail the action, and goes to <see cref="OnHandlerError"/> and the audit sink.
+/// </summary>
+public sealed class TransferEvents
+{
+    /// <summary>
+    /// Runs when an upload has arrived completely and before it becomes visible. Return false, or throw
+    /// <see cref="UploadRejectedException"/>, to discard it. Any other exception discards it too. Renames and copies of files
+    /// already stored do not run it.
+    /// </summary>
+    public Func<PreCommitEvent, CancellationToken, ValueTask<bool>>? PreCommit { get; init; }
+
+    /// <summary>A complete upload was committed. Raised once per upload, and never for one that was aborted or rejected.</summary>
+    public Func<UploadEvent, CancellationToken, ValueTask>? OnUpload { get; init; }
+
+    /// <summary>The protocol reported a download as complete.</summary>
+    public Func<DownloadEvent, CancellationToken, ValueTask>? OnDownload { get; init; }
+
+    /// <summary>A file or directory was deleted. A recursive delete raises one event, for the directory.</summary>
+    public Func<DeleteEvent, CancellationToken, ValueTask>? OnDelete { get; init; }
+
+    /// <summary>A file or directory was renamed. One event, however the store did it.</summary>
+    public Func<RenameEvent, CancellationToken, ValueTask>? OnRename { get; init; }
+
+    /// <summary>A user logged in. Not raised per request by HTTP protocols.</summary>
+    public Func<LoginEvent, CancellationToken, ValueTask>? OnLogin { get; init; }
+
+    /// <summary>Receives exceptions thrown by the notification handlers and the audit sink.</summary>
+    public Action<Exception>? OnHandlerError { get; init; }
+}
+
+/// <summary>Who did something, and over what connection.</summary>
+public abstract class TransferEvent
+{
+    private protected TransferEvent(User user, TransferConnection connection)
+    {
+        User = user;
+        Connection = connection;
+    }
+
+    /// <summary>The user.</summary>
+    public User User { get; }
+
+    /// <summary>The connection.</summary>
+    public TransferConnection Connection { get; }
+}
+
+/// <summary>An upload awaiting the application's approval.</summary>
+public sealed class PreCommitEvent : TransferEvent
+{
+    private readonly Func<CancellationToken, ValueTask<Stream>> _open;
+
+    internal PreCommitEvent(User user, TransferConnection connection, VirtualPath path, long length, Func<CancellationToken, ValueTask<Stream>> open)
+        : base(user, connection)
+    {
+        Path = path;
+        Length = length;
+        _open = open;
+    }
+
+    /// <summary>Where the file is going, relative to the user's root.</summary>
+    public VirtualPath Path { get; }
+
+    /// <summary>Its size.</summary>
+    public long Length { get; }
+
+    /// <summary>Opens the uploaded content. Dispose the stream before returning.</summary>
+    public ValueTask<Stream> OpenReadAsync(CancellationToken cancellationToken = default) => _open(cancellationToken);
+}
+
+/// <summary>A committed upload.</summary>
+public sealed class UploadEvent : TransferEvent
+{
+    internal UploadEvent(User user, TransferConnection connection, FileEntry entry)
+        : base(user, connection) => Entry = entry;
+
+    /// <summary>The file, with its path relative to the user's root.</summary>
+    public FileEntry Entry { get; }
+
+    /// <summary>The path relative to the user's root.</summary>
+    public VirtualPath Path => Entry.Path;
+
+    /// <summary>
+    /// Opens the stored file. It is read from the store at the time of the call, so a later upload to the same path is what you
+    /// get.
+    /// </summary>
+    public ValueTask<Stream> OpenReadAsync(CancellationToken cancellationToken = default) =>
+        User.Store.OpenReadAsync(User.Root.Combine(Path), ByteRange.All, cancellationToken);
+}
+
+/// <summary>A completed download.</summary>
+public sealed class DownloadEvent : TransferEvent
+{
+    internal DownloadEvent(User user, TransferConnection connection, FileEntry entry, long bytes)
+        : base(user, connection)
+    {
+        Entry = entry;
+        BytesRead = bytes;
+    }
+
+    /// <summary>The file, with its path relative to the user's root.</summary>
+    public FileEntry Entry { get; }
+
+    /// <summary>The bytes read from the store for the peer, which for a ranged download is less than the file.</summary>
+    public long BytesRead { get; }
+}
+
+/// <summary>A deletion.</summary>
+public sealed class DeleteEvent : TransferEvent
+{
+    internal DeleteEvent(User user, TransferConnection connection, VirtualPath path, bool isDirectory)
+        : base(user, connection)
+    {
+        Path = path;
+        IsDirectory = isDirectory;
+    }
+
+    /// <summary>What was deleted.</summary>
+    public VirtualPath Path { get; }
+
+    /// <summary>True for a directory.</summary>
+    public bool IsDirectory { get; }
+}
+
+/// <summary>A rename or move.</summary>
+public sealed class RenameEvent : TransferEvent
+{
+    internal RenameEvent(User user, TransferConnection connection, VirtualPath path, VirtualPath newPath, bool isDirectory)
+        : base(user, connection)
+    {
+        Path = path;
+        NewPath = newPath;
+        IsDirectory = isDirectory;
+    }
+
+    /// <summary>The old path.</summary>
+    public VirtualPath Path { get; }
+
+    /// <summary>The new path.</summary>
+    public VirtualPath NewPath { get; }
+
+    /// <summary>True for a directory.</summary>
+    public bool IsDirectory { get; }
+}
+
+/// <summary>A login.</summary>
+public sealed class LoginEvent : TransferEvent
+{
+    internal LoginEvent(User user, TransferConnection connection)
+        : base(user, connection)
+    {
+    }
+}

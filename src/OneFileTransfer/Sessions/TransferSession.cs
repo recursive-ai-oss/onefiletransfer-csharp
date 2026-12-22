@@ -1,0 +1,862 @@
+using System.Runtime.CompilerServices;
+using RecursiveAI.OneFileTransfer.Auditing;
+using RecursiveAI.OneFileTransfer.Events;
+using RecursiveAI.OneFileTransfer.Stores;
+
+namespace RecursiveAI.OneFileTransfer.Sessions;
+
+/// <summary>The space a user occupies.</summary>
+/// <param name="UsedBytes">Bytes in the committed files under the user's root.</param>
+/// <param name="QuotaBytes">The quota, or null when there is none.</param>
+public readonly record struct SpaceUsage(long UsedBytes, long? QuotaBytes);
+
+/// <summary>
+/// One authenticated user's view of their storage, and the only way a protocol front end reaches it. Paths are relative to the
+/// user's root. Every operation checks the user's permissions and quota, and reports failures as
+/// <see cref="FileTransferException"/> types. Operations may run concurrently. Disposing discards unfinished uploads.
+/// </summary>
+public sealed partial class TransferSession : IAsyncDisposable
+{
+    private readonly Lock _lock = new();
+    private readonly HashSet<IAsyncDisposable> _transfers = [];
+    private bool _disposed;
+
+    internal TransferSession(TransferHost host, User user, TransferConnection connection)
+    {
+        Host = host;
+        User = user;
+        Connection = connection;
+        Ledger = host.LedgerFor(user);
+    }
+
+    /// <summary>The user.</summary>
+    public User User { get; }
+
+    /// <summary>The connection.</summary>
+    public TransferConnection Connection { get; }
+
+    /// <summary>True when <see cref="ResumeUploadAsync"/> and <see cref="FileUpload.SuspendAsync"/> can work.</summary>
+    public bool SupportsResume => User.Store is IResumableFileStore;
+
+    internal TransferHost Host { get; }
+
+    internal UsageLedger Ledger { get; }
+
+    private IFileStore Store => User.Store;
+
+    /// <summary>
+    /// Resolves what the peer sent against its working directory, auditing a refused path. See <see cref="VirtualPath.Resolve"/>.
+    /// </summary>
+    /// <exception cref="PermissionDeniedException">The path is not allowed.</exception>
+    public VirtualPath Resolve(VirtualPath currentDirectory, string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        try
+        {
+            return currentDirectory.Resolve(path);
+        }
+        catch (PermissionDeniedException e)
+        {
+            Host.Audit(Connection, AuditAction.ResolvePath, AuditOutcome.Denied, User.Name, path, detail: e.Message);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Parses a literal relative name from the peer, such as an object key or a received file name, auditing a refused one. See
+    /// <see cref="VirtualPath.ParseRelative"/>.
+    /// </summary>
+    /// <exception cref="PermissionDeniedException">The name is not allowed.</exception>
+    public VirtualPath ResolveName(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        try
+        {
+            return VirtualPath.ParseRelative(name);
+        }
+        catch (PermissionDeniedException e)
+        {
+            Host.Audit(Connection, AuditAction.ResolvePath, AuditOutcome.Denied, User.Name, name, detail: e.Message);
+            throw;
+        }
+    }
+
+    /// <summary>The entry at a path, or null. Needs <see cref="Permissions.Read"/> or <see cref="Permissions.List"/>.</summary>
+    public async ValueTask<FileEntry?> StatAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        DemandAny(Permissions.Read | Permissions.List, AuditAction.Access, path);
+        return await FindAsync(path, AuditAction.Access, path, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whether a directory exists, for changing the working directory. Any permission at all is enough, so that a user who may
+    /// only upload can still enter the directory to upload into.
+    /// </summary>
+    public async ValueTask<bool> DirectoryExistsAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        DemandAny(Permissions.All, AuditAction.Access, path);
+        return (await FindAsync(path, AuditAction.Access, path, cancellationToken).ConfigureAwait(false))?.IsDirectory == true;
+    }
+
+    /// <summary>
+    /// One page of a directory, at most <see cref="Limits.TransferLimits.MaxListPageSize"/> entries. Needs
+    /// <see cref="Permissions.List"/>.
+    /// </summary>
+    /// <exception cref="PathNotFoundException">There is no such directory.</exception>
+    public async ValueTask<ListPage> ListAsync(VirtualPath directory, ListRequest? request = null, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.List, AuditAction.Access, directory);
+        request ??= new ListRequest();
+        request = request with { PageSize = Math.Clamp(request.PageSize, 1, Host.Limits.MaxListPageSize) };
+        return await ListCoreAsync(directory, request, AuditAction.Access, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>A whole directory, page by page. Needs <see cref="Permissions.List"/>.</summary>
+    /// <exception cref="LimitExceededException">There are more than <see cref="Limits.TransferLimits.MaxListEntries"/> entries.</exception>
+    public async IAsyncEnumerable<FileEntry> EnumerateAsync(VirtualPath directory, bool recursive = false, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.List, AuditAction.Access, directory);
+        await foreach (FileEntry entry in WalkAsync(directory, recursive, AuditAction.Access, cancellationToken).ConfigureAwait(false))
+        {
+            yield return entry;
+        }
+    }
+
+    /// <summary>Starts a download. Needs <see cref="Permissions.Read"/>.</summary>
+    /// <exception cref="PathNotFoundException">There is no such file.</exception>
+    public async ValueTask<FileDownload> OpenDownloadAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Read, AuditAction.Download, path);
+        FileEntry? entry = await FindAsync(path, AuditAction.Download, path, cancellationToken).ConfigureAwait(false);
+        if (entry is null || entry.IsDirectory)
+        {
+            throw new PathNotFoundException("No such file.");
+        }
+
+        var download = new FileDownload(this, entry);
+        await TrackAsync(download).ConfigureAwait(false);
+        Audit(AuditAction.Download, AuditOutcome.Started, path);
+        return download;
+    }
+
+    /// <summary>Starts an upload. Needs <see cref="Permissions.Write"/>.</summary>
+    /// <exception cref="PathNotFoundException">The parent directory does not exist.</exception>
+    /// <exception cref="PathConflictException">A directory has that name, or a file does and overwriting was not asked for.</exception>
+    public async ValueTask<FileUpload> OpenUploadAsync(VirtualPath path, UploadOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options ??= new UploadOptions();
+        Demand(Permissions.Write, AuditAction.Upload, path);
+        FileEntry? existing = await CheckDestinationAsync(path, options, cancellationToken).ConfigureAwait(false);
+        long keep = options.Append ? existing?.Length ?? 0 : options.RestartAt ?? 0;
+        if (keep < 0 || keep > (existing?.Length ?? 0))
+        {
+            throw new TransferProtocolException("The restart position is beyond the end of the file.");
+        }
+
+        if (User.QuotaBytes is not null)
+        {
+            await CountUsageAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        VirtualPath storePath = StorePath(path);
+        await DiscardSuspendedAsync(storePath, cancellationToken).ConfigureAwait(false);
+        IFileUpload inner = await StoreCallAsync(
+            () => Store.BeginWriteAsync(storePath, WriteOptions(options), cancellationToken),
+            AuditAction.Upload,
+            path).ConfigureAwait(false);
+        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, 0) { ExpectedLength = options.ExpectedLength };
+        await TrackAsync(upload).ConfigureAwait(false);
+        Audit(AuditAction.Upload, AuditOutcome.Started, path);
+        if (keep > 0)
+        {
+            try
+            {
+                await CopyKeptAsync(storePath, keep, upload, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await upload.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        return upload;
+    }
+
+    /// <summary>The length of the suspended upload for a path, or null. Needs <see cref="Permissions.Write"/>.</summary>
+    public async ValueTask<long?> GetResumeLengthAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Write, AuditAction.Upload, path);
+        return Store is IResumableFileStore store
+            ? await StoreCallAsync(() => store.GetSuspendedLengthAsync(StorePath(path), cancellationToken), AuditAction.Upload, path).ConfigureAwait(false)
+            : null;
+    }
+
+    /// <summary>
+    /// Continues a suspended upload, or returns null. Carry on from <see cref="FileUpload.Length"/>. Needs
+    /// <see cref="Permissions.Write"/>.
+    /// </summary>
+    /// <param name="path">The destination.</param>
+    /// <param name="expectedLength">As <see cref="UploadOptions.ExpectedLength"/>, counting only the bytes still to come.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    public async ValueTask<FileUpload?> ResumeUploadAsync(VirtualPath path, long? expectedLength = null, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Write, AuditAction.Upload, path);
+        if (Store is not IResumableFileStore store)
+        {
+            return null;
+        }
+
+        FileEntry? existing = await FindAsync(path, AuditAction.Upload, path, cancellationToken).ConfigureAwait(false);
+        if (User.QuotaBytes is not null)
+        {
+            await CountUsageAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        VirtualPath storePath = StorePath(path);
+        IResumableUpload? inner = await StoreCallAsync(() => store.ResumeWriteAsync(storePath, cancellationToken), AuditAction.Upload, path).ConfigureAwait(false);
+        if (inner is null)
+        {
+            return null;
+        }
+
+        long charge = 0;
+        lock (Ledger.SyncRoot)
+        {
+            if (Ledger.Suspended.Remove(storePath, out (string UserName, long Charge) kept))
+            {
+                charge = kept.Charge;
+            }
+        }
+
+        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, charge) { ExpectedLength = expectedLength };
+        await TrackAsync(upload).ConfigureAwait(false);
+        Audit(AuditAction.Upload, AuditOutcome.Started, path, detail: "resumed");
+        return upload;
+    }
+
+    /// <summary>Creates a directory. Needs <see cref="Permissions.CreateDirectory"/>.</summary>
+    /// <exception cref="PathNotFoundException">The parent does not exist.</exception>
+    /// <exception cref="PathConflictException">Something is already there.</exception>
+    public async ValueTask CreateDirectoryAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.CreateDirectory, AuditAction.CreateDirectory, path);
+        if (path.IsRoot)
+        {
+            throw new PathConflictException("The directory exists.");
+        }
+
+        await RequireDirectoryAsync(path.Parent, AuditAction.CreateDirectory, cancellationToken).ConfigureAwait(false);
+        await StoreAsync(() => Store.CreateDirectoryAsync(StorePath(path), cancellationToken), AuditAction.CreateDirectory, path).ConfigureAwait(false);
+        Audit(AuditAction.CreateDirectory, AuditOutcome.Succeeded, path);
+    }
+
+    /// <summary>Deletes a file. Needs <see cref="Permissions.Delete"/>.</summary>
+    /// <exception cref="PathNotFoundException">There is no such file.</exception>
+    public async ValueTask DeleteFileAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Delete, AuditAction.Delete, path);
+        await ChangeAsync(
+            async () =>
+            {
+                FileEntry? entry = await FindAsync(path, AuditAction.Delete, path, cancellationToken).ConfigureAwait(false);
+                if (entry is null || entry.IsDirectory)
+                {
+                    throw new PathNotFoundException("No such file.");
+                }
+
+                await StoreAsync(() => Store.DeleteFileAsync(StorePath(path), cancellationToken), AuditAction.Delete, path).ConfigureAwait(false);
+                return -entry.Length;
+            },
+            cancellationToken).ConfigureAwait(false);
+        await DiscardSuspendedAsync(StorePath(path), cancellationToken).ConfigureAwait(false);
+        await DeletedAsync(path, isDirectory: false).ConfigureAwait(false);
+    }
+
+    /// <summary>Deletes a directory, empty unless <paramref name="recursive"/>. Needs <see cref="Permissions.Delete"/>.</summary>
+    /// <exception cref="PathNotFoundException">There is no such directory.</exception>
+    /// <exception cref="PathConflictException">It is not empty, or is the root.</exception>
+    /// <exception cref="LimitExceededException">It holds too much to delete in one call; nothing was deleted.</exception>
+    public async ValueTask DeleteDirectoryAsync(VirtualPath path, bool recursive = false, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Delete, AuditAction.Delete, path);
+        if (path.IsRoot)
+        {
+            throw new PathConflictException("The root cannot be deleted.");
+        }
+
+        await RequireDirectoryAsync(path, AuditAction.Delete, cancellationToken).ConfigureAwait(false);
+        await ChangeAsync(
+            async () =>
+            {
+                if (!recursive)
+                {
+                    await StoreAsync(() => Store.DeleteDirectoryAsync(StorePath(path), cancellationToken), AuditAction.Delete, path).ConfigureAwait(false);
+                    return 0;
+                }
+
+                // Listed in full first, so the limit is met before anything is destroyed.
+                List<FileEntry> entries = await CollectAsync(path, AuditAction.Delete, cancellationToken).ConfigureAwait(false);
+                long freed = 0;
+                foreach (FileEntry entry in entries)
+                {
+                    if (!entry.IsDirectory)
+                    {
+                        await StoreAsync(() => Store.DeleteFileAsync(StorePath(entry.Path), cancellationToken), AuditAction.Delete, entry.Path).ConfigureAwait(false);
+                        freed += entry.Length;
+                    }
+                }
+
+                // Parents list before their children, so going backwards empties each before it is removed.
+                for (int i = entries.Count - 1; i >= 0; i--)
+                {
+                    if (entries[i].IsDirectory)
+                    {
+                        await DeleteIfPresentAsync(entries[i].Path, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
+                await DeleteIfPresentAsync(path, cancellationToken).ConfigureAwait(false);
+                return -freed;
+            },
+            cancellationToken).ConfigureAwait(false);
+        await DeletedAsync(path, isDirectory: true).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Renames or moves a file or directory within the user's root. Needs <see cref="Permissions.Write"/> and
+    /// <see cref="Permissions.Delete"/>. A directory is never merged into or replaced.
+    /// </summary>
+    /// <exception cref="PathNotFoundException">There is no source, or no parent for the destination.</exception>
+    /// <exception cref="PathConflictException">The destination cannot be replaced, or lies inside the source.</exception>
+    public async ValueTask RenameAsync(VirtualPath source, VirtualPath destination, bool overwrite = false, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Write | Permissions.Delete, AuditAction.Rename, source);
+        bool isDirectory = false;
+        bool moved = false;
+        await ChangeAsync(
+            async () =>
+            {
+                (FileEntry from, FileEntry? to) = await CheckPairAsync(source, destination, overwrite, AuditAction.Rename, cancellationToken).ConfigureAwait(false);
+                if (source == destination)
+                {
+                    return 0;
+                }
+
+                isDirectory = from.IsDirectory;
+                await StoreAsync(
+                    () => Store.MoveAsync(StorePath(source), StorePath(destination), overwrite, cancellationToken),
+                    AuditAction.Rename,
+                    source).ConfigureAwait(false);
+                moved = true;
+                return -(to?.Length ?? 0);
+            },
+            cancellationToken).ConfigureAwait(false);
+        if (!moved)
+        {
+            return;
+        }
+
+        await DiscardSuspendedAsync(StorePath(destination), cancellationToken).ConfigureAwait(false);
+        Audit(AuditAction.Rename, AuditOutcome.Succeeded, source, destination);
+        await Host.NotifyAsync(Host.Events.OnRename, new RenameEvent(User, Connection, source, destination, isDirectory)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Copies a file, or a directory with its contents, within the user's root. Needs <see cref="Permissions.Read"/> and
+    /// <see cref="Permissions.Write"/>, and <see cref="Permissions.CreateDirectory"/> for a directory. No upload event is raised.
+    /// </summary>
+    /// <exception cref="PathConflictException">The destination cannot be replaced, or lies inside the source.</exception>
+    public async ValueTask CopyAsync(VirtualPath source, VirtualPath destination, bool overwrite = false, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Read | Permissions.Write, AuditAction.Copy, source);
+        await ChangeAsync(
+            async () =>
+            {
+                (FileEntry from, FileEntry? to) = await CheckPairAsync(source, destination, overwrite, AuditAction.Copy, cancellationToken).ConfigureAwait(false);
+                if (source == destination)
+                {
+                    throw new PathConflictException("The source and destination are the same.");
+                }
+
+                List<FileEntry> entries = [from];
+                if (from.IsDirectory)
+                {
+                    Demand(Permissions.CreateDirectory, AuditAction.Copy, destination);
+                    entries = await CollectAsync(source, AuditAction.Copy, cancellationToken).ConfigureAwait(false);
+                }
+
+                long growth = -(to?.Length ?? 0);
+                foreach (FileEntry entry in entries)
+                {
+                    growth += entry.Length;
+                }
+
+                if (User.QuotaBytes is { } quota && growth > 0 && growth > quota - Ledger.Used)
+                {
+                    Audit(AuditAction.Copy, AuditOutcome.Denied, source, destination, "quota exceeded");
+                    throw new QuotaExceededException();
+                }
+
+                if (from.IsDirectory)
+                {
+                    await StoreAsync(() => Store.CreateDirectoryAsync(StorePath(destination), cancellationToken), AuditAction.Copy, destination).ConfigureAwait(false);
+                }
+
+                foreach (FileEntry entry in entries)
+                {
+                    VirtualPath target = destination.Combine(entry.Path.RelativeTo(source));
+                    if (!entry.IsDirectory)
+                    {
+                        await StoreAsync(
+                            () => Store.CopyFileAsync(StorePath(entry.Path), StorePath(target), overwrite, cancellationToken),
+                            AuditAction.Copy,
+                            entry.Path).ConfigureAwait(false);
+                    }
+                    else if (!(await FindAsync(target, AuditAction.Copy, target, cancellationToken).ConfigureAwait(false) is { IsDirectory: true }))
+                    {
+                        await StoreAsync(() => Store.CreateDirectoryAsync(StorePath(target), cancellationToken), AuditAction.Copy, target).ConfigureAwait(false);
+                    }
+                }
+
+                return growth;
+            },
+            cancellationToken).ConfigureAwait(false);
+        Audit(AuditAction.Copy, AuditOutcome.Succeeded, source, destination);
+    }
+
+    /// <summary>Sets a file's modification time. Needs <see cref="Permissions.Write"/>.</summary>
+    /// <exception cref="OperationNotSupportedException">The storage target cannot set times.</exception>
+    public async ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Write, AuditAction.Access, path);
+        await StoreAsync(() => Store.SetLastModifiedAsync(StorePath(path), lastModified, cancellationToken), AuditAction.Access, path).ConfigureAwait(false);
+    }
+
+    /// <summary>The space used and the quota. Any permission is enough. Counting may list every file.</summary>
+    public async ValueTask<SpaceUsage> GetSpaceAsync(CancellationToken cancellationToken = default)
+    {
+        DemandAny(Permissions.All, AuditAction.Access, VirtualPath.Root);
+        await CountUsageAsync(cancellationToken).ConfigureAwait(false);
+        return new SpaceUsage(Ledger.Used, User.QuotaBytes);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        IAsyncDisposable[] open;
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            open = [.. _transfers];
+        }
+
+        foreach (IAsyncDisposable transfer in open)
+        {
+            await transfer.DisposeAsync().ConfigureAwait(false);
+        }
+
+        Host.CloseSession(User);
+    }
+
+    internal VirtualPath StorePath(VirtualPath path) => User.Root.Combine(path);
+
+    internal void Audit(AuditAction action, AuditOutcome outcome, VirtualPath path, VirtualPath? target = null, string? detail = null, long bytes = 0) =>
+        Host.Audit(Connection, action, outcome, User.Name, path.Value, target?.Value, bytes, detail);
+
+    internal void Audit(AuditAction action, AuditOutcome outcome, VirtualPath path, string? detail) =>
+        Audit(action, outcome, path, null, detail);
+
+    internal void Untrack(IAsyncDisposable transfer)
+    {
+        lock (_lock)
+        {
+            _transfers.Remove(transfer);
+        }
+    }
+
+    internal void KeepSuspended(VirtualPath path, long charge)
+    {
+        lock (Ledger.SyncRoot)
+        {
+            if (Ledger.Suspended.Remove(StorePath(path), out (string UserName, long Charge) previous))
+            {
+                Ledger.Release(previous.Charge);
+            }
+
+            Ledger.Suspended.Add(StorePath(path), (User.Name, charge));
+        }
+    }
+
+    // The one way into the store: anything it throws that is not already typed becomes a storage failure.
+    internal async ValueTask<T> StoreCallAsync<T>(Func<ValueTask<T>> call, AuditAction action, VirtualPath path)
+    {
+        try
+        {
+            return await call().ConfigureAwait(false);
+        }
+        catch (PermissionDeniedException)
+        {
+            Audit(action, AuditOutcome.Denied, path, "refused by the storage target");
+            throw;
+        }
+        catch (Exception e) when (e is not (FileTransferException or OperationCanceledException))
+        {
+            throw new RemoteStorageException(innerException: e);
+        }
+    }
+
+    internal async ValueTask<FileEntry> CommitAsync(IFileUpload upload, VirtualPath path, CancellationToken cancellationToken)
+    {
+        if (Host.Events.PreCommit is { } hook)
+        {
+            var pending = new PreCommitEvent(User, Connection, path, upload.Length, upload.OpenStagedAsync);
+            bool accepted;
+            try
+            {
+                accepted = await hook(pending, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not (UploadRejectedException or OperationCanceledException))
+            {
+                // Fail closed: an upload the hook could not check is not stored.
+                throw new UploadRejectedException("The upload could not be checked.", e);
+            }
+
+            if (!accepted)
+            {
+                throw new UploadRejectedException();
+            }
+        }
+
+        FileEntry? committed = null;
+        long length = upload.Length;
+        await ChangeAsync(
+            async () =>
+            {
+                long old = 0;
+                if (User.QuotaBytes is { } quota)
+                {
+                    // Authoritative: the reservations made while writing were only early warnings about concurrent changes.
+                    old = await FindAsync(path, AuditAction.Upload, path, cancellationToken).ConfigureAwait(false) is { IsDirectory: false } current ? current.Length : 0;
+                    if (length > old && length - old > quota - Ledger.Used)
+                    {
+                        throw new QuotaExceededException();
+                    }
+                }
+
+                // Not cancellable: once started, whether it happened must be known.
+                committed = await StoreCallAsync(() => upload.CommitAsync(CancellationToken.None), AuditAction.Upload, path).ConfigureAwait(false);
+                return length - old;
+            },
+            cancellationToken).ConfigureAwait(false);
+        return committed! with { Path = path };
+    }
+
+    internal ValueTask NotifyUploadAsync(FileEntry entry) =>
+        Host.NotifyAsync(Host.Events.OnUpload, new UploadEvent(User, Connection, entry));
+
+    // Runs a change to committed files. With a quota, changes are serialised and the usage figure follows them.
+    private async ValueTask ChangeAsync(Func<ValueTask<long>> change, CancellationToken cancellationToken)
+    {
+        if (User.QuotaBytes is null)
+        {
+            await change().ConfigureAwait(false);
+            return;
+        }
+
+        await Ledger.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await CountUnderGateAsync(cancellationToken).ConfigureAwait(false);
+            long delta = await change().ConfigureAwait(false);
+            Ledger.Set(Ledger.Used + delta);
+        }
+        catch (Exception e) when (e is not (PathNotFoundException or PathConflictException or QuotaExceededException or LimitExceededException))
+        {
+            // It may have happened in part.
+            Ledger.Invalidate();
+            throw;
+        }
+        finally
+        {
+            Ledger.Gate.Release();
+        }
+    }
+
+    private async ValueTask CountUsageAsync(CancellationToken cancellationToken)
+    {
+        await Ledger.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await CountUnderGateAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Ledger.Gate.Release();
+        }
+    }
+
+    private ValueTask CountUnderGateAsync(CancellationToken cancellationToken) =>
+        StoreAsync(
+            () => Ledger.EnsureCountedAsync(Store, User.Root, Host.Time, Host.Limits.QuotaRecountInterval, cancellationToken),
+            AuditAction.Access,
+            VirtualPath.Root);
+
+    private async ValueTask StoreAsync(Func<ValueTask> call, AuditAction action, VirtualPath path) =>
+        await StoreCallAsync(
+            async () =>
+            {
+                await call().ConfigureAwait(false);
+                return true;
+            },
+            action,
+            path).ConfigureAwait(false);
+
+    private async ValueTask<FileEntry?> FindAsync(VirtualPath path, AuditAction action, VirtualPath audited, CancellationToken cancellationToken)
+    {
+        // The user's root is there whether or not the store has anything under it yet.
+        if (path.IsRoot)
+        {
+            return new FileEntry(path, FileEntryKind.Directory, 0, null);
+        }
+
+        FileEntry? entry = await StoreCallAsync(() => Store.StatAsync(StorePath(path), cancellationToken), action, audited).ConfigureAwait(false);
+        return entry is null ? null : entry with { Path = path };
+    }
+
+    private async ValueTask<ListPage> ListCoreAsync(VirtualPath directory, ListRequest request, AuditAction action, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await StoreCallAsync(
+                async () =>
+                {
+                    ListPage page = await Store.ListAsync(StorePath(directory), request, cancellationToken).ConfigureAwait(false);
+                    FileEntry[] entries = new FileEntry[page.Entries.Count];
+                    for (int i = 0; i < entries.Length; i++)
+                    {
+                        // Throws if a store returns something outside the directory asked for, which must never reach a peer.
+                        entries[i] = page.Entries[i] with { Path = page.Entries[i].Path.RelativeTo(User.Root) };
+                    }
+
+                    return new ListPage(entries, page.ContinuationToken);
+                },
+                action,
+                directory).ConfigureAwait(false);
+        }
+        catch (PathNotFoundException) when (directory.IsRoot)
+        {
+            return new ListPage([], null);
+        }
+    }
+
+    private async IAsyncEnumerable<FileEntry> WalkAsync(VirtualPath directory, bool recursive, AuditAction action, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        int count = 0;
+        var request = new ListRequest { Recursive = recursive, PageSize = Host.Limits.MaxListPageSize };
+        do
+        {
+            ListPage page = await ListCoreAsync(directory, request, action, cancellationToken).ConfigureAwait(false);
+            foreach (FileEntry entry in page.Entries)
+            {
+                if (++count > Host.Limits.MaxListEntries)
+                {
+                    Audit(action, AuditOutcome.Denied, directory, "too many entries");
+                    throw new LimitExceededException("The directory has too many entries.");
+                }
+
+                yield return entry;
+            }
+
+            request = request with { ContinuationToken = page.ContinuationToken };
+        }
+        while (request.ContinuationToken is not null);
+    }
+
+    private async ValueTask<List<FileEntry>> CollectAsync(VirtualPath directory, AuditAction action, CancellationToken cancellationToken)
+    {
+        List<FileEntry> entries = [];
+        await foreach (FileEntry entry in WalkAsync(directory, recursive: true, action, cancellationToken).ConfigureAwait(false))
+        {
+            entries.Add(entry);
+        }
+
+        return entries;
+    }
+
+    private async ValueTask DeleteIfPresentAsync(VirtualPath directory, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await StoreAsync(() => Store.DeleteDirectoryAsync(StorePath(directory), cancellationToken), AuditAction.Delete, directory).ConfigureAwait(false);
+        }
+        catch (PathNotFoundException)
+        {
+            // A directory that existed only because of its files is already gone.
+        }
+    }
+
+    private async ValueTask DeletedAsync(VirtualPath path, bool isDirectory)
+    {
+        Audit(AuditAction.Delete, AuditOutcome.Succeeded, path);
+        await Host.NotifyAsync(Host.Events.OnDelete, new DeleteEvent(User, Connection, path, isDirectory)).ConfigureAwait(false);
+    }
+
+    private async ValueTask RequireDirectoryAsync(VirtualPath path, AuditAction action, CancellationToken cancellationToken)
+    {
+        if (await FindAsync(path, action, path, cancellationToken).ConfigureAwait(false) is not { IsDirectory: true })
+        {
+            throw new PathNotFoundException("No such directory.");
+        }
+    }
+
+    private async ValueTask<FileEntry?> CheckDestinationAsync(VirtualPath path, UploadOptions options, CancellationToken cancellationToken)
+    {
+        if (path.IsRoot)
+        {
+            throw new PathConflictException("A directory has that name.");
+        }
+
+        if (!options.CreateParents)
+        {
+            await RequireDirectoryAsync(path.Parent, AuditAction.Upload, cancellationToken).ConfigureAwait(false);
+        }
+
+        FileEntry? existing = await FindAsync(path, AuditAction.Upload, path, cancellationToken).ConfigureAwait(false);
+        if (existing is { IsDirectory: true })
+        {
+            throw new PathConflictException("A directory has that name.");
+        }
+
+        return existing is not null && !options.Overwrite ? throw new PathConflictException("The file already exists.") : existing;
+    }
+
+    private async ValueTask<(FileEntry Source, FileEntry? Destination)> CheckPairAsync(
+        VirtualPath source,
+        VirtualPath destination,
+        bool overwrite,
+        AuditAction action,
+        CancellationToken cancellationToken)
+    {
+        if (source.IsRoot || destination.IsRoot)
+        {
+            throw new PathConflictException("The root cannot be renamed, copied or replaced.");
+        }
+
+        FileEntry from = await FindAsync(source, action, source, cancellationToken).ConfigureAwait(false) ?? throw new PathNotFoundException();
+        if (source == destination)
+        {
+            return (from, null);
+        }
+
+        if (destination.IsWithin(source))
+        {
+            throw new PathConflictException("A directory cannot be put into itself.");
+        }
+
+        await RequireDirectoryAsync(destination.Parent, action, cancellationToken).ConfigureAwait(false);
+        FileEntry? to = await FindAsync(destination, action, destination, cancellationToken).ConfigureAwait(false);
+        return to is not null && (!overwrite || to.IsDirectory || from.IsDirectory)
+            ? throw new PathConflictException("The destination exists.")
+            : (from, to);
+    }
+
+    private async ValueTask CopyKeptAsync(VirtualPath storePath, long keep, FileUpload upload, CancellationToken cancellationToken)
+    {
+        Stream existing = await StoreCallAsync(
+            () => Store.OpenReadAsync(storePath, new ByteRange(0, keep), cancellationToken),
+            AuditAction.Upload,
+            upload.Path).ConfigureAwait(false);
+        await using (existing.ConfigureAwait(false))
+        {
+            byte[] buffer = new byte[FileStoreExtensions.CopyBufferBytes];
+            long copied = 0;
+            int read;
+            while ((read = await StoreCallAsync(() => existing.ReadAsync(buffer, cancellationToken), AuditAction.Upload, upload.Path).ConfigureAwait(false)) > 0)
+            {
+                await upload.WriteCoreAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                copied += read;
+            }
+
+            if (copied != keep)
+            {
+                throw new RemoteStorageException("The existing file changed while it was being read.");
+            }
+        }
+    }
+
+    private async ValueTask DiscardSuspendedAsync(VirtualPath storePath, CancellationToken cancellationToken)
+    {
+        if (Store is not IResumableFileStore store)
+        {
+            return;
+        }
+
+        await StoreAsync(() => store.DiscardSuspendedAsync(storePath, cancellationToken), AuditAction.Upload, storePath.RelativeTo(User.Root)).ConfigureAwait(false);
+        lock (Ledger.SyncRoot)
+        {
+            if (Ledger.Suspended.Remove(storePath, out (string UserName, long Charge) kept))
+            {
+                Ledger.Release(kept.Charge);
+            }
+        }
+    }
+
+    private FileWriteOptions WriteOptions(UploadOptions options) => new()
+    {
+        Overwrite = options.Overwrite,
+        Inspectable = Host.Events.PreCommit is not null,
+        LengthHint = options.ExpectedLength,
+        ContentType = options.ContentType,
+        Metadata = options.Metadata,
+    };
+
+    private async ValueTask TrackAsync(IAsyncDisposable transfer)
+    {
+        bool tooMany;
+        bool disposed;
+        lock (_lock)
+        {
+            disposed = _disposed;
+            tooMany = _transfers.Count >= Host.Limits.MaxOpenTransfersPerSession;
+            if (!disposed && !tooMany)
+            {
+                _transfers.Add(transfer);
+                return;
+            }
+        }
+
+        await transfer.DisposeAsync().ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        throw new LimitExceededException("Too many transfers are open.");
+    }
+
+    private void Demand(Permissions required, AuditAction action, VirtualPath path)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        if ((User.Permissions & required) != required)
+        {
+            Deny(action, path);
+        }
+    }
+
+    private void DemandAny(Permissions any, AuditAction action, VirtualPath path)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        if ((User.Permissions & any) == 0)
+        {
+            Deny(action, path);
+        }
+    }
+
+    private void Deny(AuditAction action, VirtualPath path)
+    {
+        Audit(action, AuditOutcome.Denied, path, "permission");
+        throw new PermissionDeniedException();
+    }
+}

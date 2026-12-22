@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>FTP and FTPS for RecursiveAI.OneFileTransfer. Unaffiliated with other products of similar name.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
+  </ItemGroup>
+
+</Project>

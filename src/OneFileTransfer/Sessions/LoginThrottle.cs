@@ -1,0 +1,206 @@
+using System.Net;
+using System.Net.Sockets;
+using RecursiveAI.OneFileTransfer.Limits;
+
+namespace RecursiveAI.OneFileTransfer.Sessions;
+
+/// <summary>
+/// Back-off after failed logins, per address and per user name. Attempts in progress count, so opening many connections at once
+/// does not get more guesses than trying one after another once failures have started.
+/// </summary>
+internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
+{
+    internal const int MaxEntries = 10_000;
+
+    private readonly Lock _lock = new();
+    private readonly Dictionary<string, State> _states = new(StringComparer.Ordinal);
+
+    internal int Count
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _states.Count;
+            }
+        }
+    }
+
+    /// <summary>Returns a ticket for one attempt, or null and the time to wait.</summary>
+    public Attempt? TryBegin(IPEndPoint? remote, string? userName, out TimeSpan retryAfter)
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = time.GetUtcNow();
+            string? addressKey = remote is null ? null : "a:" + AddressKey(remote.Address);
+            string? userKey = userName is null ? null : "u:" + userName.ToUpperInvariant();
+            retryAfter = TimeSpan.Zero;
+
+            State? address = addressKey is null ? null : Get(addressKey, now);
+            if (address is not null && !MayTry(address, limits.MaxLoginFailuresPerAddress, limits.MaxConcurrentLoginsPerAddress, now, out retryAfter))
+            {
+                return null;
+            }
+
+            // Looked up only now, so that refused addresses cannot fill the table with user names.
+            State? user = userKey is null ? null : Get(userKey, now);
+            if (user is not null && !MayTry(user, limits.MaxLoginFailuresPerUser, int.MaxValue, now, out retryAfter))
+            {
+                if (address is { Failures: 0, InFlight: 0 })
+                {
+                    _states.Remove(address.Key);
+                }
+
+                return null;
+            }
+
+            if (address is not null)
+            {
+                address.InFlight++;
+            }
+
+            if (user is not null)
+            {
+                user.InFlight++;
+            }
+
+            return new Attempt(this, address, user);
+        }
+    }
+
+    internal static string AddressKey(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        // One host usually holds a whole IPv6 /64.
+        return address.AddressFamily == AddressFamily.InterNetworkV6
+            ? Convert.ToHexString(address.GetAddressBytes().AsSpan(0, 8))
+            : address.ToString();
+    }
+
+    private bool MayTry(State state, int freeFailures, int concurrency, DateTimeOffset now, out TimeSpan retryAfter)
+    {
+        retryAfter = TimeSpan.Zero;
+        if (now < state.BlockedUntil)
+        {
+            retryAfter = state.BlockedUntil - now;
+            return false;
+        }
+
+        int allowed = state.Failures == 0 ? concurrency : Math.Max(1, freeFailures - state.Failures);
+        if (state.InFlight >= allowed)
+        {
+            retryAfter = limits.LoginBackoff;
+            return false;
+        }
+
+        return true;
+    }
+
+    private State Get(string key, DateTimeOffset now)
+    {
+        if (_states.TryGetValue(key, out State? state))
+        {
+            if (state.Failures > 0 && now >= state.BlockedUntil && now - state.LastFailure > limits.LoginFailureMemory)
+            {
+                state.Failures = 0;
+            }
+
+            return state;
+        }
+
+        if (_states.Count >= MaxEntries)
+        {
+            Evict();
+        }
+
+        return _states[key] = new State(key);
+    }
+
+    // Drops a tenth of the table, oldest failures first, so a flood of new keys does not scan it every time.
+    private void Evict()
+    {
+        List<State> idle = [];
+        foreach (State state in _states.Values)
+        {
+            if (state.InFlight == 0)
+            {
+                idle.Add(state);
+            }
+        }
+
+        idle.Sort(static (a, b) => a.LastFailure.CompareTo(b.LastFailure));
+        for (int i = 0; i < Math.Min(idle.Count, MaxEntries / 10); i++)
+        {
+            _states.Remove(idle[i].Key);
+        }
+    }
+
+    private void End(State? state, bool failed, int freeFailures, TimeSpan maxBackoff)
+    {
+        if (state is null)
+        {
+            return;
+        }
+
+        state.InFlight--;
+        if (failed)
+        {
+            DateTimeOffset now = time.GetUtcNow();
+            state.Failures++;
+            state.LastFailure = now;
+            if (state.Failures >= freeFailures)
+            {
+                double factor = Math.Pow(2, Math.Min(state.Failures - freeFailures, 30));
+                state.BlockedUntil = now + TimeSpan.FromTicks((long)Math.Min(maxBackoff.Ticks, limits.LoginBackoff.Ticks * factor));
+            }
+        }
+        else if (state.Failures == 0 && state.InFlight == 0)
+        {
+            _states.Remove(state.Key);
+        }
+    }
+
+    internal sealed class State(string key)
+    {
+        public string Key { get; } = key;
+
+        public int Failures { get; set; }
+
+        public int InFlight { get; set; }
+
+        public DateTimeOffset BlockedUntil { get; set; }
+
+        public DateTimeOffset LastFailure { get; set; }
+    }
+
+    /// <summary>One login attempt. End it exactly once.</summary>
+    internal sealed class Attempt(LoginThrottle owner, State? address, State? user)
+    {
+        private bool _ended;
+
+        public void Fail() => End(failed: true);
+
+        public void Release() => End(failed: false);
+
+        private void End(bool failed)
+        {
+            lock (owner._lock)
+            {
+                if (_ended)
+                {
+                    return;
+                }
+
+                _ended = true;
+                owner.End(address, failed, owner.Limits.MaxLoginFailuresPerAddress, owner.Limits.MaxLoginBackoff);
+                owner.End(user, failed, owner.Limits.MaxLoginFailuresPerUser, owner.Limits.MaxUserLoginBackoff);
+            }
+        }
+    }
+
+    private TransferLimits Limits => limits;
+}

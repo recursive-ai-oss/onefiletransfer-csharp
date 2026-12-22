@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>SFTP for RecursiveAI.OneFileTransfer. Unaffiliated with other products of similar name.</Description>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <IsPackable>$(IncludeSftp)</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IncludeSftp)' == 'true'">
+    <PackageReference Include="RecursiveAI.OneSsh" />
+  </ItemGroup>
+
+</Project>

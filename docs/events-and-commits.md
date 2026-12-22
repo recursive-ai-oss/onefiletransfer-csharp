@@ -1,0 +1,30 @@
+# Uploads, events and audit
+
+## Commit
+
+An upload is written to temporary storage and becomes visible only when it is committed, which happens only after the protocol has seen the transfer complete. Until then the destination keeps its previous state.
+
+- A connection that drops, a source that fails or a body shorter than announced cannot be committed.
+- A discarded upload leaves nothing behind.
+- Where the protocol can resume and the target can keep partial uploads, an interrupted upload may be suspended instead. A new upload to the same path, or its deletion, drops it.
+- Parent directories must exist, except for protocols that address files by key.
+
+## Pre-commit hook
+
+Runs once the content is complete and before it is visible, and can read it. Returning false, or failing for any reason, discards the upload. It applies to uploads, including appends, restarts and multipart completion, where it sees the whole resulting file. It does not run for renames or copies of stored files, so a rule about names is not enforced by it alone.
+
+## Events
+
+| Event | Raised |
+|---|---|
+| upload | once, after a commit |
+| download | when the protocol reports the content as delivered |
+| delete | once per deletion, also for a recursive one |
+| rename | once, however the target performs it |
+| login | per session; not per request on HTTP protocols |
+
+A copy raises no event. Handlers are awaited before the peer gets its reply. A handler that fails does not undo or fail the action; the error is reported to the application.
+
+## Audit
+
+Separate from events, the audit sink receives a record of logins and refused logins, transfer starts and ends with byte counts and outcome, deletes, renames, copies, directory creation, refused paths, permissions, quotas and limits, and failed handlers. Records never contain passwords, keys, signatures or file content. Peer-supplied text in them has control characters replaced.

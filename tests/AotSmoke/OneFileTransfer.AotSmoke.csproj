@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>$(LibName).AotSmoke</AssemblyName>
+    <RootNamespace>$(LibName).AotSmoke</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/OneFileTransfer/OneFileTransfer.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.As2/OneFileTransfer.As2.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.AspNetCore/OneFileTransfer.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.Ftp/OneFileTransfer.Ftp.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.S3/OneFileTransfer.S3.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.Sftp/OneFileTransfer.Sftp.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.WebDav/OneFileTransfer.WebDav.csproj" />
+  </ItemGroup>
+
+  <!-- Analyse the whole of every shipped assembly, not only what this program calls. -->
+  <ItemGroup>
+    <TrimmerRootAssembly Include="$(PackagePrefix)$(LibName)" />
+    <TrimmerRootAssembly Include="$(PackagePrefix)$(LibName).As2" />
+    <TrimmerRootAssembly Include="$(PackagePrefix)$(LibName).AspNetCore" />
+    <TrimmerRootAssembly Include="$(PackagePrefix)$(LibName).Ftp" />
+    <TrimmerRootAssembly Include="$(PackagePrefix)$(LibName).S3" />
+    <TrimmerRootAssembly Include="$(PackagePrefix)$(LibName).Sftp" />
+    <TrimmerRootAssembly Include="$(PackagePrefix)$(LibName).WebDav" />
+  </ItemGroup>
+
+</Project>

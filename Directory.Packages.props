@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- OneSsh has no published package yet; override this when building with IncludeSftp. -->
+    <OneSshVersion Condition="'$(OneSshVersion)' == ''">1.0.0</OneSshVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Family libraries, pinned. -->
+    <PackageVersion Include="RecursiveAI.OneCrypto" Version="1.0.1" />
+    <PackageVersion Include="RecursiveAI.OneSsh" Version="$(OneSshVersion)" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Test and fuzz projects only. -->
+    <PackageVersion Include="xunit.v3" Version="4.0.2" />
+    <PackageVersion Include="SharpFuzz" Version="2.2.0" />
+  </ItemGroup>
+</Project>

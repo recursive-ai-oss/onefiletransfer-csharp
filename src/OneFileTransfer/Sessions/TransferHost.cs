@@ -1,0 +1,430 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Runtime.CompilerServices;
+using RecursiveAI.OneFileTransfer.Auditing;
+using RecursiveAI.OneFileTransfer.Events;
+using RecursiveAI.OneFileTransfer.Limits;
+using RecursiveAI.OneFileTransfer.Stores;
+using RecursiveAI.OneFileTransfer.Users;
+
+namespace RecursiveAI.OneFileTransfer.Sessions;
+
+/// <summary>What a <see cref="TransferHost"/> is made of.</summary>
+public sealed record TransferHostSettings
+{
+    /// <summary>Decides who may log in. There is no default: nothing is reachable without one.</summary>
+    public required IUserAuthenticator Authenticator { get; init; }
+
+    /// <summary>Looks up access keys. When null, <see cref="Authenticator"/> is used if it implements this.</summary>
+    public IAccessKeyProvider? AccessKeys { get; init; }
+
+    /// <summary>The limits.</summary>
+    public TransferLimits Limits { get; init; } = new();
+
+    /// <summary>The application's hooks.</summary>
+    public TransferEvents Events { get; init; } = new();
+
+    /// <summary>Receives audit records, on the thread doing the work; it should return quickly.</summary>
+    public Action<AuditEvent>? Audit { get; init; }
+
+    /// <summary>The clock.</summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+}
+
+/// <summary>
+/// The part every protocol server shares: authentication with back-off, limits, events, audit and quota accounting. Protocol
+/// front ends log peers in here and then work only through the <see cref="TransferSession"/> they get back. Safe to share
+/// between servers and threads.
+/// </summary>
+public sealed class TransferHost
+{
+    private const int MaxAuditTextLength = 4096;
+
+    private readonly TransferHostSettings _settings;
+    private readonly IAccessKeyProvider? _accessKeys;
+    private readonly LoginThrottle _throttle;
+    private readonly Lock _lock = new();
+    private readonly Dictionary<string, int> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _addresses = new(StringComparer.Ordinal);
+    private readonly ConditionalWeakTable<IFileStore, ConcurrentDictionary<VirtualPath, UsageLedger>> _ledgers = [];
+    private int _connections;
+
+    /// <summary>Creates a host.</summary>
+    public TransferHost(TransferHostSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(settings.Authenticator);
+        ArgumentNullException.ThrowIfNull(settings.Limits);
+        ArgumentNullException.ThrowIfNull(settings.Events);
+        _settings = settings;
+        _accessKeys = settings.AccessKeys ?? settings.Authenticator as IAccessKeyProvider;
+        _throttle = new LoginThrottle(settings.Limits, settings.TimeProvider);
+    }
+
+    /// <summary>The limits, for the protocol servers to apply their share of.</summary>
+    public TransferLimits Limits => _settings.Limits;
+
+    internal TransferEvents Events => _settings.Events;
+
+    internal TimeProvider Time => _settings.TimeProvider;
+
+    /// <summary>Counts a new connection against the limits. Dispose the result when it closes.</summary>
+    /// <exception cref="LimitExceededException">Too many connections, overall or from this address.</exception>
+    public IDisposable OpenConnection(TransferConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        string? address = connection.RemoteEndPoint is { } remote ? LoginThrottle.AddressKey(remote.Address) : null;
+        bool admitted;
+        lock (_lock)
+        {
+            int fromAddress = address is null ? 0 : _addresses.GetValueOrDefault(address);
+            admitted = _connections < Limits.MaxConnections && fromAddress < Limits.MaxConnectionsPerAddress;
+            if (admitted)
+            {
+                _connections++;
+                if (address is not null)
+                {
+                    _addresses[address] = fromAddress + 1;
+                }
+            }
+        }
+
+        if (!admitted)
+        {
+            Audit(connection, AuditAction.Connect, AuditOutcome.Denied, null, detail: "too many connections");
+            throw new LimitExceededException("Too many connections.");
+        }
+
+        return new Lease(() =>
+        {
+            lock (_lock)
+            {
+                _connections--;
+                if (address is not null)
+                {
+                    Decrement(_addresses, address);
+                }
+            }
+        });
+    }
+
+    /// <summary>Authenticates a peer and opens its session.</summary>
+    /// <exception cref="AuthenticationFailedException">Refused, or backing off (<see cref="AuthenticationFailedException.RetryAfter"/>).</exception>
+    /// <exception cref="LimitExceededException">The user has too many sessions.</exception>
+    public async ValueTask<TransferSession> LoginAsync(Credential credential, TransferConnection connection, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(credential);
+        ArgumentNullException.ThrowIfNull(connection);
+        LoginThrottle.Attempt attempt = BeginAttempt(connection, credential.UserName);
+        User? user;
+        try
+        {
+            user = await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileTransferException e) when (e is PermissionDeniedException or AuthenticationFailedException)
+        {
+            user = null;
+        }
+        catch (Exception e)
+        {
+            throw ProviderFailed(attempt, connection, credential.UserName, e);
+        }
+
+        if (user is null)
+        {
+            throw Refuse(attempt, connection, credential.UserName);
+        }
+
+        attempt.Release();
+        return await OpenSessionAsync(user, connection).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whether a public key would be accepted, for SSH clients that ask before signing. It opens nothing, and returns false
+    /// while the peer is backing off.
+    /// </summary>
+    public async ValueTask<bool> CanLoginAsync(PublicKeyCredential credential, TransferConnection connection, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(credential);
+        ArgumentNullException.ThrowIfNull(connection);
+        if (credential.UserName!.Length > Limits.MaxUserNameLength
+            || _throttle.TryBegin(connection.RemoteEndPoint, credential.UserName, out _) is not { } attempt)
+        {
+            return false;
+        }
+
+        try
+        {
+            return await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false) is not null;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Audit(connection, AuditAction.Login, AuditOutcome.Failed, credential.UserName, detail: e.GetType().Name);
+            return false;
+        }
+        finally
+        {
+            attempt.Release();
+        }
+    }
+
+    /// <summary>
+    /// Starts an access-key login. Verify the request's signature with the returned secret, then call
+    /// <see cref="AccessKeyLogin.AcceptAsync"/> or <see cref="AccessKeyLogin.Reject"/>. Disposing without either counts as a
+    /// failure.
+    /// </summary>
+    /// <exception cref="AuthenticationFailedException">The key is unknown, or the peer is backing off.</exception>
+    public async ValueTask<AccessKeyLogin> BeginAccessKeyLoginAsync(string accessKeyId, TransferConnection connection, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(accessKeyId);
+        ArgumentNullException.ThrowIfNull(connection);
+        LoginThrottle.Attempt attempt = BeginAttempt(connection, accessKeyId);
+        AccessKey? key = null;
+        try
+        {
+            if (_accessKeys is not null && accessKeyId.Length > 0)
+            {
+                key = await _accessKeys.FindAccessKeyAsync(accessKeyId, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (FileTransferException e) when (e is PermissionDeniedException or AuthenticationFailedException)
+        {
+            key = null;
+        }
+        catch (Exception e)
+        {
+            throw ProviderFailed(attempt, connection, accessKeyId, e);
+        }
+
+        return key is null ? throw Refuse(attempt, connection, accessKeyId) : new AccessKeyLogin(this, key, connection, attempt);
+    }
+
+    internal AuthenticationFailedException Refuse(LoginThrottle.Attempt attempt, TransferConnection connection, string? userName)
+    {
+        attempt.Fail();
+        Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName);
+        return new AuthenticationFailedException();
+    }
+
+    internal async ValueTask<TransferSession> OpenSessionAsync(User user, TransferConnection connection)
+    {
+        bool admitted;
+        lock (_lock)
+        {
+            int open = _sessions.GetValueOrDefault(user.Name);
+            admitted = open < Limits.MaxSessionsPerUser;
+            if (admitted)
+            {
+                _sessions[user.Name] = open + 1;
+            }
+        }
+
+        if (!admitted)
+        {
+            Audit(connection, AuditAction.Login, AuditOutcome.Denied, user.Name, detail: "too many sessions");
+            throw new LimitExceededException("Too many sessions for this user.");
+        }
+
+        var session = new TransferSession(this, user, connection);
+        if (!connection.IsRequestScoped)
+        {
+            Audit(connection, AuditAction.Login, AuditOutcome.Succeeded, user.Name);
+            await NotifyAsync(Events.OnLogin, new LoginEvent(user, connection)).ConfigureAwait(false);
+        }
+
+        return session;
+    }
+
+    internal void CloseSession(User user)
+    {
+        lock (_lock)
+        {
+            Decrement(_sessions, user.Name);
+        }
+    }
+
+    internal UsageLedger LedgerFor(User user) =>
+        _ledgers.GetValue(user.Store, static _ => new ConcurrentDictionary<VirtualPath, UsageLedger>()).GetOrAdd(user.Root, static _ => new UsageLedger());
+
+    internal async ValueTask NotifyAsync<T>(Func<T, CancellationToken, ValueTask>? handler, T notification)
+        where T : TransferEvent
+    {
+        if (handler is null)
+        {
+            return;
+        }
+
+        try
+        {
+            // The action has happened, so a peer going away must not stop the application from hearing of it.
+            await handler(notification, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Audit(notification.Connection, AuditAction.Handler, AuditOutcome.Failed, notification.User.Name, detail: e.GetType().Name);
+            ReportHandlerError(e);
+        }
+    }
+
+    internal void Audit(
+        TransferConnection connection,
+        AuditAction action,
+        AuditOutcome outcome,
+        string? userName,
+        string? path = null,
+        string? targetPath = null,
+        long bytes = 0,
+        string? detail = null)
+    {
+        if (_settings.Audit is null)
+        {
+            return;
+        }
+
+        var record = new AuditEvent
+        {
+            Time = Time.GetUtcNow(),
+            Action = action,
+            Outcome = outcome,
+            Protocol = connection.Protocol,
+            RemoteEndPoint = connection.RemoteEndPoint,
+            UserName = Clean(userName),
+            Path = Clean(path),
+            TargetPath = Clean(targetPath),
+            Bytes = bytes,
+            Detail = detail,
+        };
+        try
+        {
+            _settings.Audit(record);
+        }
+        catch (Exception e)
+        {
+            ReportHandlerError(e);
+        }
+    }
+
+    // Peer-supplied text must not be able to forge log lines.
+    private static string? Clean(string? text)
+    {
+        if (text is null)
+        {
+            return null;
+        }
+
+        ReadOnlySpan<char> part = text.AsSpan(0, Math.Min(text.Length, MaxAuditTextLength));
+        return string.Create(part.Length, part.ToString(), static (to, from) =>
+        {
+            for (int i = 0; i < to.Length; i++)
+            {
+                to[i] = char.IsControl(from[i]) || from[i] is '\u2028' or '\u2029' ? '?' : from[i];
+            }
+        });
+    }
+
+    private static void Decrement(Dictionary<string, int> counts, string key)
+    {
+        int left = counts.GetValueOrDefault(key) - 1;
+        if (left <= 0)
+        {
+            counts.Remove(key);
+        }
+        else
+        {
+            counts[key] = left;
+        }
+    }
+
+    private void ReportHandlerError(Exception error)
+    {
+        try
+        {
+            Events.OnHandlerError?.Invoke(error);
+        }
+        catch (Exception)
+        {
+            // There is nowhere left to report to.
+        }
+    }
+
+    private LoginThrottle.Attempt BeginAttempt(TransferConnection connection, string? userName)
+    {
+        if (userName?.Length > Limits.MaxUserNameLength)
+        {
+            // Counted against the address alone, so an oversized name is not stored anywhere.
+            LoginThrottle.Attempt? oversized = _throttle.TryBegin(connection.RemoteEndPoint, null, out _);
+            oversized?.Fail();
+            Audit(connection, AuditAction.Login, AuditOutcome.Denied, null, detail: "user name too long");
+            throw new AuthenticationFailedException();
+        }
+
+        if (_throttle.TryBegin(connection.RemoteEndPoint, userName, out TimeSpan retryAfter) is { } attempt)
+        {
+            return attempt;
+        }
+
+        Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "backing off");
+        throw new AuthenticationFailedException("Too many failed logins; try again later.") { RetryAfter = retryAfter };
+    }
+
+    private Exception ProviderFailed(LoginThrottle.Attempt attempt, TransferConnection connection, string? userName, Exception error)
+    {
+        attempt.Release();
+        Audit(connection, AuditAction.Login, AuditOutcome.Failed, userName, detail: error.GetType().Name);
+        return error is OperationCanceledException ? error : new AuthenticationFailedException("Authentication is not available.", error);
+    }
+
+    private sealed class Lease(Action release) : IDisposable
+    {
+        private Action? _release = release;
+
+        public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
+    }
+}
+
+/// <summary>An access-key login waiting for the request's signature to be checked.</summary>
+public sealed class AccessKeyLogin : IDisposable
+{
+    private readonly TransferHost _host;
+    private readonly AccessKey _key;
+    private readonly TransferConnection _connection;
+    private LoginThrottle.Attempt? _attempt;
+
+    internal AccessKeyLogin(TransferHost host, AccessKey key, TransferConnection connection, LoginThrottle.Attempt attempt)
+    {
+        _host = host;
+        _key = key;
+        _connection = connection;
+        _attempt = attempt;
+    }
+
+    /// <summary>The secret to verify the signature with, in fixed time. Never log it.</summary>
+    public string SecretAccessKey => _key.SecretAccessKey;
+
+    /// <summary>The user the key signs for.</summary>
+    public User User => _key.User;
+
+    /// <summary>The signature was good: opens the session. Call once, and only after verifying.</summary>
+    public ValueTask<TransferSession> AcceptAsync()
+    {
+        LoginThrottle.Attempt attempt = Interlocked.Exchange(ref _attempt, null) ?? throw new InvalidOperationException("The login has already ended.");
+        attempt.Release();
+        return _host.OpenSessionAsync(_key.User, _connection);
+    }
+
+    /// <summary>The signature was bad. Records the failure and returns the exception to throw.</summary>
+    public AuthenticationFailedException Reject()
+    {
+        LoginThrottle.Attempt attempt = Interlocked.Exchange(ref _attempt, null) ?? throw new InvalidOperationException("The login has already ended.");
+        return _host.Refuse(attempt, _connection, _key.AccessKeyId);
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        if (_attempt is not null)
+        {
+            Reject();
+        }
+    }
+}
