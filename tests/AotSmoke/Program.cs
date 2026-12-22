@@ -122,6 +122,31 @@ await using (TransferSession session = await host.LoginAsync(new PasswordCredent
     }
 }
 
+// Local disk: paged listing and a multipart upload.
+string directory = Directory.CreateTempSubdirectory("onefiletransfer-smoke-").FullName;
+try
+{
+    StorageLocation local = Storage.Local(directory).Resolve("alice");
+    var disk = (LocalFileStore)local.Store;
+    VirtualPath joined = local.Root.Append("joined");
+    string upload = await disk.CreateMultipartUploadAsync(joined, new FileWriteOptions { Overwrite = false });
+    UploadPart second = await disk.UploadPartAsync(joined, upload, 2, new MemoryStream(content));
+    UploadPart first = await disk.UploadPartAsync(joined, upload, 1, new MemoryStream(content));
+    await using (IFileUpload assembled = await disk.AssembleAsync(joined, upload, [first, second]))
+    {
+        Require((await assembled.CommitAsync()).Length == 2 * content.Length, "local multipart");
+    }
+
+    await disk.CopyFileAsync(joined, local.Root.Append("copy"), overwrite: false);
+    ListPage page = await disk.ListAsync(local.Root, new ListRequest { PageSize = 1 });
+    ListPage rest = await disk.ListAsync(local.Root, new ListRequest { ContinuationToken = page.ContinuationToken });
+    Require(page.Entries.Concat(rest.Entries).Select(e => e.Name).SequenceEqual(["copy", "joined"]), "local listing");
+}
+finally
+{
+    Directory.Delete(directory, recursive: true);
+}
+
 var store = new MemoryFileStore();
 await store.UploadAsync(VirtualPath.Parse("client-side"), new MemoryStream(content), content.Length);
 

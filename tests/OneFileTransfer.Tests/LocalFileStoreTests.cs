@@ -9,7 +9,7 @@ using RecursiveAI.OneFileTransfer.Users;
 
 namespace OneFileTransfer.Tests;
 
-public sealed class LocalFileStoreTests : IDisposable
+public sealed partial class LocalFileStoreTests : IDisposable
 {
     private readonly string _base = Path.Join(Path.GetTempPath(), "oft-local-" + Guid.NewGuid().ToString("N"));
     private readonly string _root;
@@ -700,11 +700,11 @@ public sealed class LocalFileStoreTests : IDisposable
         Assert.Equal(0, mklink.ExitCode);
     }
 
-    private sealed class HostUnderTest(Storage storage, TransferLimits? limits = null) : IAsyncDisposable
+    private sealed class HostUnderTest(Storage storage, TransferLimits? limits = null, long? quota = null) : IAsyncDisposable
     {
         private readonly TransferHost _host = new(new TransferHostSettings
         {
-            Authenticator = CallbackAuthenticator.Passwords((name, _) => new User(name, storage)),
+            Authenticator = CallbackAuthenticator.Passwords((name, _) => new User(name, storage) { QuotaBytes = quota }),
             Limits = limits ?? new TransferLimits(),
         });
 

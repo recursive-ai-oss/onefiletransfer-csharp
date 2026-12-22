@@ -12,13 +12,14 @@ namespace RecursiveAI.OneFileTransfer.Stores;
 /// below the root is refused wherever a path goes through it or names it, wherever it points, and is left out of listings. A name
 /// must be spelled exactly as it is on disk, so a case-insensitive file system or a Windows short name cannot give one file a
 /// second name. Uploads are written beside their destination under a reserved name starting <c>.~oft-</c>, which no path may
-/// use, and renamed into place on commit. The root directory is created on first write.
+/// use, and renamed into place on commit. The parts of a multipart upload are kept the same way and survive a restart. The
+/// root directory is created on first write.
 /// </summary>
 /// <remarks>
 /// Someone who can change the directory by other means can still defeat parts of this; the documentation on storage targets says
 /// how. Content types and metadata are not kept. Files are not flushed to the device before the commit rename.
 /// </remarks>
-public sealed partial class LocalFileStore : IResumableFileStore
+public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFileStore
 {
     /// <summary>How long a suspended upload is kept by default: 24 hours.</summary>
     public static readonly TimeSpan DefaultSuspendedLifetime = TimeSpan.FromHours(24);
@@ -47,6 +48,7 @@ public sealed partial class LocalFileStore : IResumableFileStore
     private readonly Lock _lock = new();
     private readonly string _root;
     private readonly TimeSpan _suspendedLifetime;
+    private readonly TimeSpan _multipartLifetime;
     private string? _realRoot;
 
     /// <summary>Serves the files under a directory.</summary>
@@ -54,13 +56,20 @@ public sealed partial class LocalFileStore : IResumableFileStore
     /// The directory, relative to the current directory if not absolute. It is trusted: links in this path itself are followed.
     /// </param>
     /// <param name="suspendedLifetime">How long suspended uploads are kept; <see cref="DefaultSuspendedLifetime"/> if null.</param>
-    public LocalFileStore(string rootDirectory, TimeSpan? suspendedLifetime = null)
+    /// <param name="multipartLifetime">
+    /// How long a multipart upload that receives nothing is kept; <see cref="DefaultMultipartLifetime"/> if null.
+    /// </param>
+    public LocalFileStore(string rootDirectory, TimeSpan? suspendedLifetime = null, TimeSpan? multipartLifetime = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(rootDirectory);
         _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootDirectory));
         _suspendedLifetime = suspendedLifetime ?? DefaultSuspendedLifetime;
         ArgumentOutOfRangeException.ThrowIfLessThan(_suspendedLifetime, TimeSpan.Zero, nameof(suspendedLifetime));
+        _multipartLifetime = multipartLifetime ?? DefaultMultipartLifetime;
+        ArgumentOutOfRangeException.ThrowIfLessThan(_multipartLifetime, TimeSpan.Zero, nameof(multipartLifetime));
     }
+
+    internal string RootDirectory => _root;
 
     private enum Found
     {
@@ -91,40 +100,6 @@ public sealed partial class LocalFileStore : IResumableFileStore
             _ => null,
         };
     }, cancellationToken);
-
-    /// <inheritdoc/>
-    public ValueTask<ListPage> ListAsync(VirtualPath directory, ListRequest request, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        ArgumentOutOfRangeException.ThrowIfLessThan(request.PageSize, 1, nameof(request));
-        return Run(() =>
-        {
-            Location at = Locate(directory);
-            if (at.Found != Found.Directory)
-            {
-                return directory.IsRoot && at.Found == Found.Missing ? new ListPage([], null) : throw new PathNotFoundException();
-            }
-
-            List<(string Key, FileEntry Entry)> found = [];
-            string prefix = directory.IsRoot ? "" : directory.Value[1..] + "/";
-            Collect(at.FullPath, prefix, request, found, cancellationToken);
-
-            // A directory swapped for a link while it was being read must not be reported.
-            if (Locate(directory).Found != Found.Directory)
-            {
-                throw new PathNotFoundException();
-            }
-
-            string? token = null;
-            if (found.Count > request.PageSize)
-            {
-                found.RemoveAt(found.Count - 1);
-                token = found[^1].Key;
-            }
-
-            return new ListPage([.. found.Select(item => item.Entry)], token);
-        }, cancellationToken);
-    }
 
     /// <inheritdoc/>
     public ValueTask<Stream> OpenReadAsync(VirtualPath path, ByteRange range = default, CancellationToken cancellationToken = default)
@@ -199,7 +174,9 @@ public sealed partial class LocalFileStore : IResumableFileStore
 
             // Abandoned and suspended uploads do not keep a directory alive; anything else, listed or not, does.
             List<FileSystemInfo> content = [.. new DirectoryInfo(at.FullPath).EnumerateFileSystemInfos("*", AllEntries)];
-            content.RemoveAll(info => !IsLink(info) && IsTemp(info.Name) && TryRemove(info.FullName, info, AbandonedAfter));
+            content.RemoveAll(info => !IsLink(info)
+                && ((IsTemp(info.Name) && TryRemove(info.FullName, info, AbandonedAfter))
+                    || (info is DirectoryInfo && IsMultipart(info.Name) && TryRemoveExpiredMultipart(info))));
             if (content.Any(info => IsLink(info) || info is not FileInfo || !IsSuspended(info.Name)))
             {
                 throw new PathConflictException("The directory is not empty.");
@@ -522,66 +499,16 @@ public sealed partial class LocalFileStore : IResumableFileStore
         }
     }
 
-    // Adds, in key order, what follows the continuation token, up to one more than a page.
-    private void Collect(string directory, string prefix, ListRequest request, List<(string Key, FileEntry Entry)> found, CancellationToken cancellationToken)
+    // Called for a reserved name met while reading a directory.
+    private void CleanUp(FileSystemInfo info)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        List<(string Key, FileSystemInfo Info)> children = [];
-        foreach (FileSystemInfo info in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", AllEntries))
+        if (info is FileInfo && (IsTemp(info.Name) || IsSuspended(info.Name)))
         {
-            if (IsLink(info))
-            {
-                continue;
-            }
-
-            if (info.Name.StartsWith(Reserved, StringComparison.OrdinalIgnoreCase))
-            {
-                if (info is FileInfo && (IsTemp(info.Name) || IsSuspended(info.Name)))
-                {
-                    TryRemove(info.FullName, info, IsTemp(info.Name) ? AbandonedAfter : _suspendedLifetime);
-                }
-
-                continue;
-            }
-
-            if (VirtualPath.IsValidName(info.Name) && IsUsableName(info.Name))
-            {
-                children.Add((info is DirectoryInfo ? prefix + info.Name + "/" : prefix + info.Name, info));
-            }
+            TryRemove(info.FullName, info, IsTemp(info.Name) ? AbandonedAfter : _suspendedLifetime);
         }
-
-        children.Sort(static (x, y) => ObjectFileStore.KeyOrder.Compare(x.Key, y.Key));
-        string? after = request.ContinuationToken;
-        foreach ((string key, FileSystemInfo info) in children)
+        else if (info is DirectoryInfo && IsMultipart(info.Name))
         {
-            if (found.Count > request.PageSize)
-            {
-                return;
-            }
-
-            bool isNew = after is null || ObjectFileStore.KeyOrder.Compare(key, after) > 0;
-            bool descend = request.Recursive && info is DirectoryInfo && (isNew || after!.StartsWith(key, StringComparison.Ordinal));
-            if (!VirtualPath.TryParseRelative(key, out VirtualPath path))
-            {
-                continue;
-            }
-
-            try
-            {
-                if (isNew)
-                {
-                    found.Add((key, Entry(path, info)));
-                }
-
-                if (descend && found.Count <= request.PageSize && AttributesOf(info.FullName) is { } now && (now & FileAttributes.ReparsePoint) == 0)
-                {
-                    Collect(info.FullName, key, request, found, cancellationToken);
-                }
-            }
-            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
-            {
-                // Removed while listing, or closed to this process: not part of the listing.
-            }
+            TryRemoveExpiredMultipart(info);
         }
     }
 
