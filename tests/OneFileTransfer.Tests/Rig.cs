@@ -52,6 +52,9 @@ internal sealed class Rig
 
     private Storage? _storage;
 
+    /// <summary>Puts users somewhere other than <see cref="Store"/>.</summary>
+    public void UseStorage(Storage storage) => _storage = storage;
+
     public TransferHost Host { get; }
 
     public Permissions Permissions { get; set; } = Permissions.All;

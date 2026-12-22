@@ -127,6 +127,7 @@ await store.UploadAsync(VirtualPath.Parse("client-side"), new MemoryStream(conte
 
 Require(uploaded.SequenceEqual(["/in/data.bin", "/parts"]), "events");
 Require(audited > 0, "audit");
+Require(await SftpSmoke.RunAsync(), "sftp round trip");
 
 // The S3 client: signing and reading a listing, answered without a network.
 var s3 = new S3Client(new S3ClientSettings
