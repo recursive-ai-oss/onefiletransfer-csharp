@@ -22,6 +22,18 @@ public sealed record TransferHostSettings
     /// <summary>The limits.</summary>
     public TransferLimits Limits { get; init; } = new();
 
+    /// <summary>
+    /// Endings of the names under which clients upload a file before renaming it to its own name. A <c>?</c> stands for any
+    /// one character, and the comparison is case-sensitive. The default is <c>.filepart</c> (WinSCP, files over 100 kB) and
+    /// <c>.????????.partial</c> (rclone over SFTP and FTP). Committing a file under such a name raises no upload event, and
+    /// the pre-commit hook is given the name without the ending; renaming it to a name without one runs the hook again and
+    /// raises the upload event for the new name. A file that is never renamed is therefore never announced, though it is
+    /// stored and readable. Not applied to S3 and AS2, which cannot rename, nor to users without
+    /// <see cref="Permissions.Delete"/>, who cannot either. Empty turns this off.
+    /// </summary>
+    /// <exception cref="ArgumentException">The host is given an empty ending, or one with a <c>/</c>.</exception>
+    public IReadOnlyList<string> TemporaryUploadSuffixes { get; init; } = [".filepart", ".????????.partial"];
+
     /// <summary>The application's hooks.</summary>
     public TransferEvents Events { get; init; } = new();
 
@@ -64,6 +76,7 @@ public sealed class TransferHost
         ArgumentNullException.ThrowIfNull(settings.Limits);
         ArgumentNullException.ThrowIfNull(settings.Events);
         _settings = settings;
+        TemporaryNames = new TemporaryNames(settings.TemporaryUploadSuffixes);
         _accessKeys = settings.AccessKeys ?? settings.Authenticator as IAccessKeyProvider;
         _throttle = new LoginThrottle(settings.Limits, settings.TimeProvider);
     }
@@ -72,6 +85,8 @@ public sealed class TransferHost
     public TransferLimits Limits => _settings.Limits;
 
     internal TransferEvents Events => _settings.Events;
+
+    internal TemporaryNames TemporaryNames { get; }
 
     internal TimeProvider Time => _settings.TimeProvider;
 

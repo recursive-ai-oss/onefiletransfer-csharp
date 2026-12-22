@@ -12,11 +12,15 @@ public sealed class TransferEvents
     /// <summary>
     /// Runs when an upload has arrived completely and before it becomes visible. Return false, or throw
     /// <see cref="UploadRejectedException"/>, to discard it. Any other exception discards it too. Renames and copies of files
-    /// already stored do not run it.
+    /// already stored do not run it, except a rename that takes a file from a temporary name
+    /// (<see cref="Sessions.TransferHostSettings.TemporaryUploadSuffixes"/>): then a refusal refuses the rename.
     /// </summary>
     public Func<PreCommitEvent, CancellationToken, ValueTask<bool>>? PreCommit { get; init; }
 
-    /// <summary>A complete upload was committed. Raised once per upload, and never for one that was aborted or rejected.</summary>
+    /// <summary>
+    /// A complete upload was committed. Raised once per upload, and never for one that was aborted or rejected. For a file
+    /// uploaded under a temporary name it is raised when the file is renamed to its own.
+    /// </summary>
     public Func<UploadEvent, CancellationToken, ValueTask>? OnUpload { get; init; }
 
     /// <summary>The protocol reported a download as complete.</summary>
@@ -25,7 +29,10 @@ public sealed class TransferEvents
     /// <summary>A file or directory was deleted. A recursive delete raises one event, for the directory.</summary>
     public Func<DeleteEvent, CancellationToken, ValueTask>? OnDelete { get; init; }
 
-    /// <summary>A file or directory was renamed. One event, however the store did it.</summary>
+    /// <summary>
+    /// A file or directory was renamed. One event, however the store did it. A rename that takes a file from a temporary name
+    /// raises <see cref="OnUpload"/> instead.
+    /// </summary>
     public Func<RenameEvent, CancellationToken, ValueTask>? OnRename { get; init; }
 
     /// <summary>A user logged in. Not raised per request by HTTP protocols.</summary>
@@ -69,7 +76,10 @@ public sealed class PreCommitEvent : TransferEvent
         _open = open;
     }
 
-    /// <summary>Where the file is going, relative to the user's root.</summary>
+    /// <summary>
+    /// Where the file is going, relative to the user's root: for one uploaded under a temporary name, the name without the
+    /// ending.
+    /// </summary>
     public VirtualPath Path { get; }
 
     /// <summary>Its size.</summary>

@@ -289,13 +289,16 @@ drops.
 In a WinSCP script, `-hostkey` takes the fingerprint as `ecdsa-sha2-nistp256 256 <digest>` for an ECDSA P-256 key, the
 digest being what follows `SHA256:` elsewhere.
 
-**Applications and WinSCP's temporary names.** With WinSCP's defaults, `onUpload` and the pre-commit hook are given
-`name.filepart`, and the file is renamed to `name` after `onUpload` returns; an existing `name` is deleted just before.
-Do not take a `.filepart` name for the final one, and do not move or delete that file from `onUpload`, or the rename
-fails. Either act when the file gets its name, with `SftpServer.Start` and the `OnRename` event of
-[events](events-and-commits.md#events), or have users turn the temporary name off (Preferences, Transfer, Endurance;
-`put -resumesupport=off` in a script), which gives up resuming. A pre-commit rule about file names has to allow for the
-suffix.
+**WinSCP's temporary names.** `onUpload` is given `name`, not `name.filepart`: it is raised when WinSCP renames the
+complete file, and the pre-commit hook is asked both when the file has arrived and before that rename (see
+[uploads under a temporary name](events-and-commits.md#uploads-under-a-temporary-name)). To replace a file WinSCP deletes
+the old one just before the rename, so the application gets a delete event and then the upload event. If the hook answers
+yes the first time and no the second, the old file is already gone and the new one stays under its temporary name. WinSCP
+sets the modification time after the rename, so a callback that moves the file away at once can make that step fail.
+
+A user without the Delete permission can neither replace a file this way nor finish the rename, so WinSCP's upload of a
+large file stays as `name.filepart` and is announced under that name; nothing stored is lost. For the file to get its own name, such users have to turn the
+temporary name off (Preferences, Transfer, Endurance; `put -resumesupport=off` in a script), which gives up resuming.
 
 ## Interoperability checks
 
