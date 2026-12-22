@@ -25,3 +25,4 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - SFTP over SSH on OneSsh: `SftpServer.Listen` with password and public-key logins and nothing but SFTP on offer, and `SftpClient.ConnectAsync` with host-key checking.
 - S3-compatible server (`S3Server.Listen`): objects, multipart, copy, listings, ranges and conditional requests over any storage target, with Signature Version 4 headers, presigned URLs, chunked payloads and checksums.
 - WebDAV client: the same transfers, results and storage targets as the FTP and SFTP clients, with server-side copy and move, locks, quota, and resume that never joins two versions of a file.
+- The FTP, SFTP and WebDAV clients report the same errors for the same refusals; the FTP client no longer replaces a file on rename unless asked to.

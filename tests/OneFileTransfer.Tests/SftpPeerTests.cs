@@ -76,7 +76,7 @@ public sealed class SftpPeerTests
         await client.RenameAsync("docs/part", "docs/big", overwrite: true);
         Assert.Null(await client.GetEntryAsync("docs/part"));
         Assert.True((await client.GetSpaceAsync()).TotalBytes > 0);
-        await Assert.ThrowsAsync<RemoteStorageException>(() => client.DeleteDirectoryAsync("docs"));
+        await Assert.ThrowsAsync<PathConflictException>(() => client.DeleteDirectoryAsync("docs"));
         await client.DeleteFileAsync("docs/big");
         await client.DeleteDirectoryAsync("docs");
         await Assert.ThrowsAsync<PathNotFoundException>(() => client.DeleteFileAsync("docs/big"));

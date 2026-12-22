@@ -76,7 +76,10 @@ public sealed class FtpClientVsftpdTests : IDisposable
         await client.RenameAsync("half.bin", "sub/moved.bin");
         Assert.True(File.Exists(server.FileAt("sub/moved.bin")));
         await Assert.ThrowsAsync<PathNotFoundException>(() => client.DownloadAsync("half.bin", new MemoryStream()));
-        await Assert.ThrowsAsync<PathNotFoundException>(() => client.DeleteDirectoryAsync("sub"));
+        await Assert.ThrowsAsync<PathConflictException>(() => client.DeleteDirectoryAsync("sub"));
+        await Assert.ThrowsAsync<PathConflictException>(() => client.CreateDirectoryAsync("sub"));
+        await Assert.ThrowsAsync<PathConflictException>(() => client.RenameAsync("sub/moved.bin", "sub"));
+        await Assert.ThrowsAsync<PathConflictException>(() => client.DeleteFileAsync("sub"));
         await client.DeleteFileAsync("sub/moved.bin");
         await client.DeleteDirectoryAsync("sub");
         Assert.False(Directory.Exists(server.FileAt("sub")));

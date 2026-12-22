@@ -92,7 +92,7 @@ public sealed partial class SftpClient
                         throw new LimitExceededException("The listing has too many entries.");
                     }
 
-                    entries.Add(Entry(name, Join(directory, name), attributes));
+                    entries.Add(Entry(name, ClientPaths.Join(directory, name), attributes));
                 }
             }
         }
@@ -108,25 +108,27 @@ public sealed partial class SftpClient
     {
         CheckPath(path);
         Reply reply = await RequestAsync(id => Request(PacketType.MkDir, id).String(path).UInt32(0), cancellationToken).ConfigureAwait(false);
-        await EnsureCreatedAsync(reply, path, cancellationToken).ConfigureAwait(false);
+        await EnsureDoneAsync(reply, Refused.Create, path, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Deletes a file.</summary>
     /// <exception cref="PathNotFoundException">There is no such file.</exception>
+    /// <exception cref="PathConflictException">It is a directory.</exception>
     public async Task DeleteFileAsync(string path, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        (await PathRequestAsync(PacketType.Remove, path, cancellationToken).ConfigureAwait(false)).EnsureOk();
+        Reply reply = await PathRequestAsync(PacketType.Remove, path, cancellationToken).ConfigureAwait(false);
+        await EnsureDoneAsync(reply, Refused.Delete, path, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Deletes an empty directory.</summary>
-    /// <exception cref="RemoteStorageException">
-    /// The server would not, for example because it is not empty; version 3 has no status that says so.
-    /// </exception>
+    /// <exception cref="PathNotFoundException">There is no such directory.</exception>
+    /// <exception cref="PathConflictException">It is not empty, or not a directory.</exception>
     public async Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        (await PathRequestAsync(PacketType.RmDir, path, cancellationToken).ConfigureAwait(false)).EnsureOk();
+        Reply reply = await PathRequestAsync(PacketType.RmDir, path, cancellationToken).ConfigureAwait(false);
+        await EnsureDoneAsync(reply, Refused.RemoveDirectory, path, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Renames or moves a file or directory. An existing target is not replaced.</summary>
@@ -161,7 +163,7 @@ public sealed partial class SftpClient
         }
         else
         {
-            await EnsureCreatedAsync(reply, newPath, cancellationToken).ConfigureAwait(false);
+            await EnsureDoneAsync(reply, Refused.Create, newPath, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -213,36 +215,49 @@ public sealed partial class SftpClient
         return path.Length == 0 ? "." : path;
     }
 
-    private static string Join(string directory, string name) =>
-        directory.Length == 0 ? name : directory[^1] == '/' ? directory + name : $"{directory}/{name}";
-
-    // Version 3 answers "already exists" with its general failure, so the path is looked at to tell it from other failures.
-    private async Task EnsureCreatedAsync(Reply reply, string path, CancellationToken cancellationToken)
+    // Version 3 has one general failure status for most refusals, and some servers answer "no such file" for a directory
+    // used as a file. The path is then looked at, to give the class of error the other clients give: something already there
+    // (create), a directory in place of a file, or a directory that is not empty or not one (remove) is a conflict.
+    private async Task<FileTransferException> ExplainAsync(FileTransferException error, Refused what, string path, CancellationToken cancellationToken)
     {
-        if (reply.Error() is not { } error)
+        bool general = error is RemoteStorageException { ReplyCode: (int)StatusCode.Failure };
+        if (!general && (what == Refused.Create || error is not PathNotFoundException))
         {
-            return;
+            return error;
         }
 
-        if (error is RemoteStorageException { ReplyCode: (int)StatusCode.Failure })
+        bool conflict;
+        try
         {
-            bool exists;
-            try
+            conflict = await GetEntryAsync(path, cancellationToken).ConfigureAwait(false) is { } entry && what switch
             {
-                exists = await GetEntryAsync(path, cancellationToken).ConfigureAwait(false) is not null;
-            }
-            catch (FileTransferException)
-            {
-                exists = false;
-            }
-
-            if (exists)
-            {
-                throw new PathConflictException(error.Message) { ReplyCode = error.ReplyCode };
-            }
+                Refused.Create => true,
+                Refused.RemoveDirectory => !entry.IsDirectory || (general && (await ListAsync(path, cancellationToken).ConfigureAwait(false)).Count > 0),
+                _ => entry.IsDirectory,
+            };
+        }
+        catch (FileTransferException)
+        {
+            conflict = false;
         }
 
-        throw error;
+        return conflict ? new PathConflictException(error.Message, error) { ReplyCode = error.ReplyCode } : error;
+    }
+
+    private async Task EnsureDoneAsync(Reply reply, Refused what, string path, CancellationToken cancellationToken)
+    {
+        if (reply.Error() is { } error)
+        {
+            throw await ExplainAsync(error, what, path, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private enum Refused
+    {
+        Create,
+        Open,
+        Delete,
+        RemoveDirectory,
     }
 
     private async Task SetAttributesAsync(string path, Attributes attributes, CancellationToken cancellationToken)

@@ -9,4 +9,9 @@
     <InternalsVisibleTo Include="$(LibName).Interop.S3" />
   </ItemGroup>
 
+  <!-- Compiled into each protocol package that has a client. -->
+  <ItemGroup>
+    <Compile Remove="Clients/Shared/**" />
+  </ItemGroup>
+
 </Project>

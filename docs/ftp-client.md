@@ -64,4 +64,19 @@ After a cancelled or failed transfer the client reads the server's reply and che
 
 Every wait has a limit: connecting and TLS handshake 30 s, a complete reply 60 s, a data connection that moves nothing 60 s. Replies are limited to 64 KiB, listings to 100 000 entries and 32 MiB, downloads to 16 GiB, recursion to 32 levels. All are settings.
 
-Failures are the library's typed errors with the server's reply code. Reply 550 means a file is missing or not allowed, which servers do not tell apart; it is reported as not found. Errors of the local file system come through as the platform reports them.
+Failures are the library's typed errors with the server's reply code. Replies 550 and 553 say only that something was not done, so the client then asks what is at the path (`MLST`, or `SIZE` and `CWD`) and reports:
+
+| What is found | Error |
+|---|---|
+| something where a directory was to be made or a file renamed to | path conflict |
+| a directory where a file was asked for, or a file where a directory was | path conflict |
+| a directory to remove that lists entries | path conflict |
+| the thing itself, otherwise | permission denied |
+| nothing, for an upload or new directory whose parent is there | permission denied |
+| nothing, otherwise | path not found |
+
+A server that hides what is there from a user who may not have it answers "not found" to the question too, and so does the client; so does a connection that had to be closed after the refusal. "Permission denied" covers any other reason a server has for refusing what exists, such as a rejected upload. Reply 521 to `MKD` is a path conflict (RFC 959 appendix II). Errors of the local file system come through as the platform reports them.
+
+## Overwriting
+
+Uploads and downloads replace. A rename does not unless `overwrite` is asked for. FTP cannot state that condition and many servers replace on `RNTO`, so the client looks at the new path first: something made there in between, or hidden from the user, can still be replaced. With `overwrite` the server decides.

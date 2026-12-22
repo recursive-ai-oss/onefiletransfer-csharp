@@ -232,9 +232,10 @@ Resuming an upload asks for the remote length and writes from there without trun
 source is replaced. Where the server already has every byte, one empty write and the close are still sent. Resuming a
 download continues a kept partial copy, and starts again if that is longer than the remote file.
 
-Failures are the library's typed errors with the SFTP status code. Version 3 has no status for "already exists", so when
-making a directory or renaming fails generally, the client looks whether something is at the target and reports a
-conflict if so. A lost connection is a protocol error.
+Failures are the library's typed errors with the SFTP status code. Version 3 has one general failure status, and some
+servers answer "no such file" for a directory used as a file, so after either the client looks at the path: something
+already there when making a directory or renaming, a directory where a file was wanted, or a directory to remove that is
+not empty, is a path conflict. A lost connection is a protocol error.
 
 Everything a server says is untrusted: reply, listing and download sizes are bounded; a listed name that holds a slash or
 a control character, or is not valid UTF-8, fails the listing; a name going to a storage target or local directory must
