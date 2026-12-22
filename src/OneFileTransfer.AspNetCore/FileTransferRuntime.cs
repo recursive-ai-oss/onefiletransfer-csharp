@@ -62,6 +62,11 @@ internal sealed partial class FileTransferRuntime : IDisposable, IAsyncDisposabl
             Authenticator = authenticators.Count == 1 ? authenticators[0] : new CompositeUserProvider([.. authenticators]),
             Limits = Configuration.Limits,
         };
+        if (Configuration.TemporaryUploadSuffixes is { } suffixes)
+        {
+            settings = settings with { TemporaryUploadSuffixes = suffixes };
+        }
+
         foreach (Func<IServiceProvider, TransferHostSettings, TransferHostSettings> configure in builder.HostSettings)
         {
             settings = configure(services, settings);

@@ -34,6 +34,7 @@ repeat values. Relative file and directory names start at the content root. Dura
 | `usersFile` | Instead of the two above: the path of such a file |
 | `storage` | Targets by name; `default` is the one a user without `storage` gets |
 | `limits` | The properties of `TransferLimits` ([limits](limits.md)) |
+| `temporaryUploadSuffixes` | Endings of [temporary upload names](events-and-commits.md#uploads-under-a-temporary-name); replaces the default, `[]` turns it off |
 | `s3` | `region`, `baseHostName`, `maxClockSkew`, `maxRequestDocumentBytes`, `contentTagCacheEntries` |
 | `webDav` | `realm`, `allowBasicOverPlaintext`, `credentialCacheLifetime`, `allowInfiniteDepth`, `maxLockTimeout`, `maxLocksPerUser`, `maxLocks`, `maxPropertyBytesPerUser`, `maxPropertyBytes` |
 | `ftp` | `address`, `port`, `certificate`, `implicitTls`, `allowPlaintextLogin`, `allowClearDataConnections`, `allowAnonymous`, `allowActiveMode`, `passivePorts` (`50000-50100`), `publicAddress`, `dataConnectionTimeout`. Its presence starts the server |

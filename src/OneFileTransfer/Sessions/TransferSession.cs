@@ -415,8 +415,11 @@ public sealed partial class TransferSession : IAsyncDisposable
 
     /// <summary>
     /// Renames or moves a file or directory within the user's root. Needs <see cref="Permissions.Write"/> and
-    /// <see cref="Permissions.Delete"/>. A directory is never merged into or replaced.
+    /// <see cref="Permissions.Delete"/>. A directory is never merged into or replaced. Renaming a file from a temporary name
+    /// (<see cref="TransferHostSettings.TemporaryUploadSuffixes"/>) to another runs the pre-commit hook first and raises the
+    /// upload event in place of the rename event.
     /// </summary>
+    /// <exception cref="UploadRejectedException">The pre-commit hook refused a file leaving its temporary name.</exception>
     /// <exception cref="PathNotFoundException">There is no source, or no parent for the destination.</exception>
     /// <exception cref="PathConflictException">The destination cannot be replaced, or lies inside the source.</exception>
     public async ValueTask RenameAsync(VirtualPath source, VirtualPath destination, bool overwrite = false, CancellationToken cancellationToken = default)
@@ -424,6 +427,12 @@ public sealed partial class TransferSession : IAsyncDisposable
         Demand(Permissions.Write | Permissions.Delete, AuditAction.Rename, source);
         bool isDirectory = false;
         bool moved = false;
+
+        // Outside the change below, so that a slow hook holds up nobody else.
+        FileEntry? checkedFile = Publishes(source, destination)
+            ? await CheckPublishAsync(source, destination, overwrite, cancellationToken).ConfigureAwait(false)
+            : null;
+        FileEntry? published = null;
         await ChangeAsync(
             async () =>
             {
@@ -434,6 +443,17 @@ public sealed partial class TransferSession : IAsyncDisposable
                 }
 
                 isDirectory = from.IsDirectory;
+                if (!isDirectory && Publishes(source, destination))
+                {
+                    // Another connection may have written the name again while the hook was reading.
+                    if (checkedFile is null || from.Length != checkedFile.Length || from.LastModified != checkedFile.LastModified || from.ETag != checkedFile.ETag)
+                    {
+                        throw new PathConflictException("The file changed while it was being checked.");
+                    }
+
+                    published = @from with { Path = destination };
+                }
+
                 await StoreAsync(
                     () => Store.MoveAsync(StorePath(source), StorePath(destination), overwrite && CanOverwrite, cancellationToken),
                     AuditAction.Rename,
@@ -449,6 +469,13 @@ public sealed partial class TransferSession : IAsyncDisposable
 
         await DiscardSuspendedAsync(StorePath(destination), cancellationToken).ConfigureAwait(false);
         Audit(AuditAction.Rename, AuditOutcome.Succeeded, source, destination);
+        if (published is not null)
+        {
+            // The application never heard of the temporary file, so for it this is the upload, not a rename.
+            await NotifyUploadAsync(published).ConfigureAwait(false);
+            return;
+        }
+
         await Host.NotifyAsync(Host.Events.OnRename, new RenameEvent(User, Connection, source, destination, isDirectory)).ConfigureAwait(false);
     }
 
@@ -683,9 +710,14 @@ public sealed partial class TransferSession : IAsyncDisposable
 
     internal async ValueTask CheckCommitAsync(IFileUpload upload, VirtualPath path, CancellationToken cancellationToken)
     {
+        var pending = new PreCommitEvent(User, Connection, FinalName(path) ?? path, upload.Length, upload.OpenStagedAsync);
+        await RunPreCommitAsync(pending, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask RunPreCommitAsync(PreCommitEvent pending, CancellationToken cancellationToken)
+    {
         if (Host.Events.PreCommit is { } hook)
         {
-            var pending = new PreCommitEvent(User, Connection, path, upload.Length, upload.OpenStagedAsync);
             bool accepted;
             try
             {
@@ -754,8 +786,9 @@ public sealed partial class TransferSession : IAsyncDisposable
         return committed! with { Path = path };
     }
 
+    // A file under a temporary name is not announced; the rename that gives it its name is.
     internal ValueTask NotifyUploadAsync(FileEntry entry) =>
-        Host.NotifyAsync(Host.Events.OnUpload, new UploadEvent(User, Connection, entry));
+        FinalName(entry.Path) is not null ? ValueTask.CompletedTask : Host.NotifyAsync(Host.Events.OnUpload, new UploadEvent(User, Connection, entry));
 
     // Runs a change to committed files. With a quota, changes are serialised and the usage figure follows them.
     private async ValueTask ChangeAsync(Func<ValueTask<long>> change, CancellationToken cancellationToken)

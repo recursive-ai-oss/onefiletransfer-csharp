@@ -21,9 +21,9 @@ internal sealed class Rig
 {
     public const string Password = "test-password-not-a-secret";
 
-    public Rig(TransferLimits? limits = null, Func<PreCommitEvent, ValueTask<bool>>? preCommit = null)
+    public Rig(TransferLimits? limits = null, Func<PreCommitEvent, ValueTask<bool>>? preCommit = null, IReadOnlyList<string>? temporaryUploadSuffixes = null)
     {
-        Host = new TransferHost(new TransferHostSettings
+        var settings = new TransferHostSettings
         {
             Authenticator = CallbackAuthenticator.Passwords((name, password) =>
                 SecretComparer.FixedTimeEquals(password, Password)
@@ -45,7 +45,8 @@ internal sealed class Rig
                 OnRename = (e, _) => Record($"rename {e.Path} {e.NewPath}"),
                 OnLogin = (e, _) => Record("login " + e.User.Name),
             },
-        });
+        };
+        Host = new TransferHost(temporaryUploadSuffixes is null ? settings : settings with { TemporaryUploadSuffixes = temporaryUploadSuffixes });
     }
 
     public ManualTime Time { get; } = new();

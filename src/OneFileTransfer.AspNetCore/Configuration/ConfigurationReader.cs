@@ -33,6 +33,9 @@ internal sealed partial class ConfigurationReader
 
     public TransferLimits Limits { get; private set; } = new();
 
+    /// <summary>Null when not configured, which leaves the host's default.</summary>
+    public List<string>? TemporaryUploadSuffixes { get; private set; }
+
     public Func<S3ServerSettings, S3ServerSettings> S3 { get; private set; } = static settings => settings;
 
     public Func<WebDavSettings, WebDavSettings> WebDav { get; private set; } = static settings => settings;
@@ -59,6 +62,7 @@ internal sealed partial class ConfigurationReader
 
         reader.ReadUsers(settings);
         reader.ReadLimits(settings.Object("limits"));
+        reader.ReadTemporaryUploadSuffixes(settings);
         reader.ReadS3(settings.Object("s3"));
         reader.ReadWebDav(settings.Object("webDav"));
         reader.ReadAs2(settings.Object("as2"));
@@ -343,6 +347,22 @@ internal sealed partial class ConfigurationReader
             MaxUnreadBodyBytes = Size("maxUnreadBodyBytes", d.MaxUnreadBodyBytes),
         };
         settings.Done();
+    }
+
+    private void ReadTemporaryUploadSuffixes(SettingsObject settings)
+    {
+        const string Name = "temporaryUploadSuffixes";
+        if (settings.Strings(Name) is not { } suffixes)
+        {
+            return;
+        }
+
+        if (suffixes.Any(suffix => suffix.Length == 0 || suffix.Contains('/', StringComparison.Ordinal)))
+        {
+            throw settings.Problem(Name, "expected endings of file names, not empty and without '/'");
+        }
+
+        TemporaryUploadSuffixes = suffixes;
     }
 
     private void ReadS3(SettingsObject? settings)

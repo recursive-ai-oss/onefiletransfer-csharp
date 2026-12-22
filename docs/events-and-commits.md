@@ -22,25 +22,60 @@ await using var server = SftpServer.Listen(2222, "host_key", auth: users,
 await server.RunAsync();
 ```
 
-- `onUpload` gets the user, the path and the committed file open for reading; the stream is closed when the callback returns, and the client's reply waits for it. A callback that needs nothing to await can be a plain lambda.
+- `onUpload` gets the user, the path and the committed file open for reading; the stream is closed when the callback returns, and the client's reply waits for it (the reply to the rename, for a file uploaded under a [temporary name](#uploads-under-a-temporary-name)). A callback that needs nothing to await can be a plain lambda.
 - `preCommit` is the [pre-commit hook](#pre-commit-hook) with the same three arguments, over the staged content.
 - `onUpload` also accepts the event form, `(upload, cancellationToken) => ...` returning a `ValueTask`, which carries the file entry and the connection and opens nothing by itself. On cloud storage the open stream of the first form costs one read request for each upload.
 - Other events, limits and audit records are set on a `TransferHost`, passed to the server's `Start` method.
 
 Every server's `RunAsync(cancellationToken)` completes once the server has stopped. It stops the server on Ctrl+C (`SIGINT`), on `SIGTERM` and when the token is cancelled, giving transfers in progress 10 seconds; a second signal ends the process. It also returns when something else calls `StopAsync` or disposes the server. The signals are taken only while `RunAsync` is awaited: an application with a lifetime of its own that must keep them calls `StopAsync` itself.
 
+## Uploads under a temporary name
+
+Some clients upload a file under a temporary name and rename it once it is complete. So that the application hears of the
+file under its own name, the host's `TemporaryUploadSuffixes` lists the endings of such names:
+
+| Default ending | Client |
+|---|---|
+| `.filepart` | WinSCP, for files over 100 kB |
+| `.????????.partial` | rclone over SFTP and FTP (its `--inplace` option turns this off) |
+
+A `?` stands for any one character, and the comparison is case-sensitive. For a file whose name has such an ending:
+
+- Committing it raises no upload event. The pre-commit hook runs as for any upload, and is given the name without the
+  ending.
+- Renaming it to a name without an ending raises the upload event for the new name, and no rename event. Before the rename
+  the pre-commit hook runs again, for the new name and over the stored file; if it refuses, the rename fails and the file
+  stays where it was. A hook therefore sees such a file twice and has to give the same answer to be let through. It runs
+  both times because nothing is remembered between the two steps: the file may have been renamed or copied to the
+  temporary name without the hook ever seeing it.
+- Renaming it to another temporary name raises the rename event, and deleting it the delete event.
+- A file that is never renamed is never announced, although it is stored, counts against the quota and can be downloaded.
+
+Only names count, so a restart or a new connection between the upload and the rename changes nothing. A file that merely
+happens to have such a name is treated the same way. If the file is written again while the hook is reading it, the rename
+fails; the check compares length, modification time and ETag, so it rests on what the storage target records.
+
+The endings do not apply to S3 and AS2, which have no rename, or to a user without the Delete permission, who may not
+rename: for them the name is an ordinary one and the file is announced under it. Permissions and quota are otherwise as for
+any file. In particular, renaming over an existing file needs Overwrite.
+
+An empty list turns this off. It is set on a `TransferHost`, so with the server's `Start` method, or as
+`temporaryUploadSuffixes` in [ASP.NET Core](aspnetcore.md) configuration.
+
+Audit records always carry the names the client used.
+
 ## Pre-commit hook
 
-Runs once the content is complete and before it is visible, and can read it. Returning false, or failing for any reason, discards the upload. It applies to uploads, including appends, restarts and multipart completion, where it sees the whole resulting file. It does not run for renames or copies of stored files, so a rule about names is not enforced by it alone.
+Runs once the content is complete and before it is visible, and can read it. Returning false, or failing for any reason, discards the upload. It applies to uploads, including appends, restarts and multipart completion, where it sees the whole resulting file. It does not run for copies of stored files, or for renames other than from a [temporary name](#uploads-under-a-temporary-name), so a rule about names is not enforced by it alone.
 
 ## Events
 
 | Event | Raised |
 |---|---|
-| upload | once, after a commit |
+| upload | once, after a commit; for a [temporary name](#uploads-under-a-temporary-name), when the file gets its own |
 | download | when the protocol reports the content as delivered |
 | delete | once per deletion, also for a recursive one |
-| rename | once, however the target performs it |
+| rename | once, however the target performs it; not for the step from a temporary name, which raises upload |
 | login | per session; not per request on HTTP protocols |
 
 A download event is raised for each response delivered, not for each file: a client that fetches a large file in ranges, or

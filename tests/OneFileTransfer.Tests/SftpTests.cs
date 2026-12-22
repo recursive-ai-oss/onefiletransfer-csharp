@@ -597,7 +597,7 @@ public sealed class SftpTests
     }
 
     // The requests WinSCP 6.7.2 sends to replace a file, as its own log shows them: a temporary name, then the old file is
-    // removed, the new one renamed into place and its time set. The upload event therefore names the temporary file.
+    // removed, the new one renamed into place and its time set. The upload event names the file under its own name.
     [Fact]
     public async Task AReplacementThroughATemporaryNameEndsUnderTheFinalName()
     {
@@ -616,9 +616,9 @@ public sealed class SftpTests
 
         Assert.Equal("new", await rig.ReadAsync("report.csv"));
         Assert.False(await rig.ExistsAsync("report.csv.filepart"));
-        Assert.Equal(["upload /report.csv.filepart"], rig.EventsOf("upload"));
+        Assert.Equal(["upload /report.csv"], rig.EventsOf("upload"));
         Assert.Equal(["delete /report.csv"], rig.EventsOf("delete"));
-        Assert.Equal(["rename /report.csv.filepart /report.csv"], rig.EventsOf("rename"));
+        Assert.Empty(rig.EventsOf("rename"));
     }
 
     // FileZilla resumes with reput: it opens the file without truncating, asks for its size through the handle and writes

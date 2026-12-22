@@ -29,11 +29,12 @@ internal sealed class WebDavRig : IAsyncDisposable
         Func<WebDavServerSettings, WebDavServerSettings>? configure = null,
         IFileStore? store = null,
         long? quota = null,
-        TransferLimits? limits = null)
+        TransferLimits? limits = null,
+        IReadOnlyList<string>? temporaryUploadSuffixes = null)
     {
         Store = store ?? new MemoryFileStore();
         Storage shared = Storage.Custom(Store, "shared");
-        var host = new TransferHost(new TransferHostSettings
+        var hostSettings = new TransferHostSettings
         {
             Authenticator = CallbackAuthenticator.Passwords((name, password) =>
             {
@@ -76,7 +77,8 @@ internal sealed class WebDavRig : IAsyncDisposable
                     return default;
                 },
             },
-        });
+        };
+        var host = new TransferHost(temporaryUploadSuffixes is null ? hostSettings : hostSettings with { TemporaryUploadSuffixes = temporaryUploadSuffixes });
         var settings = new WebDavServerSettings
         {
             Host = host,

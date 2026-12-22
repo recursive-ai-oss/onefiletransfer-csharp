@@ -38,6 +38,7 @@ Sources: RFC 959, 2228, 2389, 2428, 2577, 2640, 3659, 4217, 7151 and, for `MFMT`
 - Names are UTF-8 (RFC 2640) and decoded strictly; invalid UTF-8 gets 501. Telnet commands before `ABOR` are skipped.
 - **ASCII type changes nothing.** Files are stored and sent byte for byte, so `SIZE` and `REST` always count stored bytes.
 - `RNTO` replaces an existing file, as a POSIX rename does. Rename needs the Write and Delete permissions, and Overwrite to replace. So do `STOR` and `APPE` of an existing file (550), and `perm` leaves out `a` and `w` without it. `RMD` removes empty directories only.
+- A file uploaded as `name.filepart` (WinSCP) or `name.????????.partial` (rclone) is announced by `onUpload` when `RNTO` gives it its name, and the pre-commit hook can refuse that rename with 550; see [uploads under a temporary name](events-and-commits.md#uploads-under-a-temporary-name).
 - `LIST` answers in the shape of `ls -l` with placeholder owner and mode and UTC times; leading options such as `-a` are ignored. Wildcards are not expanded.
 - `MLSD` and `MLST` give the facts `type`, `size`, `modify` and `perm`; `perm` follows the user's permissions.
 - A command sent during a transfer is run after it, except `ABOR` and `STAT`.
