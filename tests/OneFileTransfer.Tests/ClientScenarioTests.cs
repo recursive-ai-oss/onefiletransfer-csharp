@@ -173,8 +173,8 @@ public sealed class ClientScenarioTests : IDisposable
         Storage mine = kind == "local" ? Storage.Local(Local("mine")) : Storage.Memory();
         await client.UploadAsync(new MemoryStream([1, 2, 3]), "a");
         TransferResult pulled = await client.DownloadAsync("a", mine, "in/a");
-        Assert.Equal((3L, "/alice/in/a"), (pulled.Stored!.Length, pulled.Stored.Path.Value));
-        Assert.Equal("/alice/a", (await client.DownloadAsync("a", mine)).Stored!.Path.Value);
+        Assert.Equal((3L, "/in/a"), (pulled.Stored!.Length, pulled.Stored.Path.Value));
+        Assert.Equal("/a", (await client.DownloadAsync("a", mine)).Stored!.Path.Value);
         Assert.Equal(3, (await client.UploadAsync(mine, "in/a", "b")).BytesTransferred);
         Assert.Equal(3, (await client.GetEntryAsync("b"))!.Length);
         await Assert.ThrowsAsync<PathNotFoundException>(() => client.UploadAsync(mine, "none", "b"));
