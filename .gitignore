@@ -20,6 +20,7 @@
 !/fuzz/
 !/tools/
 !/docs/
+!/tools/
 
 bin/
 obj/
