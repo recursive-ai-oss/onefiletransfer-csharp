@@ -596,6 +596,84 @@ public sealed class SftpTests
         Assert.Equal("data", await rig.ReadAsync("f"));
     }
 
+    // The requests WinSCP 6.7.2 sends to replace a file, as its own log shows them: a temporary name, then the old file is
+    // removed, the new one renamed into place and its time set. The upload event therefore names the temporary file.
+    [Fact]
+    public async Task AReplacementThroughATemporaryNameEndsUnderTheFinalName()
+    {
+        var rig = Rooted(new Rig());
+        await rig.SeedAsync("report.csv", "old");
+        await using RawSftp sftp = await RawSftp.StartAsync(rig);
+        Assert.Equal(StatusCode.NoSuchFile, await sftp.StatusAsync(PacketType.LStat, p => p.String("/report.csv.filepart")));
+        byte[] handle = await sftp.OpenAsync("/report.csv.filepart", Put);
+        Assert.Equal(StatusCode.Ok, await sftp.WriteAsync(handle, 0, "new"));
+        Assert.Equal(StatusCode.Ok, await sftp.CloseAsync(handle));
+        Assert.Equal(StatusCode.Ok, await sftp.StatusAsync(PacketType.Remove, p => p.String("/report.csv")));
+        Assert.Equal(StatusCode.Ok, await sftp.StatusAsync(PacketType.Rename, p => p.String("/report.csv.filepart").String("/report.csv")));
+        Assert.Equal(
+            StatusCode.Ok,
+            await sftp.StatusAsync(PacketType.SetStat, p => p.String("/report.csv").UInt32(8).UInt32(1_583_298_367).UInt32(1_583_298_367)));
+
+        Assert.Equal("new", await rig.ReadAsync("report.csv"));
+        Assert.False(await rig.ExistsAsync("report.csv.filepart"));
+        Assert.Equal(["upload /report.csv.filepart"], rig.EventsOf("upload"));
+        Assert.Equal(["delete /report.csv"], rig.EventsOf("delete"));
+        Assert.Equal(["rename /report.csv.filepart /report.csv"], rig.EventsOf("rename"));
+    }
+
+    // FileZilla resumes with reput: it opens the file without truncating, asks for its size through the handle and writes
+    // from there. With a replacement cut off part way that size is the replacement's, or the end of the new file would be
+    // put after the old one.
+    [Fact]
+    public async Task AResumedReplacementCarriesOnFromTheSizeTheHandleGives()
+    {
+        var rig = Rooted(new Rig());
+        await rig.SeedAsync("f", "the old file");
+        await using (RawSftp cut = await RawSftp.StartAsync(rig))
+        {
+            Assert.Equal(StatusCode.Ok, await cut.WriteAsync(await cut.OpenAsync("f", Put), 0, "the new"));
+            await cut.EndAsync();
+        }
+
+        await using RawSftp sftp = await RawSftp.StartAsync(rig);
+        byte[] handle = await sftp.OpenAsync("f", OpenFlags.Write | OpenFlags.Create);
+        (PacketType type, PacketReader reader) = await sftp.CallAsync(PacketType.FStat, p => p.Bytes(handle));
+        Assert.Equal(PacketType.Attrs, type);
+        ulong size = Attributes.Read(reader, 3).Size!.Value;
+        Assert.Equal(7UL, size);
+        Assert.Equal(StatusCode.Ok, await sftp.WriteAsync(handle, (long)size, " one, complete"));
+        Assert.Equal(StatusCode.Ok, await sftp.CloseAsync(handle));
+        Assert.Equal("the new one, complete", await rig.ReadAsync("f"));
+    }
+
+    // A listing still shows the old file while its replacement waits, so a client may resume from that size instead.
+    [Theory]
+    [InlineData(12, StatusCode.BadMessage)]
+    [InlineData(3, StatusCode.OpUnsupported)]
+    public async Task AResumeFromElsewhereNeverMixesTheOldFileIntoTheReplacement(long offset, int refusal)
+    {
+        var rig = Rooted(new Rig());
+        await rig.SeedAsync("f", "the old file");
+        await using (RawSftp cut = await RawSftp.StartAsync(rig))
+        {
+            Assert.Equal(StatusCode.Ok, await cut.WriteAsync(await cut.OpenAsync("f", Put), 0, "the new"));
+            await cut.EndAsync();
+        }
+
+        await using RawSftp sftp = await RawSftp.StartAsync(rig);
+        byte[] handle = await sftp.OpenAsync("f", OpenFlags.Write | OpenFlags.Create);
+        StatusCode written = await sftp.WriteAsync(handle, offset, "tail");
+        StatusCode closed = await sftp.CloseAsync(handle);
+        Assert.Equal((StatusCode)refusal, written == StatusCode.Ok ? closed : written);
+        Assert.Equal("the old file", await rig.ReadAsync("f"));
+
+        // What had arrived is still there to resume.
+        handle = await sftp.OpenAsync("f", OpenFlags.Write | OpenFlags.Create);
+        Assert.Equal(StatusCode.Ok, await sftp.WriteAsync(handle, 7, " one"));
+        Assert.Equal(StatusCode.Ok, await sftp.CloseAsync(handle));
+        Assert.Equal("the new one", await rig.ReadAsync("f"));
+    }
+
     [Fact]
     public async Task CopyDataCopiesBetweenHandles()
     {

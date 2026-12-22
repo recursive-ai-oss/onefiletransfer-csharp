@@ -13,8 +13,11 @@ internal static class HostKeyFile
         ECParameters parameters = key.ExportParameters(includePrivateParameters: true);
         byte[] point = [4, .. parameters.Q.X!, .. parameters.Q.Y!];
         byte[] publicKey = [.. Text("ecdsa-sha2-nistp256"), .. Text("nistp256"), .. String(point)];
-        byte[] secret = [0, .. parameters.D!];
-        byte[] fields = [0, 0, 0, 1, 0, 0, 0, 1, .. publicKey, .. String(secret.AsSpan(secret[1] < 0x80 ? 1 : 0)), .. Text("test")];
+
+        // An mpint: no leading zero bytes, except the one that keeps a set high bit from being a sign.
+        byte[] secret = [.. parameters.D!.SkipWhile(b => b == 0)];
+        secret = secret[0] < 0x80 ? secret : [0, .. secret];
+        byte[] fields = [0, 0, 0, 1, 0, 0, 0, 1, .. publicKey, .. String(secret), .. Text("test")];
         byte[] padded = [.. fields, .. Enumerable.Range(1, (8 - (fields.Length % 8)) % 8).Select(i => (byte)i)];
 
         // An encrypted key here is only a header that says so, over noise: enough to be asked for a passphrase.

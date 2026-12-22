@@ -80,7 +80,7 @@ internal sealed class S3Rig : IAsyncDisposable
 
     public List<DownloadEvent> Downloads { get; } = [];
 
-    public List<AuditEvent> Audit { get; } = [];
+    public AuditLog Audit { get; } = new();
 
     public List<Exception> Errors { get; } = [];
 

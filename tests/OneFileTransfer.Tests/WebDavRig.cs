@@ -94,7 +94,7 @@ internal sealed class WebDavRig : IAsyncDisposable
 
     public ManualTime Time { get; } = new();
 
-    public List<AuditEvent> Audit { get; } = [];
+    public AuditLog Audit { get; } = new();
 
     public List<string> Uploads { get; } = [];
 

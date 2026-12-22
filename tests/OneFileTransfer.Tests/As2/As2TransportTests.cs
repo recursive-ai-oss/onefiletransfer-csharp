@@ -26,7 +26,7 @@ internal sealed class As2Bob : IAsyncDisposable
 
     public List<string> Uploads { get; } = [];
 
-    public List<AuditEvent> Audit { get; } = [];
+    public AuditLog Audit { get; } = new();
 
     public List<Exception> Errors { get; } = [];
 
