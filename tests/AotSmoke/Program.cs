@@ -36,6 +36,12 @@ var host = new TransferHost(new TransferHostSettings
     },
 });
 
+// Users from JSON, which is read with generated serialization code.
+var configured = StaticUserProvider.FromJson(
+    Encoding.UTF8.GetBytes($$"""{ "users": [ { "name": "bob", "passwordHash": "{{PasswordHash.Create("smoke-test", iterations: 1000)}}" } ] }"""),
+    new Dictionary<string, Storage> { ["default"] = storage });
+Require(await configured.AuthenticateAsync(new PasswordCredential("bob", "smoke-test"), Connection(), default) is not null, "configured user");
+
 byte[] content = Encoding.UTF8.GetBytes(new string('a', 200_000));
 using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 var request = new CertificateRequest("CN=smoke test", key, HashAlgorithmName.SHA256);
