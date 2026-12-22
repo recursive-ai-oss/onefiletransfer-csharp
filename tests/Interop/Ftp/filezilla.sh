@@ -6,6 +6,8 @@
 #   <filezilla root>  what tools/fetch-filezilla.sh printed
 #   <driver dll>      the built tests/Interop/Ftp assembly
 # Needs dotnet, curl, ffmpeg (for screenshots) and Xvfb. Screenshots and logs are left in the work directory.
+# Every start of FileZilla gets a home and XDG folders of its own inside the work directory and no session bus, so that
+# it cannot reach, or mount, anything of the person running this.
 # The click positions are those of a first start on a 1280x900 screen with the default GTK theme.
 set -u
 
@@ -15,8 +17,24 @@ root=$(cd "$1" && pwd)
 driver=$2
 minio=$3
 mkdir -p "$4"
-work=$(cd "$4" && pwd)
-rm -rf "$work"/{story,shots,runs,server.log}
+work=$(cd "$4" && pwd -P)
+
+# Deletes what an earlier run left, and only when nothing is mounted under it: a desktop program's services can mount the
+# user's files below its runtime folder, and deleting through such a mount would delete the files.
+remove() {
+    local path=$1 mount
+    [ -e "$path" ] || return 0
+    for mount in "$path"/*/xdg/doc "$path"/*/xdg/gvfs; do
+        if mountpoint -q "$mount"; then fusermount -u "$mount"; fi
+    done
+    if P="$path" awk '{ p = $5; gsub(/\\040/, " ", p) } p == ENVIRON["P"] || index(p, ENVIRON["P"] "/") == 1 { print; found = 1 }
+            END { exit !found }' /proc/self/mountinfo >&2; then
+        echo "something is mounted under $path: nothing was deleted" >&2
+        exit 1
+    fi
+    rm -rf --one-file-system -- "$path"
+}
+for left in story shots runs server.log; do remove "$work/$left"; done
 mkdir -p "$work"/{shots,runs}
 
 failures=0
@@ -53,6 +71,15 @@ export DBUS_SESSION_BUS_ADDRESS=disabled: GDK_BACKEND=x11 NO_AT_BRIDGE=1
 export PATH="$root/usr/bin:$PATH" LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu" FZ_DATADIR="$root/usr/share/filezilla"
 
 click() { xdotool mousemove "$1" "$2" click 1; }
+# filezilla_in <folder> <arguments>: FileZilla with every per-user folder below <folder>.
+filezilla_in() {
+    local here=$1
+    shift
+    mkdir -p "$here/home/.config" "$here/home/.cache" "$here/home/.local/share" "$here/xdg"
+    chmod 700 "$here/xdg"
+    HOME="$here/home" XDG_CONFIG_HOME="$here/home/.config" XDG_CACHE_HOME="$here/home/.cache" \
+        XDG_DATA_HOME="$here/home/.local/share" XDG_RUNTIME_DIR="$here/xdg" exec filezilla "$@"
+}
 open() { xdotool mousemove "$1" "$2" click --repeat 2 --delay 100 1; }
 shot() { ffmpeg -loglevel error -y -f x11grab -video_size 1280x900 -i "$DISPLAY" -frames:v 1 "$work/shots/$1.png"; }
 waitfor() { for _ in $(seq 100); do eval "$1" && return 0; sleep 0.2; done; return 1; }
@@ -61,8 +88,7 @@ hash() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 # run <label> <user> <scheme> <port>
 run() {
     local label=$1 user=$2 scheme=$3 port=$4 here=$work/runs/$1
-    mkdir -p "$here/home" "$here/local" "$here/xdg"
-    chmod 700 "$here/xdg"
+    mkdir -p "$here/local"
     # FileZilla's message log, kept as a record of the commands it sends and the replies it gets.
     mkdir -p "$here/home/.config/filezilla"
     cat >"$here/home/.config/filezilla/filezilla.xml" <<EOF
@@ -75,8 +101,7 @@ EOF
     local sent
     sent=$(hash "$here/local/$label.bin")
 
-    HOME="$here/home" XDG_CONFIG_HOME="$here/home/.config" XDG_CACHE_HOME="$here/home/.cache" XDG_RUNTIME_DIR="$here/xdg" \
-        filezilla "$scheme://$user:$PASSWORD@localhost:$port" --local="$here/local" >"$here/filezilla.log" 2>&1 &
+    filezilla_in "$here" "$scheme://$user:$PASSWORD@localhost:$port" --local="$here/local" >"$here/filezilla.log" 2>&1 &
     client=$!
     sleep 4
     click 773 610 # the welcome dialog's OK
@@ -120,8 +145,7 @@ EOF
     fi
 }
 
-mkdir -p "$work/runs/version"
-HOME="$work/runs/version" XDG_CONFIG_HOME="$work/runs/version" filezilla --version 2>/dev/null | grep -m1 "^FileZilla"
+(filezilla_in "$work/runs/version" --version 2>/dev/null) | grep -m1 "^FileZilla"
 run sam-explicit sam ftpes "$EXPLICIT_PORT"
 run lena-explicit lena ftpes "$EXPLICIT_PORT"
 run sam-implicit sam ftps "$IMPLICIT_PORT"
