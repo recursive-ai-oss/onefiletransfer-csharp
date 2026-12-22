@@ -1,0 +1,212 @@
+using System.Security.Cryptography;
+using RecursiveAI.OneFileTransfer.Stores;
+
+namespace RecursiveAI.OneFileTransfer.Clients;
+
+/// <summary>
+/// The local side of a download: a stream, a local file or a file in a storage target. A protocol client calls
+/// <see cref="BeginAsync"/>, then <see cref="WriteAsync"/> for each block, then <see cref="CommitAsync"/> once the whole file
+/// has arrived. Disposing without committing discards what was written, unless the sink keeps partial files. A stream has no
+/// commit: what was written to it stays.
+/// </summary>
+public abstract class TransferSink : IAsyncDisposable
+{
+    private protected TransferSink()
+    {
+    }
+
+    /// <summary>Writes to a stream, which stays open and belongs to the caller.</summary>
+    public static TransferSink ToStream(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        return new StreamSink(stream);
+    }
+
+    /// <summary>
+    /// Writes a local file. The data goes to a temporary file beside it, which replaces <paramref name="path"/> on commit. The
+    /// directory must exist.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="keepPartial">
+    /// Leave an unfinished download in <c>&lt;path&gt;.partial</c> so that it can be resumed, instead of deleting it.
+    /// </param>
+    public static TransferSink ToFile(string path, bool keepPartial = false)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        return new FileSink(path, keepPartial);
+    }
+
+    /// <summary>Writes a file of a storage target, below the location's root. Nothing is visible there before commit.</summary>
+    /// <param name="location">The store and the directory in it.</param>
+    /// <param name="path">The file, relative to that directory.</param>
+    /// <param name="keepPartial">
+    /// Suspend an unfinished download so that it can be resumed, instead of discarding it. It has an effect only on stores
+    /// that implement <see cref="IResumableFileStore"/>.
+    /// </param>
+    /// <exception cref="PermissionDeniedException">The path is the root.</exception>
+    public static TransferSink ToStorage(StorageLocation location, VirtualPath path, bool keepPartial = false)
+    {
+        ArgumentNullException.ThrowIfNull(location.Store);
+        return path.IsRoot
+            ? throw new PermissionDeniedException("A file name is required.")
+            : new StorageSink(location.Store, location.Root.Combine(path), keepPartial);
+    }
+
+    /// <summary>Prepares writing and returns how many bytes of the file are already there, 0 to take it from the start.</summary>
+    /// <param name="continuePartial">Continue an earlier partial download if there is one.</param>
+    /// <param name="totalLength">The size of the source file, if known. A partial file longer than that is discarded.</param>
+    /// <param name="cancellationToken">Cancels.</param>
+    public abstract ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default);
+
+    /// <summary>Appends data.</summary>
+    public abstract ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default);
+
+    /// <summary>Publishes the file. Returns the stored entry for a storage target, otherwise null.</summary>
+    public abstract ValueTask<FileEntry?> CommitAsync(CancellationToken cancellationToken = default);
+
+    /// <inheritdoc/>
+    public abstract ValueTask DisposeAsync();
+
+    private sealed class StreamSink(Stream stream) : TransferSink
+    {
+        public override ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default)
+        {
+            if (!continuePartial)
+            {
+                return new(0);
+            }
+
+            if (!stream.CanSeek)
+            {
+                throw new OperationNotSupportedException("Resuming needs a stream that can seek.");
+            }
+
+            if (totalLength is { } total && stream.Length > total)
+            {
+                stream.SetLength(0);
+            }
+
+            return new(stream.Seek(0, SeekOrigin.End));
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
+            stream.WriteAsync(data, cancellationToken);
+
+        public override async ValueTask<FileEntry?> CommitAsync(CancellationToken cancellationToken = default)
+        {
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+
+        public override ValueTask DisposeAsync() => default;
+    }
+
+    private sealed class FileSink(string path, bool keepPartial) : TransferSink
+    {
+        private FileStream? _file;
+        private string? _temporary;
+        private bool _keep = keepPartial;
+
+        public override ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default)
+        {
+            _keep |= continuePartial;
+            _temporary = _keep ? path + ".partial" : $"{path}.{RandomNumberGenerator.GetHexString(16, lowercase: true)}.partial";
+            var existing = new FileInfo(_temporary);
+            if (_keep && existing.LinkTarget is not null)
+            {
+                File.Delete(_temporary); // Never write through a link left at the partial file's name.
+                existing.Refresh();
+            }
+
+            bool append = continuePartial && existing.Exists && !(existing.Length > totalLength);
+            _file = new FileStream(
+                _temporary,
+                append ? FileMode.Open : _keep ? FileMode.Create : FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                1,
+                FileOptions.Asynchronous);
+            return new(append ? _file.Seek(0, SeekOrigin.End) : 0);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
+            _file!.WriteAsync(data, cancellationToken);
+
+        public override async ValueTask<FileEntry?> CommitAsync(CancellationToken cancellationToken = default)
+        {
+            await _file!.DisposeAsync().ConfigureAwait(false);
+            File.Move(_temporary!, path, overwrite: true);
+            _temporary = null;
+            return null;
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            if (_file is not null)
+            {
+                await _file.DisposeAsync().ConfigureAwait(false);
+                if (!_keep && _temporary is not null)
+                {
+                    File.Delete(_temporary);
+                }
+            }
+        }
+    }
+
+    private sealed class StorageSink(IFileStore store, VirtualPath path, bool keepPartial) : TransferSink
+    {
+        private IFileUpload? _upload;
+        private bool _keep = keepPartial;
+        private bool _commitTried;
+
+        public override async ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default)
+        {
+            _keep |= continuePartial;
+            if (store is IResumableFileStore resumable)
+            {
+                if (continuePartial && await resumable.ResumeWriteAsync(path, cancellationToken).ConfigureAwait(false) is { } suspended)
+                {
+                    if (!(suspended.Length > totalLength))
+                    {
+                        _upload = suspended;
+                        return suspended.Length;
+                    }
+
+                    await suspended.DisposeAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    await resumable.DiscardSuspendedAsync(path, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            _upload = await store.BeginWriteAsync(path, new FileWriteOptions { LengthHint = totalLength }, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
+            _upload!.WriteAsync(data, cancellationToken);
+
+        public override async ValueTask<FileEntry?> CommitAsync(CancellationToken cancellationToken = default)
+        {
+            _commitTried = true;
+            return await _upload!.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            if (_upload is null)
+            {
+                return;
+            }
+
+            if (!_commitTried && _keep && _upload is IResumableUpload { Length: > 0 } resumable)
+            {
+                await resumable.SuspendAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            await _upload.DisposeAsync().ConfigureAwait(false);
+            _upload = null;
+        }
+    }
+}

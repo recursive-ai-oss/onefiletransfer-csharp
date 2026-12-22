@@ -1,0 +1,619 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text;
+using RecursiveAI.OneFileTransfer.Clients;
+using RecursiveAI.OneFileTransfer.Ftp.Client;
+using RecursiveAI.OneFileTransfer.Stores;
+
+namespace RecursiveAI.OneFileTransfer.Ftp;
+
+/// <summary>
+/// An FTP and FTPS client. Remote paths are strings as the server knows them, relative ones taken from the login directory.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Calls on one client run one after another. A recursive transfer opens further connections of its own.
+/// </para>
+/// <para>
+/// Failures are <see cref="FileTransferException"/> types carrying the server's reply code where there is one. A name holding
+/// CR, LF or NUL is refused with <see cref="PermissionDeniedException"/> before anything is sent. After a cancelled or failed
+/// call the client is either usable or closed (<see cref="IsConnected"/>); a closed one stays closed.
+/// </para>
+/// </remarks>
+public sealed partial class FtpClient : IAsyncDisposable
+{
+    private const int BlockBytes = 128 * 1024;
+    private const int MaxListingLineBytes = 8 * 1024;
+
+    private readonly FtpClientSettings _settings;
+    private readonly FtpConnection _connection;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private FtpClient(FtpClientSettings settings, FtpConnection connection)
+    {
+        _settings = settings;
+        _connection = connection;
+    }
+
+    /// <summary>False once the control connection is closed, after which every call fails.</summary>
+    public bool IsConnected => !_connection.IsClosed;
+
+    /// <summary>Connects with explicit TLS on port 21, checking the server's certificate, and logs in.</summary>
+    /// <exception cref="AuthenticationFailedException">The certificate was not accepted, or the login was refused.</exception>
+    /// <exception cref="TransferProtocolException">The server cannot be reached, will not do TLS, or broke the protocol.</exception>
+    public static Task<FtpClient> ConnectAsync(string host, string userName, string password, CancellationToken cancellationToken = default) =>
+        ConnectAsync(new FtpClientSettings { Host = host, UserName = userName, Password = password }, cancellationToken);
+
+    /// <summary>Connects and logs in.</summary>
+    /// <exception cref="AuthenticationFailedException">The certificate was not accepted, or the login was refused.</exception>
+    /// <exception cref="TransferProtocolException">The server cannot be reached, will not do TLS, or broke the protocol.</exception>
+    public static async Task<FtpClient> ConnectAsync(FtpClientSettings settings, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentException.ThrowIfNullOrEmpty(settings.Host);
+        ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxConnections, 1);
+        return new FtpClient(settings, await FtpConnection.ConnectAsync(settings, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// The entries of a directory, the working directory by default. It uses <c>MLSD</c> where the server has it and <c>LIST</c>
+    /// otherwise, whose times are approximate.
+    /// </summary>
+    /// <exception cref="PathNotFoundException">There is no such directory.</exception>
+    /// <exception cref="PermissionDeniedException">The server listed a name that is not a single name, such as <c>../x</c>.</exception>
+    /// <exception cref="LimitExceededException">The listing is larger than the settings allow.</exception>
+    public Task<IReadOnlyList<RemoteEntry>> ListAsync(string directory = "", CancellationToken cancellationToken = default)
+    {
+        FtpConnection.CheckArgument(directory);
+        return LockedAsync(() => ListCoreAsync(_connection, directory, cancellationToken), cancellationToken);
+    }
+
+    /// <summary>One file or directory, or null if the server shows none at the path.</summary>
+    public Task<RemoteEntry?> GetEntryAsync(string path, CancellationToken cancellationToken = default)
+    {
+        FtpConnection.CheckArgument(path);
+        return LockedAsync(() => GetEntryCoreAsync(_connection, path, cancellationToken), cancellationToken);
+    }
+
+    /// <summary>Deletes a file.</summary>
+    /// <exception cref="PathNotFoundException">The server says it is missing or may not be deleted (reply 550 means either).</exception>
+    public Task DeleteFileAsync(string path, CancellationToken cancellationToken = default) => SimpleAsync("DELE", path, cancellationToken);
+
+    /// <summary>Deletes an empty directory.</summary>
+    /// <exception cref="PathNotFoundException">The server would not (reply 550), for example because it is not empty.</exception>
+    public Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default) => SimpleAsync("RMD", path, cancellationToken);
+
+    /// <summary>Creates a directory. Its parent must exist.</summary>
+    public Task CreateDirectoryAsync(string path, CancellationToken cancellationToken = default) => SimpleAsync("MKD", path, cancellationToken);
+
+    /// <summary>Renames or moves a file or directory. Whether an existing target is replaced is the server's choice.</summary>
+    public Task RenameAsync(string path, string newPath, CancellationToken cancellationToken = default)
+    {
+        FtpConnection.CheckArgument(path);
+        FtpConnection.CheckArgument(newPath);
+        return LockedAsync(
+            async () =>
+            {
+                FtpReply from = await _connection.CommandAsync("RNFR", path, cancellationToken).ConfigureAwait(false);
+                if (from.Code != 350)
+                {
+                    throw from.ToException("RNFR");
+                }
+
+                await _connection.ExpectAsync("RNTO", newPath, cancellationToken).ConfigureAwait(false);
+                return true;
+            },
+            cancellationToken);
+    }
+
+    /// <summary>Downloads a file into a stream. A failed download leaves what had arrived in the stream.</summary>
+    public Task<TransferResult> DownloadAsync(string remotePath, Stream destination, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToStream(destination), resume: false, cancellationToken);
+
+    /// <summary>Downloads a file to a local path. The path is replaced only once the whole file has arrived.</summary>
+    public Task<TransferResult> DownloadAsync(string remotePath, string localPath, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToFile(localPath, _settings.KeepPartialDownloads), resume: false, cancellationToken);
+
+    /// <summary>
+    /// Downloads a file into a storage location. It appears there only once it has arrived whole.
+    /// </summary>
+    /// <param name="remotePath">The remote file.</param>
+    /// <param name="target">The store and directory.</param>
+    /// <param name="targetPath">The path under that directory; the remote file's name when null.</param>
+    /// <param name="cancellationToken">Cancels.</param>
+    /// <exception cref="PermissionDeniedException">The name is not safe for a storage target.</exception>
+    public Task<TransferResult> DownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToStorage(target, TargetPath(remotePath, targetPath), _settings.KeepPartialDownloads), resume: false, cancellationToken);
+
+    /// <summary>
+    /// Downloads a file into storage, in the directory the storage gives this client's user name (for example
+    /// <c>Storage.Memory("partners/{user}")</c>). Use <see cref="Storage.Resolve"/> to choose another name.
+    /// </summary>
+    public Task<TransferResult> DownloadAsync(string remotePath, Storage target, string? targetPath = null, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, Locate(target), targetPath, cancellationToken);
+
+    /// <summary>Downloads a file into a sink, which this call disposes. The other download methods are shorthands for this one.</summary>
+    /// <param name="remotePath">The remote file.</param>
+    /// <param name="sink">Where it goes.</param>
+    /// <param name="resume">Continue where the sink's earlier partial download stopped. It trusts that the remote file has not changed.</param>
+    /// <param name="cancellationToken">Cancels.</param>
+    /// <exception cref="TransferProtocolException">The file did not arrive whole.</exception>
+    /// <exception cref="LimitExceededException">The file is larger than <see cref="FtpClientSettings.MaxFileBytes"/>.</exception>
+    public async Task<TransferResult> DownloadAsync(string remotePath, TransferSink sink, bool resume = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+        await using (sink.ConfigureAwait(false))
+        {
+            FtpConnection.CheckArgument(remotePath);
+            return await LockedAsync(() => DownloadCoreAsync(_connection, remotePath, sink, resume, cancellationToken), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Continues a download into a stream that already holds the start of the file, from its beginning.</summary>
+    public Task<TransferResult> ResumeDownloadAsync(string remotePath, Stream destination, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToStream(destination), resume: true, cancellationToken);
+
+    /// <summary>Continues a download from <c>&lt;localPath&gt;.partial</c>, or starts one that leaves it there if it breaks.</summary>
+    public Task<TransferResult> ResumeDownloadAsync(string remotePath, string localPath, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToFile(localPath, keepPartial: true), resume: true, cancellationToken);
+
+    /// <summary>
+    /// Continues a suspended download into a storage location, or starts one that is suspended if it breaks. On a store that
+    /// cannot resume, it downloads the whole file.
+    /// </summary>
+    public Task<TransferResult> ResumeDownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToStorage(target, TargetPath(remotePath, targetPath), keepPartial: true), resume: true, cancellationToken);
+
+    /// <summary>Like the storage location form, in the directory the storage gives this client's user name.</summary>
+    public Task<TransferResult> ResumeDownloadAsync(string remotePath, Storage target, string? targetPath = null, CancellationToken cancellationToken = default) =>
+        ResumeDownloadAsync(remotePath, Locate(target), targetPath, cancellationToken);
+
+    /// <summary>
+    /// Uploads a stream from its current position, replacing any file. A broken upload can leave a partial file on the server:
+    /// FTP cannot take it back.
+    /// </summary>
+    public Task<TransferResult> UploadAsync(Stream source, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromStream(source), remotePath, resume: false, cancellationToken);
+
+    /// <summary>Uploads a local file.</summary>
+    public Task<TransferResult> UploadAsync(string localPath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromFile(localPath), remotePath, resume: false, cancellationToken);
+
+    /// <summary>Uploads a file from a storage location.</summary>
+    public Task<TransferResult> UploadAsync(StorageLocation source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromStorage(source, VirtualPath.ParseRelative(sourcePath)), remotePath, resume: false, cancellationToken);
+
+    /// <summary>Uploads a file from the directory the storage gives this client's user name.</summary>
+    public Task<TransferResult> UploadAsync(Storage source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(Locate(source), sourcePath, remotePath, cancellationToken);
+
+    /// <summary>Uploads from a source, which this call disposes. The other upload methods are shorthands for this one.</summary>
+    /// <param name="source">What to send.</param>
+    /// <param name="remotePath">The remote file.</param>
+    /// <param name="resume">
+    /// Send only what the server's file is short of, appending it. It trusts that the file there is the start of the source.
+    /// </param>
+    /// <param name="cancellationToken">Cancels.</param>
+    /// <exception cref="TransferProtocolException">The server did not end up with a file of the size sent.</exception>
+    public async Task<TransferResult> UploadAsync(TransferSource source, string remotePath, bool resume = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        await using (source.ConfigureAwait(false))
+        {
+            FtpConnection.CheckArgument(remotePath);
+            return await LockedAsync(() => UploadCoreAsync(_connection, source, remotePath, resume, cancellationToken), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Completes an upload of a stream whose start the server already has.</summary>
+    public Task<TransferResult> ResumeUploadAsync(Stream source, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromStream(source), remotePath, resume: true, cancellationToken);
+
+    /// <summary>Completes an upload of a local file.</summary>
+    public Task<TransferResult> ResumeUploadAsync(string localPath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromFile(localPath), remotePath, resume: true, cancellationToken);
+
+    /// <summary>Completes an upload of a file from a storage location.</summary>
+    public Task<TransferResult> ResumeUploadAsync(StorageLocation source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromStorage(source, VirtualPath.ParseRelative(sourcePath)), remotePath, resume: true, cancellationToken);
+
+    /// <summary>Completes an upload of a file from the directory the storage gives this client's user name.</summary>
+    public Task<TransferResult> ResumeUploadAsync(Storage source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
+        ResumeUploadAsync(Locate(source), sourcePath, remotePath, cancellationToken);
+
+    /// <summary>Says goodbye and closes the connection.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (_gate.Wait(0))
+        {
+            try
+            {
+                await _connection.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+        else
+        {
+            _connection.Close(); // A call is running; it fails.
+        }
+    }
+
+    private static VirtualPath TargetPath(string remotePath, string? targetPath)
+    {
+        ArgumentNullException.ThrowIfNull(remotePath);
+        return targetPath is null
+            ? VirtualPath.Root.Append(remotePath[(remotePath.LastIndexOf('/') + 1)..])
+            : VirtualPath.ParseRelative(targetPath);
+    }
+
+    private static string Join(string directory, string name) =>
+        directory.Length == 0 ? name : directory[^1] == '/' ? directory + name : $"{directory}/{name}";
+
+    private StorageLocation Locate(Storage storage)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        return storage.Resolve(_settings.UserName);
+    }
+
+    private async Task<T> LockedAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await action().ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private Task<FtpReply> SimpleAsync(string verb, string path, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        FtpConnection.CheckArgument(path);
+        return LockedAsync(() => _connection.ExpectAsync(verb, path, cancellationToken), cancellationToken);
+    }
+
+    private async Task<TransferResult> DownloadCoreAsync(FtpConnection connection, string remotePath, TransferSink sink, bool resume, CancellationToken cancellationToken)
+    {
+        long? size = await connection.TrySizeAsync(remotePath, cancellationToken).ConfigureAwait(false);
+        if (size > _settings.MaxFileBytes)
+        {
+            throw new LimitExceededException("The file is larger than the client accepts.");
+        }
+
+        long offset = await sink.BeginAsync(resume, size, cancellationToken).ConfigureAwait(false);
+        long received = 0;
+        if (offset == 0 || offset != size)
+        {
+            await connection.TransferAsync(
+                "RETR",
+                remotePath,
+                offset,
+                upload: false,
+                async channel =>
+                {
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockBytes);
+                    try
+                    {
+                        int read;
+                        while ((read = await channel.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+                        {
+                            received += read;
+                            if (offset + received > _settings.MaxFileBytes)
+                            {
+                                throw new LimitExceededException("The file is larger than the client accepts.");
+                            }
+
+                            await sink.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                            _settings.Progress?.Report(new TransferProgress(remotePath, offset + received, size));
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(buffer);
+                    }
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // TLS and TCP both let a cut connection look like the end of the file; the size does not.
+        if (size is { } expected && offset + received != expected)
+        {
+            throw new TransferProtocolException("The file did not arrive whole.");
+        }
+
+        FileEntry? stored = await sink.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new TransferResult(remotePath, received, offset) { Stored = stored };
+    }
+
+    private async Task<TransferResult> UploadCoreAsync(FtpConnection connection, TransferSource source, string remotePath, bool resume, CancellationToken cancellationToken)
+    {
+        long? length = await source.GetLengthAsync(cancellationToken).ConfigureAwait(false);
+        long offset = 0;
+        if (resume)
+        {
+            long there = await connection.TrySizeAsync(remotePath, cancellationToken).ConfigureAwait(false) ?? 0;
+            offset = there > length ? 0 : there;
+            if (offset > 0 && offset == length)
+            {
+                return new TransferResult(remotePath, 0, offset);
+            }
+        }
+
+        await source.OpenAsync(offset, cancellationToken).ConfigureAwait(false);
+        long sent = 0;
+        await connection.TransferAsync(
+            offset > 0 ? "APPE" : "STOR",
+            remotePath,
+            offset: 0,
+            upload: true,
+            async channel =>
+            {
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(BlockBytes);
+                try
+                {
+                    int read;
+                    while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                    {
+                        await channel.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
+                        sent += read;
+                        _settings.Progress?.Report(new TransferProgress(remotePath, offset + sent, length));
+                    }
+
+                    if (length is { } expected && offset + sent != expected)
+                    {
+                        throw new TransferProtocolException("The source changed while it was being sent.");
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        // A server that lost part of the file can still say 226. One that moves files away on receipt gives no size.
+        if (await connection.TrySizeAsync(remotePath, cancellationToken).ConfigureAwait(false) is { } stored && stored != offset + sent)
+        {
+            throw new TransferProtocolException("The server's file is not the size that was sent.");
+        }
+
+        return new TransferResult(remotePath, sent, offset);
+    }
+
+    private async Task<IReadOnlyList<RemoteEntry>> ListCoreAsync(FtpConnection connection, string directory, CancellationToken cancellationToken)
+    {
+        List<RemoteEntry> entries = [];
+        if (connection.HasFeature("MLST"))
+        {
+            foreach (string line in await ReadListingAsync(connection, "MLSD", directory.Length == 0 ? null : directory, cancellationToken).ConfigureAwait(false))
+            {
+                (string name, RemoteEntryKind? kind, long? length, DateTimeOffset? modified) = FtpParsers.ParseFacts(line);
+                if (kind is { } known)
+                {
+                    Add(name, known, length, modified);
+                }
+            }
+
+            return entries;
+        }
+
+        // LIST takes what looks like options and patterns, and some servers answer a missing directory with an empty listing,
+        // so the directory is entered first and listed without a name.
+        if (directory.Length > 0)
+        {
+            if (connection.LoginDirectory is null)
+            {
+                throw new OperationNotSupportedException("The server does not say which directory it is in, so it cannot list another and come back.");
+            }
+
+            await connection.ExpectAsync("CWD", directory, cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            List<string> lines;
+            try
+            {
+                lines = await ReadListingAsync(connection, "LIST", _settings.ListHiddenFiles ? "-a" : null, cancellationToken).ConfigureAwait(false);
+            }
+            catch (FileTransferException e) when (_settings.ListHiddenFiles && e.ReplyCode is 500 or 501 or 504 or 550 && !connection.IsClosed)
+            {
+                lines = await ReadListingAsync(connection, "LIST", null, cancellationToken).ConfigureAwait(false);
+            }
+
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            foreach (string line in lines)
+            {
+                if (FtpParsers.ParseList(line, now) is { } entry)
+                {
+                    Add(entry.Name, entry.Kind, entry.Length, entry.Modified);
+                }
+            }
+        }
+        finally
+        {
+            if (directory.Length > 0 && !connection.IsClosed)
+            {
+                await RestoreDirectoryAsync(connection).ConfigureAwait(false);
+            }
+        }
+
+        return entries;
+
+        void Add(string name, RemoteEntryKind kind, long? length, DateTimeOffset? modified)
+        {
+            if (name is "." or "..")
+            {
+                return;
+            }
+
+            if (name.Length == 0 || name.Contains('/', StringComparison.Ordinal) || name.Contains('\uFFFD', StringComparison.Ordinal) || HasControl(name))
+            {
+                throw new PermissionDeniedException("The server listed a name that is not a single well-formed name.");
+            }
+
+            entries.Add(entries.Count < _settings.MaxListingEntries
+                ? new RemoteEntry(name, Join(directory, name), kind, length, modified)
+                : throw new LimitExceededException("The listing has too many entries."));
+        }
+
+        static bool HasControl(string name)
+        {
+            foreach (char c in name)
+            {
+                if (char.IsControl(c))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    private static async Task RestoreDirectoryAsync(FtpConnection connection)
+    {
+        if (connection.LoginDirectory is null)
+        {
+            connection.Close();
+            return;
+        }
+
+        // Later relative paths depend on it, so a connection that cannot get back is closed.
+        try
+        {
+            await connection.ExpectAsync("CWD", connection.LoginDirectory, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (FileTransferException)
+        {
+            connection.Close();
+        }
+    }
+
+    private async Task<List<string>> ReadListingAsync(FtpConnection connection, string verb, string? argument, CancellationToken cancellationToken)
+    {
+        List<string> lines = [];
+        await connection.TransferAsync(
+            verb,
+            argument,
+            offset: 0,
+            upload: false,
+            async channel =>
+            {
+                byte[] buffer = new byte[16 * 1024];
+                using var line = new MemoryStream();
+                long total = 0;
+                int read;
+                while ((read = await channel.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+                {
+                    total += read;
+                    if (total > _settings.MaxListingBytes)
+                    {
+                        throw new LimitExceededException("The listing is too large.");
+                    }
+
+                    for (int start = 0; start < read;)
+                    {
+                        int newline = Array.IndexOf(buffer, (byte)'\n', start, read - start);
+                        int end = newline < 0 ? read : newline;
+                        if (line.Length + end - start > MaxListingLineBytes)
+                        {
+                            throw new TransferProtocolException("A listing line is too long.");
+                        }
+
+                        line.Write(buffer, start, end - start);
+                        start = end;
+                        if (newline >= 0)
+                        {
+                            start++;
+                            Take();
+                        }
+                    }
+                }
+
+                if (line.Length > 0)
+                {
+                    Take();
+                }
+
+                void Take()
+                {
+                    ReadOnlySpan<byte> bytes = line.GetBuffer().AsSpan(0, (int)line.Length);
+                    if (bytes.EndsWith((byte)'\r'))
+                    {
+                        bytes = bytes[..^1];
+                    }
+
+                    // Room for the entries that are dropped: the directory itself, its parent and a total line.
+                    if (lines.Count >= _settings.MaxListingEntries + 3L)
+                    {
+                        throw new LimitExceededException("The listing has too many entries.");
+                    }
+
+                    lines.Add(Encoding.UTF8.GetString(bytes));
+                    line.SetLength(0);
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+        return lines;
+    }
+
+    private async Task<RemoteEntry?> GetEntryCoreAsync(FtpConnection connection, string path, CancellationToken cancellationToken)
+    {
+        string trimmed = path.TrimEnd('/');
+        string name = trimmed[(trimmed.LastIndexOf('/') + 1)..];
+        if (connection.HasFeature("MLST"))
+        {
+            FtpReply reply = await connection.CommandAsync("MLST", path, cancellationToken).ConfigureAwait(false);
+            if (reply.Code == 550)
+            {
+                return null;
+            }
+
+            // RFC 3659 §7.2: the facts are on the line between, indented by one space.
+            if (reply.Code != 250 || reply.Lines.Count < 3 || !reply.Lines[1].StartsWith(' '))
+            {
+                throw reply.ToException("MLST");
+            }
+
+            (_, RemoteEntryKind? kind, long? length, DateTimeOffset? modified) = FtpParsers.ParseFacts(reply.Lines[1][1..]);
+            return new RemoteEntry(name, path, kind ?? RemoteEntryKind.Directory, length, modified);
+        }
+
+        FtpReply size = await connection.CommandAsync("SIZE", path, cancellationToken).ConfigureAwait(false);
+        if (size.Code == 213 && long.TryParse(size.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out long bytes))
+        {
+            FtpReply time = await connection.CommandAsync("MDTM", path, cancellationToken).ConfigureAwait(false);
+            return new RemoteEntry(name, path, RemoteEntryKind.File, bytes, time.Code == 213 ? FtpParsers.ParseTime(time.Text.Trim()) : null);
+        }
+
+        FtpReply enter = await connection.CommandAsync("CWD", path, cancellationToken).ConfigureAwait(false);
+        if (enter.IsCompletion)
+        {
+            await RestoreDirectoryAsync(connection).ConfigureAwait(false);
+            return new RemoteEntry(name, path, RemoteEntryKind.Directory, null, null);
+        }
+
+        if (size.Code is 500 or 502 or 504 && name.Length > 0)
+        {
+            // No SIZE at all: look for the name in its directory.
+            int slash = trimmed.LastIndexOf('/');
+            string parent = slash < 0 ? "" : slash == 0 ? "/" : trimmed[..slash];
+            foreach (RemoteEntry entry in await ListCoreAsync(connection, parent, cancellationToken).ConfigureAwait(false))
+            {
+                if (entry.Name == name)
+                {
+                    return entry;
+                }
+            }
+        }
+
+        return null;
+    }
+}

@@ -19,6 +19,7 @@
 !/tests/
 !/fuzz/
 !/docs/
+!/tools/
 
 bin/
 obj/
