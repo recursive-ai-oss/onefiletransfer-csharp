@@ -12,3 +12,4 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Public-key logins from `authorized_keys` files and lines, and client-certificate logins by fingerprint, by name under a named authority, or by callback.
 - Local disk storage target (`Storage.Local`), one directory per user, that follows no links and commits uploads by rename.
 - FTP and FTPS server (`FtpServer.Listen`): explicit and implicit TLS, protected data connections, passive and active mode, MLSD, resume, and uploads that are published only when they arrive complete.
+- An HTTP/1.1 server over TCP and TLS with a handler interface for the web protocols, range and conditional request helpers, and Basic authentication that checks a password once rather than on every request.

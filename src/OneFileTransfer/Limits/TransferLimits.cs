@@ -77,4 +77,32 @@ public sealed record TransferLimits
 
     /// <summary>How long a connection may stay silent; 5 minutes. Enforced by the protocol server.</summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>The most header fields, and the most trailer fields, of an HTTP request; 100. Enforced by the protocol server.</summary>
+    public int MaxRequestHeaders { get; init; } = 100;
+
+    /// <summary>
+    /// How long an HTTP request line and headers may take to arrive, and how long a new connection may wait before its first
+    /// request; 30 seconds. Enforced by the protocol server.
+    /// </summary>
+    public TimeSpan RequestHeaderTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The slowest rate, in bytes per second, at which an HTTP request body may arrive once <see cref="RequestBodyGracePeriod"/>
+    /// is used up; 240. Zero leaves only <see cref="IdleTimeout"/>. Time the server is not waiting for bytes does not count.
+    /// Enforced by the protocol server.
+    /// </summary>
+    public int MinRequestBodyBytesPerSecond { get; init; } = 240;
+
+    /// <summary>
+    /// How long an HTTP request body may stall, or run below the minimum rate, before it is dropped; 30 seconds. Enforced by
+    /// the protocol server.
+    /// </summary>
+    public TimeSpan RequestBodyGracePeriod { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The most bytes of a request body nobody read that are read and dropped to keep the connection; 1 MiB. Beyond it the
+    /// connection is closed. Enforced by the protocol server.
+    /// </summary>
+    public long MaxUnreadBodyBytes { get; init; } = 1024 * 1024;
 }

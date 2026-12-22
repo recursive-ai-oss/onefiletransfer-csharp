@@ -18,6 +18,9 @@ All limits are on by default and set in one place, shared by the protocol server
 | Parts per upload | 10 000 |
 | Quota recount interval | 10 min |
 | Command line / request headers / request document | 8 KiB / 32 KiB / 1 MiB |
+| HTTP header and trailer fields / time for the header | 100 / 30 s |
+| HTTP request body, slowest rate / grace period | 240 bytes per second / 30 s |
+| HTTP unread request body dropped to keep a connection | 1 MiB |
 | Time to log in / idle time | 1 min / 5 min |
 | Memory target capacity | 256 MiB |
 
