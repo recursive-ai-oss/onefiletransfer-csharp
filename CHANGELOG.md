@@ -6,6 +6,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- A file uploaded under a temporary name (WinSCP's `.filepart`, rclone's `.partial`) is announced by `onUpload`, and checked by the pre-commit hook, under the name it becomes; `TemporaryUploadSuffixes` sets the endings.
 - `SelfSignedCertificate.LoadOrCreate` makes and reuses a self-signed certificate for trying servers out; every sample now starts with one command.
 - `Permissions.Overwrite`: replacing a file needs it on every protocol, so a user without it can add files and never replace one.
 - Every `Listen` takes `onError`; without a handler, errors in callbacks are written to standard error without their messages.

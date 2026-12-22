@@ -122,6 +122,30 @@ public sealed class SftpSshTests
         Assert.DoesNotContain(SshRig.Password, connection.ToString());
     }
 
+    [Fact]
+    public async Task ListenAnnouncesAFileUploadedUnderATemporaryNameByItsOwnName()
+    {
+        using var hostKey = SshRig.NewKey();
+        var uploads = new List<string>();
+        var users = CallbackAuthenticator.Passwords((name, password) =>
+            SecretComparer.FixedTimeEquals(password, SshRig.Password) ? new User(name, Storage.Memory()) : null);
+        await using SftpServer server = SftpServer.Listen(0, hostKey, users, onUpload: (user, path, stream) => uploads.Add(path.Value));
+        await using SftpClient client = await SftpClient.ConnectAsync(new SftpConnectionSettings
+        {
+            Host = "127.0.0.1",
+            Port = server.LocalEndPoint.Port,
+            UserName = "bob",
+            Password = SshRig.Password,
+            HostKeyVerifier = SshHostKeyVerifiers.PublicKey(SshPublicKey.FromPublicKeyInfo(hostKey.PublicKey)),
+        });
+        await client.UploadAsync(Bytes("old"), "report.csv");
+        await client.UploadAsync(Bytes("new"), "report.csv.filepart");
+        await client.DeleteFileAsync("report.csv");
+        await client.RenameAsync("report.csv.filepart", "report.csv");
+
+        Assert.Equal(["/report.csv", "/report.csv"], uploads);
+    }
+
     public static TheoryData<string> Providers => ["configuration", "password-file", "authorized-keys", "callback"];
 
     [Theory]

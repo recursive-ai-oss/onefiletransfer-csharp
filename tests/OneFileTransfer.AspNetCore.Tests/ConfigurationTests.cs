@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.AspNetCore;
+using RecursiveAI.OneFileTransfer.AspNetCore.Configuration;
 using RecursiveAI.OneFileTransfer.Sessions;
 
 namespace OneFileTransfer.AspNetCore.Tests;
@@ -27,6 +28,7 @@ public class ConfigurationTests
     [InlineData("storage:cloud:type", "s3", "FileTransfer:storage:cloud:bucket")]
     [InlineData("limits:maxFileBytes", "-1", "FileTransfer:limits:maxFileBytes")]
     [InlineData("limits:idleTimeout", "30", "FileTransfer:limits:idleTimeout")]
+    [InlineData("temporaryUploadSuffixes:0", "a/b", "FileTransfer:temporaryUploadSuffixes")]
     [InlineData("webDav:allowBasicOverPlaintext", "yes", "FileTransfer:webDav:allowBasicOverPlaintext")]
     [InlineData("s3:region:x", "y", "FileTransfer:s3:region")]
     [InlineData("ftp:port", "70000", "FileTransfer:ftp:port")]
@@ -64,6 +66,21 @@ public class ConfigurationTests
         error = await Assert.ThrowsAsync<FileTransferConfigurationException>(
             () => Rig.StartAsync(settings: new() { ["FileTransfer:storage:default:type"] = "memory" }));
         Assert.Equal("FileTransfer:users", error.Setting);
+    }
+
+    [Theory]
+    [InlineData("", null)]
+    [InlineData(", \"temporaryUploadSuffixes\": []", "")]
+    [InlineData(", \"temporaryUploadSuffixes\": [\".part\", \".tmp\"]", ".part .tmp")]
+    public void TemporaryUploadSuffixesComeFromAJsonFile(string setting, string? expected)
+    {
+        string json = $$"""{ "FileTransfer": { "storage": { "default": { "type": "memory" } }{{setting}} } }""";
+        IConfigurationRoot configuration = new ConfigurationBuilder().AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json))).Build();
+
+        ConfigurationReader read = ConfigurationReader.Read(
+            configuration.GetSection("FileTransfer"), "FileTransfer", AppContext.BaseDirectory, new Dictionary<string, Storage>());
+
+        Assert.Equal(expected, read.TemporaryUploadSuffixes is { } suffixes ? string.Join(' ', suffixes) : null);
     }
 
     // appsettings.json itself, since an empty list and a null reach configuration differently.

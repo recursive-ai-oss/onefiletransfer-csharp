@@ -94,7 +94,8 @@ What they may take is bounded:
 
 Each completed `PUT` raises `onUpload` once. Desktop clients often send an empty `PUT` first and the content second:
 that is two uploads. `MOVE` raises a rename, not an upload, and the pre-commit hook does not run on it; clients that save
-by writing a temporary file and renaming it (see below) therefore have the hook see the temporary name. `._` files and
+by writing a temporary file and renaming it (see below) therefore have the hook see the temporary name. The exception is a
+move from a [temporary name](events-and-commits.md#uploads-under-a-temporary-name) such as `name.filepart`. `._` files and
 `.DS_Store` from macOS are ordinary files.
 
 ## Request limits
