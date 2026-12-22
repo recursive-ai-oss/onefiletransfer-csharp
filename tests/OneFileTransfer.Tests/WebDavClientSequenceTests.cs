@@ -13,8 +13,9 @@ namespace OneFileTransfer.Tests;
 /// <summary>
 /// The requests desktop clients make to save and manage files, replayed: each ends with the new content and no lock or
 /// temporary file left. The Windows sequences (Explorer, Notepad, a copy within a share) are as recorded from Windows 11
-/// build 26300 (Microsoft-WebDAV-MiniRedir/10.0.26300); the bodies are stand-ins. The Finder and Office ones are
-/// reconstructed from public descriptions and have not been checked against those programs.
+/// build 26300 (Microsoft-WebDAV-MiniRedir/10.0.26300), the LibreOffice ones from LibreOffice 26.2.6 on Linux, and the
+/// macOS ones from the WebDAV client of macOS 27.0.1; the file bodies are stand-ins. The Office ones are reconstructed
+/// from public descriptions and have not been checked against Office.
 /// </summary>
 public sealed class WebDavClientSequenceTests
 {
@@ -125,26 +126,134 @@ public sealed class WebDavClientSequenceTests
         await AssertEnds(rig, "/b.txt", "content", "a.txt", "b.txt");
     }
 
-    // macOS Finder: an empty file first, a lock, then a chunked body whose length is in X-Expected-Entity-Length, and
-    // metadata in a ._ file beside it.
+    // LibreOffice 26.2 opening a document by its https address, as recorded: it locks with Depth 0 and asks for 180 seconds,
+    // refreshes and saves with an If that names no resource, and keeps the lock until the document is closed.
+    private const string LibreOfficeLock = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<lockinfo xmlns=\"DAV:\"><lockscope><exclusive/></lockscope>"
+        + "<locktype><write/></locktype><owner>LibreOffice - </owner></lockinfo>";
+
+    private static Task<WebDavRig.Reply> LibreOfficeLocks(WebDavRig rig, string path, string user = "alice") =>
+        rig.Send("LOCK", path, LibreOfficeLock, user, headers: [("Depth", "0"), ("Timeout", "Second-180")]);
+
+    private static async Task LibreOfficeSaves(WebDavRig rig, string path, string content, string token)
+    {
+        // It looks at the parent collection as if it were a file; the refusal does not stop it.
+        Assert.Equal(405, await rig.Status("HEAD", "/"));
+        Assert.Equal(405, await rig.Status("GET", "/", headers: ("Range", "bytes=0-0")));
+        await Ok(rig, "PUT", path, content, ("If", $"({token})"));
+    }
+
     [Fact]
-    public async Task FinderSavesAFile()
+    public async Task LibreOfficeSavesAndSavesAs()
+    {
+        await using var rig = new WebDavRig();
+        await Ok(rig, "PUT", "/letter.odt", "first");
+        await Ok(rig, "GET", "/letter.odt");
+        var locked = await LibreOfficeLocks(rig, "/letter.odt");
+        Assert.Equal(200, locked.Status);
+        string token = locked.Headers["Lock-Token"];
+        await LibreOfficeSaves(rig, "/letter.odt", "second", token);
+        await Ok(rig, "LOCK", "/letter.odt", null, ("If", $"({token})"), ("Timeout", "Second-180"));
+        await LibreOfficeSaves(rig, "/letter.odt", "third", token);
+
+        // Save As: the new name is locked before it exists, and the old one is released after the upload.
+        Assert.Equal(404, await rig.Status("PROPFIND", "/copy.odt", headers: ("Depth", "0")));
+        var created = await LibreOfficeLocks(rig, "/copy.odt");
+        Assert.Equal(201, created.Status);
+        string copy = created.Headers["Lock-Token"];
+        await LibreOfficeSaves(rig, "/copy.odt", "fourth", copy);
+        await Ok(rig, "UNLOCK", "/letter.odt", null, ("Lock-Token", token));
+        await Ok(rig, "UNLOCK", "/copy.odt", null, ("Lock-Token", copy));
+
+        Assert.Equal("third", await rig.Read("/letter.odt"));
+        await AssertEnds(rig, "/copy.odt", "fourth", "copy.odt", "letter.odt");
+    }
+
+    // A second person opening the same document: the refused lock is what makes LibreOffice offer it read-only.
+    [Fact]
+    public async Task LibreOfficeTellsASecondUserThatTheDocumentIsLocked()
+    {
+        await using var rig = new WebDavRig();
+        await Ok(rig, "PUT", "/letter.odt", "first");
+        string token = (await LibreOfficeLocks(rig, "/letter.odt")).Headers["Lock-Token"];
+        Assert.Equal(423, (await LibreOfficeLocks(rig, "/letter.odt", "bob")).Status);
+        Assert.Equal("first", (await rig.Send("GET", "/letter.odt", user: "bob")).Body);
+        await LibreOfficeSaves(rig, "/letter.odt", "second", token);
+        await Ok(rig, "UNLOCK", "/letter.odt", null, ("Lock-Token", token));
+        await AssertEnds(rig, "/letter.odt", "second", "letter.odt");
+    }
+
+    // The macOS WebDAV client (WebDAVFS 3.0.0 on macOS 27.0.1), as recorded under a mounted volume: a new file is an empty
+    // PUT, and content goes up under a lock of Depth 0 for 600 seconds, with an If that names no resource.
+    private const string MacLock = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:lockinfo xmlns:D=\"DAV:\">\n<D:lockscope><D:exclusive/></D:lockscope>\n"
+        + "<D:locktype><D:write/></D:locktype>\n<D:owner>\n<D:href>http://www.apple.com/webdav_fs/</D:href>\n</D:owner>\n</D:lockinfo>\n";
+
+    private static async Task MacWrites(WebDavRig rig, string path, string? content)
+    {
+        var locked = await rig.Send("LOCK", path, MacLock, headers: [("Depth", "0"), ("Timeout", "Second-600")]);
+        Assert.Equal(200, locked.Status);
+        string token = locked.Headers["Lock-Token"];
+        if (content is not null)
+        {
+            await Ok(rig, "PUT", path, content, ("If", $"({token})"));
+        }
+
+        // Some locks are released again with nothing written.
+        await Ok(rig, "UNLOCK", path, null, ("Lock-Token", token));
+    }
+
+    private static async Task MacCreates(WebDavRig rig, string path, string content)
+    {
+        Assert.Equal(404, await rig.Status("PROPFIND", path, headers: ("Depth", "0")));
+        await Ok(rig, "PUT", path, Array.Empty<byte>());
+        await MacWrites(rig, path, content);
+    }
+
+    // Writing a file, setting an extended attribute (kept in a ._ file beside it) and saving over both.
+    [Fact]
+    public async Task TheMacOsClientWritesAFileAndItsAttributeFile()
     {
         await using var rig = new WebDavRig();
         await Ok(rig, "PROPFIND", "/", null, ("Depth", "1"));
-        foreach (string path in new[] { "/notes.txt", "/._notes.txt" })
-        {
-            await Ok(rig, "PUT", path, Array.Empty<byte>());
-            string token = await rig.Lock(path, depth: "0", timeout: "Second-600");
-            var saved = await rig.Send("PUT", path, "saved " + path, chunked: true, headers: [("If", $"({token})"), ("X-Expected-Entity-Length", (6 + path.Length).ToString(System.Globalization.CultureInfo.InvariantCulture))]);
-            Assert.Equal(204, saved.Status);
-            await Ok(rig, "UNLOCK", path, null, ("Lock-Token", token));
-        }
+        await MacCreates(rig, "/note.txt", "first");
+        await MacCreates(rig, "/._note.txt", "attributes");
+        await MacWrites(rig, "/._note.txt", null);
+        await MacWrites(rig, "/note.txt", "second");
+        await AssertEnds(rig, "/note.txt", "second", "._note.txt", "note.txt");
 
-        // Fewer bytes than announced is a broken upload, not a shorter file.
+        await Ok(rig, "DELETE", "/note.txt");
+        await Ok(rig, "DELETE", "/._note.txt");
+        Assert.Empty(await rig.Files());
+    }
+
+    // A save through a temporary file, and a folder renamed and deleted: it names the folder with a trailing slash and
+    // deletes its members first.
+    [Fact]
+    public async Task TheMacOsClientRenamesOverAFileAndMovesAFolder()
+    {
+        await using var rig = new WebDavRig();
+        await MacCreates(rig, "/note.txt", "old");
+        await MacCreates(rig, "/.note.tmp", "new");
+        await Ok(rig, "MOVE", "/.note.tmp", null, ("Destination", rig.Url("/note.txt")));
+        await Ok(rig, "MKCOL", "/folder");
+        await MacCreates(rig, "/folder/copy.bin", "copy");
+        await Ok(rig, "MOVE", "/folder/", null, ("Destination", rig.Url("/renamed%20folder")));
+        await Ok(rig, "PROPFIND", "/renamed%20folder/", null, ("Depth", "1"));
+        await Ok(rig, "DELETE", "/renamed%20folder/copy.bin");
+        await Ok(rig, "DELETE", "/renamed%20folder/");
+        await AssertEnds(rig, "/note.txt", "new", "note.txt");
+    }
+
+    // Finder is publicly described as uploading in chunks with the length in X-Expected-Entity-Length. That has not been
+    // recorded here: the macOS client states Content-Length for writes through a mounted volume.
+    [Fact]
+    public async Task AChunkedUploadShorterThanItsStatedLengthIsRefused()
+    {
+        await using var rig = new WebDavRig();
+        var whole = await rig.Send("PUT", "/notes.txt", "whole", chunked: true, headers: ("X-Expected-Entity-Length", "5"));
+        Assert.Equal(201, whole.Status);
         var cut = await rig.Send("PUT", "/notes.txt", "half", chunked: true, headers: ("X-Expected-Entity-Length", "100"));
         Assert.Equal(400, cut.Status);
-        await AssertEnds(rig, "/notes.txt", "saved /notes.txt", "._notes.txt", "notes.txt");
+        await AssertEnds(rig, "/notes.txt", "whole", "notes.txt");
     }
 
     // Office opening a document by its URL: it holds a lock while the document is open and refreshes it.

@@ -13,13 +13,20 @@ namespace RecursiveAI.OneFileTransfer.WebDav.Interop;
 /// <summary>
 /// A share for a desktop client that is driven by hand, such as Windows Explorer, which records every request it gets.
 /// <code>
-/// dotnet run --project tests/Interop/WebDav -- --desktop --work &lt;directory&gt; [--port &lt;n&gt;] [--open]
+/// dotnet run --project tests/Interop/WebDav -- --desktop --work &lt;directory&gt; [--port &lt;n&gt;] [--open] [--http] [--minutes &lt;n&gt;] [--lock-seconds &lt;n&gt;]
 /// </code>
-/// It listens on loopback only and serves <c>&lt;work&gt;/data</c>. By default it serves HTTPS with Basic authentication and
-/// writes the throwaway certificate and password into the work directory. With <c>--open</c> it serves plain HTTP and logs
-/// every request in as the test user by itself, so that a client can be tried without trusting a certificate or being
+/// It listens on loopback only. By default it serves HTTPS with Basic authentication, with a certificate for
+/// <c>localhost</c> that is not an authority, lasts a day and has a key that never leaves the process. It writes the public
+/// certificate, its SHA-1 thumbprint and the test users' passwords into the work directory. The users <c>alice</c>,
+/// <c>bob</c> and <c>carol</c> (whose password is not ASCII) share <c>&lt;work&gt;/data/alice</c>. It exits after
+/// <c>--minutes</c> (30) in case it is left running. <c>--lock-seconds</c> shortens the longest lock, to see a client
+/// refresh one. With <c>--open</c> it serves plain HTTP and logs
+/// every request that brings no credentials in as <c>alice</c> by itself, so that a client can be tried without trusting a certificate or being
 /// given a password: any program on the machine can then use the share, so it is for throwaway files only.
-/// <c>requests.log</c> has one line per request: method, target, status and header fields, without credentials.
+/// <c>--http</c> serves plain HTTP that still asks for the password, for a client that cannot be told to trust the
+/// certificate.
+/// <c>requests.log</c> has one line per request: method, target, status and header fields. Of the credentials it records
+/// only the user name and whether they were sent as UTF-8. The XML documents clients send follow their request's line.
 /// </summary>
 internal static class DesktopShare
 {
@@ -29,31 +36,45 @@ internal static class DesktopShare
             Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : fallback;
 
         bool open = args.Contains("--open");
+        bool plaintext = open || args.Contains("--http");
         string work = Path.GetFullPath(Option("--work", Path.Combine(Path.GetTempPath(), "webdav-desktop")));
         string data = Directory.CreateDirectory(Path.Combine(work, "data")).FullName;
         string password = RandomNumberGenerator.GetHexString(32);
+        var passwords = new Dictionary<string, string>
+        {
+            ["alice"] = password,
+            ["bob"] = RandomNumberGenerator.GetHexString(32),
+            // Letters in Latin-1 and one that is not (the euro sign), to see which encoding a client uses.
+            ["carol"] = "p\u00E4ssw\u00F6rd \u20AC " + RandomNumberGenerator.GetHexString(16),
+        };
+        Storage shared = Storage.Local(Path.Combine(data, "alice"), "");
+        Directory.CreateDirectory(Path.Combine(data, "alice"));
         var log = TextWriter.Synchronized(new StreamWriter(Path.Combine(work, "requests.log")) { AutoFlush = true });
 
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
         var names = new SubjectAlternativeNameBuilder();
         names.AddDnsName("localhost");
-        names.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(names.Build());
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], critical: false));
-        using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+        DateTimeOffset from = DateTimeOffset.UtcNow.AddMinutes(-5);
+        using X509Certificate2 certificate = request.CreateSelfSigned(from, from.AddDays(1));
         await File.WriteAllBytesAsync(Path.Combine(work, "test-certificate.cer"), certificate.Export(X509ContentType.Cert));
-        using TlsSettings? tls = open ? null : TlsSettings.FromPem(certificate.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
+        await File.WriteAllTextAsync(Path.Combine(work, "test-certificate.pem"), certificate.ExportCertificatePem());
+        using TlsSettings? tls = plaintext ? null : TlsSettings.FromPem(certificate.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
 
         var host = new TransferHost(new TransferHostSettings
         {
             Authenticator = CallbackAuthenticator.Passwords((name, offered) =>
-                name == "alice" && SecretComparer.FixedTimeEquals(offered, password) ? new User(name, Storage.Local(data)) : null),
+                passwords.TryGetValue(name, out string? expected) && SecretComparer.FixedTimeEquals(offered, expected)
+                    ? new User(name, shared)
+                    : null),
             Events = new TransferEvents
             {
                 OnUpload = (e, _) =>
                 {
-                    log.WriteLine($"  onUpload {e.Path}");
+                    log.WriteLine($"  onUpload {e.User.Name} {e.Path}");
                     return default;
                 },
             },
@@ -65,7 +86,12 @@ internal static class DesktopShare
                 }
             },
         });
-        var handler = new WebDavHandler(new WebDavSettings { Host = host, AllowBasicOverPlaintext = open });
+        var handler = new WebDavHandler(new WebDavSettings
+        {
+            Host = host,
+            AllowBasicOverPlaintext = plaintext,
+            MaxLockTimeout = TimeSpan.FromSeconds(int.Parse(Option("--lock-seconds", "3600"), System.Globalization.CultureInfo.InvariantCulture)),
+        });
         string injected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("alice:" + password));
 
         await using HttpServer server = HttpServer.Listen(new HttpServerSettings
@@ -79,48 +105,88 @@ internal static class DesktopShare
             {
                 string fields = string.Join("; ", exchange.RequestHeaders.Select(field =>
                     field.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                        ? $"{field.Key}: {field.Value.Split(' ')[0]} (not recorded)"
+                        ? $"{field.Key}: {Describe(field.Value)}"
                         : $"{field.Key}: {field.Value}"));
                 string line = $"{DateTime.UtcNow:HH:mm:ss.fff} #{exchange.RemoteEndPoint?.Port} {exchange.Method} {exchange.Target.Raw}";
+                string? document = null;
+                Stream body = exchange.RequestBody;
+                if (exchange.Method is "LOCK" or "PROPFIND" or "PROPPATCH" && exchange.RequestContentLength is > 0 and < 4096)
+                {
+                    var copy = new MemoryStream();
+                    await body.CopyToAsync(copy, exchange.Aborted);
+                    document = Encoding.UTF8.GetString(copy.ToArray()).ReplaceLineEndings(" ");
+                    copy.Position = 0;
+                    body = copy;
+                }
+
                 try
                 {
-                    await handler.HandleAsync(open ? new LoggedIn(exchange, injected) : exchange);
+                    await handler.HandleAsync(new Replayed(exchange, body, open && exchange.RequestHeaders["Authorization"] is null ? injected : null));
                 }
                 finally
                 {
-                    log.WriteLine($"{line} -> {exchange.StatusCode} | {fields}");
+                    log.WriteLine($"{line} -> {exchange.StatusCode} | {fields}" + (document is null ? "" : Environment.NewLine + "  body " + document));
                 }
             },
         });
 
         await File.WriteAllTextAsync(
             Path.Combine(work, "share.txt"),
-            $"port {server.LocalEndPoint.Port}\nuser alice\npassword {password}\n");
+            $"port {server.LocalEndPoint.Port}\nuser alice\npassword {password}\nthumbprint {certificate.Thumbprint}\n"
+                + $"bob {passwords["bob"]}\ncarol {passwords["carol"]}\n");
         Console.WriteLine($"serving {data} on port {server.LocalEndPoint.Port}{(open ? ", open" : "")}");
-        await Task.Delay(Timeout.Infinite);
+        await Task.Delay(TimeSpan.FromMinutes(int.Parse(Option("--minutes", "30"), System.Globalization.CultureInfo.InvariantCulture)));
         return 0;
     }
 
-    // The request as it arrived, plus the test user's credentials: what a client that was never asked for any looks like
-    // once logged in. The received fields are read-only, hence the copy.
-    private sealed class LoggedIn : HttpExchange
+    // The scheme, and for Basic the user name and the encoding: never the password.
+    private static string Describe(string authorization)
+    {
+        string[] parts = authorization.Split(' ', 2);
+        if (!parts[0].Equals("Basic", StringComparison.OrdinalIgnoreCase) || parts.Length < 2)
+        {
+            return parts[0] + " (not recorded)";
+        }
+
+        byte[] decoded = new byte[parts[1].Length];
+        if (!Convert.TryFromBase64String(parts[1], decoded, out int length))
+        {
+            return "Basic (not base64)";
+        }
+
+        ReadOnlySpan<byte> bytes = decoded.AsSpan(0, length);
+        int colon = bytes.IndexOf((byte)':');
+        string user = colon < 0 ? "?" : Encoding.UTF8.GetString(bytes[..colon]);
+        string encoding = System.Text.Ascii.IsValid(bytes) ? "ASCII" : System.Text.Unicode.Utf8.IsValid(bytes) ? "UTF-8" : "not UTF-8";
+        return $"Basic (user {user}, {encoding})";
+    }
+
+    // The request as it arrived, with its body already read for the log, and with the test user's credentials for a client
+    // that was never asked for any. The received fields are read-only, hence the copy.
+    private sealed class Replayed : HttpExchange
     {
         private readonly HttpExchange _inner;
         private readonly HttpFields _fields = [];
 
-        public LoggedIn(HttpExchange inner, string authorization)
+        public Replayed(HttpExchange inner, Stream body, string? authorization)
         {
             _inner = inner;
+            RequestBody = body;
             foreach ((string name, string value) in inner.RequestHeaders)
             {
-                if (!name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+                if (authorization is null || !name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
                 {
                     _fields.Add(name, value);
                 }
             }
 
-            _fields.Add("Authorization", authorization);
+            if (authorization is not null)
+            {
+                _fields.Add("Authorization", authorization);
+            }
         }
+
+        public override Stream RequestBody { get; }
 
         public override HttpFields RequestHeaders => _fields;
 
@@ -129,8 +195,6 @@ internal static class DesktopShare
         public override HttpRequestTarget Target => _inner.Target;
 
         public override long? RequestContentLength => _inner.RequestContentLength;
-
-        public override Stream RequestBody => _inner.RequestBody;
 
         public override HttpFields RequestTrailers => _inner.RequestTrailers;
 

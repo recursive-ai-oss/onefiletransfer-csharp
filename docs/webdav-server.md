@@ -136,13 +136,39 @@ authentication have not been tried with it. `tests/Interop/WebDav/windows.ps1` r
 - Not yet tried: a folder of several thousand files (`FileAttributesLimitInBytes` bounds a listing), and signing in with
   a password holding non-ASCII characters.
 
-### Still to be driven
+### LibreOffice
 
-The Finder and Office tests replay sequences these clients are publicly described as making: Finder (an empty `PUT`,
-`LOCK`, chunked bodies with `X-Expected-Entity-Length`, plus `._` files), Office by URL (`LOCK`, `GET`, refresh, `PUT`,
+Recorded with LibreOffice 26.2.6 (Writer and Calc) on Linux over HTTPS with Basic authentication, opening documents by
+their `https://` address, which uses LibreOffice's own WebDAV client. `tests/Interop/WebDav/libreoffice.py` repeats it.
+
+- Open, edit, save, save again, save as and close all worked. The saved file matched what the program showed each time,
+  no file of its own was left beside the document, and closing released the lock.
+- A second user opening a locked document is told that another user has locked it and can open it read-only. The first
+  user's saves and lock are not disturbed.
+- It asks for locks of 180 seconds and refreshes them while the document is open. It refreshed in time when the server
+  granted only 40.
+- A password that is not ASCII is sent as UTF-8.
+- **Set up:** the certificate must chain to a root the system trusts. LibreOffice showed no way to accept another, in its
+  dialog or its profile, and `SSL_CERT_FILE` made no difference. With a certificate from a public or company authority
+  there is nothing to do; a private one has to be added to the system's trust store.
+
+### The macOS WebDAV client
+
+Recorded with macOS 27.0.1 (`WebDAVFS/3.0.0`) over plain HTTP on loopback with Basic authentication, through
+`mount_webdav` and ordinary file commands on the mounted volume. `tests/Interop/WebDav/macos.sh` repeats it. This is the
+client that Finder's volumes use, but Finder itself has not been tried, nor TLS.
+
+- Creating, copying, overwriting, saving by renaming over a file, renaming and deleting files and folders worked, with
+  spaces, letters outside ASCII, `#`, `%` and `+` in names. Nothing was left locked.
+- A new file is an empty `PUT`, then `LOCK`, `PUT` and `UNLOCK`, so `onUpload` runs twice.
+- Extended attributes are stored as `._` files beside their files. They are uploads like any other, so hooks and events
+  see them, and so do the user's other clients.
+
+### Not yet tried
+
+The Office tests replay sequences Office is publicly described as making: by URL (`LOCK`, `GET`, refresh, `PUT`,
 `UNLOCK`) and Word on a mapped drive (temporary file and renames). They are reconstructions, not captures.
 
-- **macOS Finder**: connect with Cmd-K; copy files and folders in and out; save from TextEdit and Preview; eject.
-- **Microsoft Office**, Windows and macOS: open by URL and from the mapped drive; save twice, leave open past a lock
-  refresh, close; open the same document as a second user and expect read-only.
-- **LibreOffice**: open, save, close.
+- **Microsoft Office**: `tests/Interop/WebDav/office.ps1` drives Word and Excel.
+- **Windows over HTTPS**: `tests/Interop/WebDav/windows.ps1 -Https`.
+- **Finder** itself: connect with Cmd-K; copy files and folders in and out; save from TextEdit and Preview; eject.
