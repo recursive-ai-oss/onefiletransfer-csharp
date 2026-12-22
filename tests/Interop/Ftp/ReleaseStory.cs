@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer.Auditing;
@@ -146,7 +147,8 @@ internal static class ReleaseStory
                     """);
                 File.Move(environment + ".part", environment);
                 Console.WriteLine($"serving; see {environment}");
-                await Task.Delay(Timeout.Infinite);
+                await StopRequestedAsync();
+                return 0;
             }
 
             var bucket = new S3Client(settings);
@@ -267,6 +269,21 @@ internal static class ReleaseStory
             server.Kill(entireProcessTree: true);
             server.WaitForExit(5000);
         }
+    }
+
+    // Interrupt and terminate end the serving so that the finally block stops MinIO.
+    private static async Task StopRequestedAsync()
+    {
+        var stop = new TaskCompletionSource();
+        void Handle(PosixSignalContext context)
+        {
+            context.Cancel = true;
+            stop.TrySetResult();
+        }
+
+        using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Handle);
+        using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Handle);
+        await stop.Task;
     }
 
     private static void Print(AuditEvent record) =>
