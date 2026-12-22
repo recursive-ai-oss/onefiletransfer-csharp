@@ -14,6 +14,7 @@
     <Project Path="tests/Interop/As2Host/As2Host.csproj" />
     <Project Path="tests/Interop/SftpHost/SftpHost.csproj" />
     <Project Path="tests/Interop/Vsftpd/OneFileTransfer.Interop.Vsftpd.csproj" />
+    <Project Path="tests/Interop/WebDav/OneFileTransfer.Interop.WebDav.csproj" />
     <Project Path="tests/OneFileTransfer.Tests/OneFileTransfer.Tests.csproj" />
   </Folder>
   <Folder Name="/fuzz/">
