@@ -5,6 +5,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Using Include="System.Linq" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
   </ItemGroup>
 

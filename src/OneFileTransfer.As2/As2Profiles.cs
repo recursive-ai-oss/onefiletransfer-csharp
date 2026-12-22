@@ -1,0 +1,232 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using RecursiveAI.OneCrypto;
+
+namespace RecursiveAI.OneFileTransfer.As2;
+
+/// <summary>
+/// One of our certificates with its RSA or ECDSA private key, used to sign what we send and to open what is encrypted to us.
+/// The certificate and key stay the caller's: dispose them after the profile is no longer in use.
+/// </summary>
+public sealed class As2KeyPair
+{
+    private readonly X509Certificate2 _certificate;
+
+    /// <summary>Wraps a certificate that has its private key.</summary>
+    /// <param name="certificate">An RSA or ECDSA certificate with a private key.</param>
+    /// <exception cref="ArgumentException">There is no private key, or it is of another kind.</exception>
+    public As2KeyPair(X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        if (!certificate.HasPrivateKey)
+        {
+            throw new ArgumentException("The certificate has no private key.", nameof(certificate));
+        }
+
+        using RSA? rsa = certificate.GetRSAPrivateKey();
+        using ECDsa? ec = certificate.GetECDsaPrivateKey();
+        if (rsa is null && ec is null)
+        {
+            throw new ArgumentException("AS2 needs an RSA or ECDSA key.", nameof(certificate));
+        }
+
+        _certificate = certificate;
+        Parsed = Certificate.Parse(certificate.RawData);
+    }
+
+    /// <summary>The certificate, to hand to partners.</summary>
+    public X509Certificate2 PublicCertificate => _certificate;
+
+    internal Certificate Parsed { get; }
+
+    internal bool IsValidAt(DateTimeOffset at) => at >= Parsed.NotBefore && at <= Parsed.NotAfter;
+
+    internal CmsSignerSpec Signer(As2DigestAlgorithm digest, out IDisposable key)
+    {
+        X509Signer signer;
+        if (_certificate.GetRSAPrivateKey() is { } rsa)
+        {
+            signer = X509Signer.FromRsa(rsa, As2Algorithms.HashName(digest));
+            key = rsa;
+        }
+        else
+        {
+            ECDsa ec = _certificate.GetECDsaPrivateKey()!;
+            signer = X509Signer.FromECDsa(ec, As2Algorithms.HashName(digest));
+            key = ec;
+        }
+
+        return new CmsSignerSpec { Certificate = Parsed, Signer = signer, DigestAlgorithm = As2Algorithms.Oid(digest) };
+    }
+
+    internal CmsDecryptionKey DecryptionKey(out IDisposable key)
+    {
+        if (_certificate.GetRSAPrivateKey() is { } rsa)
+        {
+            key = rsa;
+            return CmsDecryptionKey.FromRsa(rsa, Parsed);
+        }
+
+        ECDiffieHellman ec = _certificate.GetECDiffieHellmanPrivateKey()
+            ?? throw new InvalidOperationException("The EC key cannot be used for key agreement.");
+        key = ec;
+        return CmsDecryptionKey.FromECDiffieHellman(ec, Parsed);
+    }
+}
+
+/// <summary>Our side of a trading relationship.</summary>
+public sealed record As2Identity
+{
+    /// <summary>Our AS2 name (RFC 4130 §6.2).</summary>
+    public required string Name { get; init; }
+
+    /// <summary>
+    /// Our certificates and keys, preferred first. The first one currently valid signs; all of them, expired ones included, open
+    /// incoming messages, so a certificate can be rolled over without losing messages.
+    /// </summary>
+    public required IReadOnlyList<As2KeyPair> Keys { get; init; }
+
+    /// <summary>
+    /// The mail address put in Disposition-Notification-To. RFC 4130 §7.3 requires one and requires receivers to ignore it.
+    /// </summary>
+    public string MailAddress { get; init; } = "as2@example.invalid";
+}
+
+/// <summary>Where compression happens relative to signing (RFC 5402 §3).</summary>
+public enum As2Compression
+{
+    /// <summary>No compression, the default.</summary>
+    None,
+
+    /// <summary>The payload is compressed, then signed.</summary>
+    BeforeSigning,
+
+    /// <summary>The signed message is compressed, then encrypted.</summary>
+    AfterSigning,
+}
+
+/// <summary>The receipt (MDN) asked of a partner for what we send.</summary>
+public enum As2ReceiptRequest
+{
+    /// <summary>No receipt.</summary>
+    None,
+
+    /// <summary>An unsigned receipt.</summary>
+    UnsignedReceipt,
+
+    /// <summary>A signed receipt, the default. It is the sender's proof of delivery.</summary>
+    SignedReceipt,
+}
+
+/// <summary>
+/// The agreement with one trading partner: who it is, which certificates are its own, how we send to it and what we require of
+/// what it sends. The defaults sign and encrypt with SHA-256 and AES-256 and require both of the partner.
+/// </summary>
+public sealed record As2Partner
+{
+    /// <summary>The partner's AS2 name (RFC 4130 §6.2), compared case-sensitively.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>
+    /// The certificates the partner may sign with. A signature by any other certificate is refused, whatever it chains to; an
+    /// expired or not yet valid one is refused too. List old and new together during a rollover.
+    /// </summary>
+    public required IReadOnlyList<X509Certificate2> SigningCertificates { get; init; }
+
+    /// <summary>
+    /// The certificates to encrypt to, preferred first: the first currently valid one is used. Empty means the signing
+    /// certificates.
+    /// </summary>
+    public IReadOnlyList<X509Certificate2> EncryptionCertificates { get; init; } = [];
+
+    /// <summary>Where messages are sent. Used by the transport.</summary>
+    public Uri? Url { get; init; }
+
+    /// <summary>Where the partner should post receipts later. Null, the default, asks for them in the response.</summary>
+    public Uri? AsynchronousReceiptUrl { get; init; }
+
+    /// <summary>Whether we sign. Default true.</summary>
+    public bool Sign { get; init; } = true;
+
+    /// <summary>Whether we encrypt. Default true.</summary>
+    public bool Encrypt { get; init; } = true;
+
+    /// <summary>Whether and where we compress. Default none.</summary>
+    public As2Compression Compression { get; init; }
+
+    /// <summary>The digest we sign with and ask receipts to use. Default SHA-256.</summary>
+    public As2DigestAlgorithm Digest { get; init; } = As2DigestAlgorithm.Sha256;
+
+    /// <summary>The cipher we encrypt with. Default AES-256 CBC.</summary>
+    public As2ContentCipher Cipher { get; init; } = As2ContentCipher.Aes256Cbc;
+
+    /// <summary>How the content key is encrypted to an RSA certificate. Default OAEP with SHA-256.</summary>
+    public As2KeyTransport KeyTransport { get; init; }
+
+    /// <summary>The receipt we ask for. Default signed.</summary>
+    public As2ReceiptRequest Receipt { get; init; } = As2ReceiptRequest.SignedReceipt;
+
+    /// <summary>Refuse an incoming message that is not signed. Default true. Turning it off accepts anyone who can reach the server.</summary>
+    public bool RequireSigned { get; init; } = true;
+
+    /// <summary>Refuse an incoming message that is not encrypted. Default true.</summary>
+    public bool RequireEncrypted { get; init; } = true;
+
+    /// <summary>The digests accepted from the partner, in messages and receipts. SHA-1 has to be added by name.</summary>
+    public IReadOnlyList<As2DigestAlgorithm> AllowedDigests { get; init; } =
+        [As2DigestAlgorithm.Sha256, As2DigestAlgorithm.Sha384, As2DigestAlgorithm.Sha512];
+
+    /// <summary>The ciphers accepted from the partner. Triple DES has to be added by name.</summary>
+    public IReadOnlyList<As2ContentCipher> AllowedCiphers { get; init; } =
+    [
+        As2ContentCipher.Aes128Cbc, As2ContentCipher.Aes192Cbc, As2ContentCipher.Aes256Cbc,
+        As2ContentCipher.Aes128Gcm, As2ContentCipher.Aes192Gcm, As2ContentCipher.Aes256Gcm,
+    ];
+}
+
+/// <summary>Bounds on incoming and outgoing messages. All are on by default; sizes are bytes.</summary>
+public sealed record As2Limits
+{
+    /// <summary>The largest HTTP body of an incoming message; 4 GiB.</summary>
+    public long MaxMessageBytes { get; init; } = 4L * 1024 * 1024 * 1024;
+
+    /// <summary>The largest content any layer may decrypt or decompress to, which is what stops a compression bomb; 4 GiB.</summary>
+    public long MaxContentBytes { get; init; } = 4L * 1024 * 1024 * 1024;
+
+    /// <summary>The largest AES-GCM message, which has to be held in memory; 256 MiB.</summary>
+    public long MaxAuthenticatedEncryptionBytes { get; init; } = 256L * 1024 * 1024;
+
+    /// <summary>The largest receipt; 1 MiB.</summary>
+    public long MaxReceiptBytes { get; init; } = 1024 * 1024;
+
+    /// <summary>The most attachments, or other parts of one multipart body; 100.</summary>
+    public int MaxParts { get; init; } = 100;
+
+    /// <summary>The most header bytes of one message or part; 64 KiB.</summary>
+    public int MaxHeaderBytes { get; init; } = 64 * 1024;
+
+    /// <summary>The most header fields of one message or part; 100.</summary>
+    public int MaxHeaders { get; init; } = 100;
+}
+
+/// <summary>How messages are processed.</summary>
+public sealed record As2Settings
+{
+    /// <summary>The bounds.</summary>
+    public As2Limits Limits { get; init; } = new();
+
+    /// <summary>
+    /// Where content over <see cref="SpoolThresholdBytes"/> is held while a message is built or opened. It holds decrypted data,
+    /// so use a directory only this service can read. Null means the system temporary directory. Files are created for the owner
+    /// only and removed when the message is disposed.
+    /// </summary>
+    public string? SpoolDirectory { get; init; }
+
+    /// <summary>Content up to this size stays in memory; 1 MiB.</summary>
+    public int SpoolThresholdBytes { get; init; } = 1024 * 1024;
+
+    /// <summary>The clock for certificate validity and dates.</summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    internal static As2Settings Default { get; } = new();
+}
