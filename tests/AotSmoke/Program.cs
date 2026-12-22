@@ -169,6 +169,34 @@ var s3 = new S3Client(new S3ClientSettings
 });
 Require((await s3.ListObjectsAsync("bucket")).Items.Single().Key == "a b", "s3 listing");
 Require((await s3.PresignAsync(HttpMethod.Get, "bucket", "a b", TimeSpan.FromMinutes(1))).Query.Contains("X-Amz-Signature="), "s3 presign");
+
+// Azure Blob: shared key signing, a shared access signature and an XML listing.
+var azure = new AzureBlobClient(new AzureBlobClientSettings
+{
+    ConnectionString = "UseDevelopmentStorage=true",
+    HttpHandler = new Canned("<EnumerationResults><Blobs><Blob><Name>a b</Name><Properties><Content-Length>1</Content-Length></Properties></Blob></Blobs></EnumerationResults>"),
+});
+Require((await azure.ListBlobsAsync("container")).Items.Single().Key == "a b", "azure listing");
+Require((await azure.CreateSasUriAsync("container", "a b", "r", TimeSpan.FromMinutes(1))).Query.Contains("sig="), "azure sas");
+
+// Cloud Storage: a service account key signing a token request and a URL, and JSON both ways.
+using var serviceKey = RSA.Create(2048);
+string serviceAccount = $$"""
+    {"type":"service_account","client_email":"test@test.example","private_key":"{{serviceKey.ExportPkcs8PrivateKeyPem().Replace("\n", "\\n")}}"}
+    """;
+var google = GoogleCredentialProviders.FromJson(serviceAccount, new GoogleCredentialChainSettings
+{
+    HttpHandler = new Canned("""{"access_token":"test-token","expires_in":3600}"""),
+});
+Require((await google.GetTokenAsync()).Expiration is not null, "google token");
+var gcs = new GcsClient(new GcsClientSettings
+{
+    Credentials = google,
+    HttpHandler = new Canned("""{"name":"a b","size":"1","generation":"2","items":[{"name":"a b","size":"1","generation":"2"}]}"""),
+});
+Require((await gcs.ListObjectsAsync("bucket")).Items.Single().Key == "a b", "gcs listing");
+Require((await gcs.PutObjectAsync("bucket", "a b", new byte[] { 1 }, new GcsPutOptions { Metadata = new Dictionary<string, string> { ["k"] = "v" } })).Generation == 2, "gcs insert");
+Require((await gcs.SignUrlAsync(HttpMethod.Get, "bucket", "a b", TimeSpan.FromMinutes(1))).Query.Contains("X-Goog-Signature="), "gcs signed url");
 Console.WriteLine("ok");
 return 0;
 
@@ -206,4 +234,10 @@ internal sealed class CannedListing : HttpMessageHandler
                 "<ListBucketResult><IsTruncated>false</IsTruncated><EncodingType>url</EncodingType>"
                 + "<Contents><Key>a+b</Key><Size>1</Size></Contents></ListBucketResult>"),
         });
+}
+
+internal sealed class Canned(string body) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
 }

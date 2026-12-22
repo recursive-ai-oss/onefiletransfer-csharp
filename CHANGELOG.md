@@ -13,3 +13,5 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Local disk storage target (`Storage.Local`), one directory per user, that follows no links and commits uploads by rename.
 - FTP and FTPS server (`FtpServer.Listen`): explicit and implicit TLS, protected data connections, passive and active mode, MLSD, resume, and uploads that are published only when they arrive complete.
 - An HTTP/1.1 server over TCP and TLS with a handler interface for the web protocols, range and conditional request helpers, and Basic authentication that checks a password once rather than on every request.
+- Azure Blob storage target (`Storage.AzureBlob`) and client: Shared Key, shared access signatures and Microsoft Entra tokens, block uploads, copy and paged listing, with connection-string, environment, workload identity and managed identity credentials.
+- Google Cloud Storage target (`Storage.Gcs`) and client: resumable uploads, rewrite and compose, V4 signed URLs, and Application Default Credentials including service account keys and workload identity federation.
