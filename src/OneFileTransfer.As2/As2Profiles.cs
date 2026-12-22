@@ -139,7 +139,20 @@ public sealed record As2Partner
     /// </summary>
     public IReadOnlyList<X509Certificate2> EncryptionCertificates { get; init; } = [];
 
-    /// <summary>Where messages are sent. Used by the transport.</summary>
+    /// <summary>
+    /// The user whose storage receives the partner's files, looked up with a <see cref="Users.PartnerCredential"/>. Null, the
+    /// default, means <see cref="Name"/>.
+    /// </summary>
+    public string? UserName { get; init; }
+
+    /// <summary>
+    /// The URLs this partner may ask us to post a delayed receipt to, each matched whole. Empty, the default, allows none: the
+    /// URL comes from the message, and without this list anyone holding the partner's names could make the server connect
+    /// anywhere.
+    /// </summary>
+    public IReadOnlyList<Uri> ReceiptDeliveryUrls { get; init; } = [];
+
+    /// <summary>Where messages are sent. Used by <see cref="As2Client"/>.</summary>
     public Uri? Url { get; init; }
 
     /// <summary>Where the partner should post receipts later. Null, the default, asks for them in the response.</summary>
@@ -160,7 +173,7 @@ public sealed record As2Partner
     /// <summary>The cipher we encrypt with. Default AES-256 CBC.</summary>
     public As2ContentCipher Cipher { get; init; } = As2ContentCipher.Aes256Cbc;
 
-    /// <summary>How the content key is encrypted to an RSA certificate. Default OAEP with SHA-256.</summary>
+    /// <summary>How the content key is encrypted to an RSA certificate. Default PKCS #1 v1.5, which partners can be relied on to open.</summary>
     public As2KeyTransport KeyTransport { get; init; }
 
     /// <summary>The receipt we ask for. Default signed.</summary>

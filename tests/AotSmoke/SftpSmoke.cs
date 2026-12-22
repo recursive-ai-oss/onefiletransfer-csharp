@@ -21,6 +21,13 @@ internal static class SftpSmoke
         {
             await client.UploadAsync(new MemoryStream([1, 2, 3]), "file");
             await client.DownloadAsync("file", back);
+
+            // Into a storage target and out of it again.
+            StorageLocation local = Storage.Memory().Resolve("smoke");
+            await client.DownloadAsync("file", local, "copy");
+            await client.UploadAsync(local, "copy", "again");
+            back.SetLength(0);
+            await client.DownloadAsync("again", back);
         }
 
         await serving;

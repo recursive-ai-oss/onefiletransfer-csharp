@@ -12,7 +12,7 @@ namespace OneFileTransfer.Tests.As2;
 public sealed class As2PaddingOracleTests
 {
     /// <summary>An EnvelopedData with another IV and ciphertext and the captured recipient information.</summary>
-    private static byte[] Rewrite(EnvelopedData captured, byte[] iv, byte[] ciphertext) => DerWriter.Sequence(
+    internal static byte[] Rewrite(EnvelopedData captured, byte[] iv, byte[] ciphertext) => DerWriter.Sequence(
         DerWriter.Oid(CmsOids.EnvelopedData),
         DerWriter.Context(0, DerWriter.Sequence(
             DerWriter.SignedInteger(captured.Version),
@@ -22,7 +22,7 @@ public sealed class As2PaddingOracleTests
                 DerWriter.Sequence(DerWriter.Oid(captured.ContentEncryptionAlgorithm.Oid), DerWriter.OctetString(iv)),
                 DerWriter.ContextPrimitive(0, ciphertext)))));
 
-    private static byte[] Iv(EnvelopedData message) => message.ContentEncryptionAlgorithm.Parameters.ToArray()[2..];
+    internal static byte[] Iv(EnvelopedData message) => message.ContentEncryptionAlgorithm.Parameters.ToArray()[2..];
 
     /// <summary>Everything the sender sees, without ids, dates, boundaries and the signature over them.</summary>
     private static async Task<string> Visible(As2IncomingMessage received)

@@ -197,14 +197,40 @@ public sealed class TransferHost
         return key is null ? throw Refuse(attempt, connection, accessKeyId) : new AccessKeyLogin(this, key, connection, attempt);
     }
 
-    // For a login answered from a cache: refused exactly when a fresh attempt would be.
-    internal void ThrowIfBackingOff(TransferConnection connection, string userName)
+    /// <summary>
+    /// Refuses a peer that is backing off after failed logins, for a protocol that has to look at a whole request before it can
+    /// log anyone in. Also for a login answered from a cache.
+    /// </summary>
+    /// <param name="connection">The peer.</param>
+    /// <param name="userName">The name it claims, or an empty string when that is not yet known.</param>
+    /// <exception cref="AuthenticationFailedException">Backing off; <see cref="AuthenticationFailedException.RetryAfter"/> says how long.</exception>
+    public void ThrowIfBackingOff(TransferConnection connection, string userName)
     {
         if (!_throttle.MayBegin(connection.RemoteEndPoint, userName, out TimeSpan retryAfter))
         {
             Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "backing off");
             throw new AuthenticationFailedException("Too many failed logins; try again later.") { RetryAfter = retryAfter };
         }
+    }
+
+    /// <summary>
+    /// Records something a protocol server refused without reaching a session, such as a message that failed its checks: an
+    /// audit event, and for a failure to authenticate a failed login that counts towards back-off.
+    /// </summary>
+    /// <param name="connection">The peer.</param>
+    /// <param name="userName">The name it claimed, or null.</param>
+    /// <param name="detail">A short explanation without secrets or content, for the audit event only.</param>
+    /// <param name="isAuthenticationFailure">Whether the peer failed to prove who it is.</param>
+    public void ReportRefusal(TransferConnection connection, string? userName, string detail, bool isAuthenticationFailure)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(detail);
+        if (isAuthenticationFailure)
+        {
+            _throttle.TryBegin(connection.RemoteEndPoint, userName, out _)?.Fail();
+        }
+
+        Audit(connection, isAuthenticationFailure ? AuditAction.Login : AuditAction.Upload, AuditOutcome.Denied, userName, detail: detail);
     }
 
     internal AuthenticationFailedException Refuse(LoginThrottle.Attempt attempt, TransferConnection connection, string? userName)

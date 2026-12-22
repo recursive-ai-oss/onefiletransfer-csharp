@@ -106,6 +106,22 @@ public sealed class HttpBasicTests : IDisposable
         Assert.Equal(0, site.Work);
     }
 
+    // Some clients send Latin-1 whatever the challenge says.
+    [Fact]
+    public async Task PasswordsSentAsUtf8OrLatin1AreBothRead()
+    {
+        await using var site = new Site(this);
+        site.Write(("ren\u00e9", "caf\u00e9"));
+        using var client = new HttpClient();
+        foreach (Encoding encoding in new[] { Encoding.UTF8, Encoding.Latin1 })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, site.Url);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(encoding.GetBytes("ren\u00e9:caf\u00e9")));
+            using HttpResponseMessage reply = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
+        }
+    }
+
     private sealed class Clock : TimeProvider
     {
         private long _ticks;

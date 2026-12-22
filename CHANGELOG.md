@@ -6,6 +6,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- A WebDAV server (classes 1 and 2, with locks and quota properties) over any storage target.
 - Core model: users and authentication providers, permissions, quotas, path confinement, the storage contract with an in-memory target, commit-on-completion uploads with a pre-commit hook, events, audit records, limits with login back-off, typed errors and TLS settings.
 - Users from a JSON configuration, code or a password file that is re-read on change, with PBKDF2 password hashes, access keys and a composite provider.
 - S3 storage target (`Storage.S3`) and S3 client for AWS and compatible services: SigV4 signing and presigned URLs, multipart upload and copy, the standard credential sources, bounded retries.
@@ -19,3 +20,5 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - AS2 messages and receipts: signing, encryption and compression in either order, several attachments, partner profiles, signed receipts with integrity checks. Not Drummond certified.
 - FTP and FTPS client: explicit and implicit TLS, passive and active mode, listings, resume, recursive transfers, and downloads that land in a storage target only when complete.
 - Multipart uploads on the local disk target, kept across restarts. Paging through a large local directory reads it once.
+- AS2 server (`As2Server.Listen`) and client: received files land in the mapped user's storage, synchronous and delayed receipts, bounded resending under the same Message-ID, and detection of messages received twice.
+- The SFTP client transfers to and from storage targets, local files and streams with the same methods and results as the FTP client; downloads land only when complete.

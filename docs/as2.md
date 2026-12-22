@@ -1,6 +1,6 @@
-# AS2 messages and receipts
+# AS2
 
-The message layer between a file and an HTTP body, for AS2 (RFC 4130) with S/MIME (RFC 8551), CMS (RFC 5652), compression (RFC 5402, RFC 3274), multiple attachments (RFC 6362) and receipts (RFC 8098). Sending over HTTP, delayed receipts, resending and duplicate detection are not part of this layer. The implementation is not Drummond certified.
+The message layer between a file and an HTTP body, for AS2 (RFC 4130) with S/MIME (RFC 8551), CMS (RFC 5652), compression (RFC 5402, RFC 3274), multiple attachments (RFC 6362) and receipts (RFC 8098). The first part of this page is the message layer between a file and an HTTP body; the second, from "Exchanging messages", is the server and the client that carry it. The implementation is not Drummond certified.
 
 ## Partner profiles
 
@@ -12,7 +12,7 @@ A profile names the partner, lists the certificates it may sign with and the one
 | compression | none (before or after signing) |
 | digest | SHA-256 |
 | content cipher | AES-256 CBC |
-| key transport to RSA | OAEP with SHA-256 (PKCS #1 v1.5 by choice) |
+| key transport to RSA | PKCS #1 v1.5 (OAEP with SHA-256 by choice) |
 | receipt asked for | signed |
 | required of incoming messages | signature and encryption |
 | digests accepted | SHA-256, SHA-384, SHA-512 |
@@ -98,3 +98,75 @@ The decompression bound is the size limit: DEFLATE's own ratio is at most about 
 ## Behaviour observed with OpenSSL 3.5.5
 
 `openssl cms` opens and verifies what is built here, and messages it builds are accepted, including RSA v1.5 and OAEP, AES CBC and GCM, streamed BER, compression in both orders, opaque signatures, SHA-1 and Triple DES. Its `-verify` on a whole `multipart/signed` file whose signed part is binary reconstructed different bytes and failed; verifying the detached signature over the part's bytes succeeds.
+
+## Exchanging messages
+
+`As2Server.Listen` takes messages and delayed receipts; `As2Client` sends. The server is written against the HTTP handler seam (`As2Handler`), so another web server can carry it. It takes `POST` at any path, over plain HTTP or TLS. Signatures and encryption protect a message either way; TLS also hides the names and headers. The client uses `HttpClient`, validates server certificates and follows no redirect.
+
+### Partners and users
+
+A partner's files go to a user like any other login's: after the message has passed its checks, the server asks the authenticator for the user of a `PartnerCredential`, whose name is the profile's `UserName`, else its AS2 name. Configured users answer under their name; a callback authenticator has to handle the credential type, and one that only takes passwords refuses it.
+
+The credential carries no secret. The profile is what authenticates a partner, through the certificates it pins; the provider only says where the files live and what may be done there. A TLS client certificate is not used for this: the certificates AS2 partners sign with are seldom issued for TLS client authentication, and pinning them a second time in the user list would add nothing.
+
+A profile that does not require signatures gives the files of anyone who can reach the server, and knows the two names, to that user.
+
+### Storing what arrives
+
+Attachments go to `InboundDirectory` below the user's root (the root by default) through the user's session, so permissions, quota, the pre-commit hook and the upload event apply to each file.
+
+- A file name holding `/` or `\`, or one the virtual file system refuses (`..`, device names, `:` and so on), refuses the whole message. An attachment without a name is stored as `as2-` followed by the safe characters of the Message-ID.
+- Nothing is replaced by default: a taken name becomes `name (2).ext`, then `(3)`. With `OverwriteExisting`, a file replaces an earlier one, but two attachments of one message never replace each other.
+- A positive receipt is built only after every file is committed. A refusal by permission, quota or the pre-commit hook, and a storage failure, give `processed/error: unexpected-processing-error` and leave no file of the message.
+- Several attachments are stored together or not at all: each is written and passes the pre-commit hook before any is published, and if publishing one fails the ones published are removed; upload events are raised only once all are in place. The stores have no transaction across files, so another reader can see a file that is then removed, and a crash in between leaves it. With `OverwriteExisting`, a file that replaced an earlier one stays.
+
+### HTTP responses
+
+| Case | Response |
+|---|---|
+| synchronous receipt, positive or negative | 200 with the receipt (RFC 4130 §7.6) |
+| delayed receipt asked for | 200, then the receipt is posted |
+| no receipt asked for | 200; 400 when refused; 503 when storage failed |
+| missing or malformed AS2 headers | 400 |
+| unknown partner, or not addressed to us | 403 |
+| a delayed receipt URL the profile does not list | 403, before the body is read |
+| backing off after failures | 429 with `Retry-After` |
+| too large | 413 |
+| the same message still being processed, too many sessions, the store failing, or none of our certificates valid for a signed receipt | 503 |
+
+For CBC messages without a good signature the response, like the receipt, is the same whatever went wrong. The audit event has the true reason.
+
+### Back-off and limits
+
+Unknown names, the dispositions `authentication-failed`, `integrity-check-failed`, `insufficient-message-security` and `decryption-failed`, and receipts that are not the partner's count as failed logins for the peer's address and the partner's user name, with the back-off of the shared limits. Which count is decided by what the peer is told, never by the hidden reason. Connection limits and request timeouts are the shared ones, and `MaxFileBytes` also bounds a message and what it decompresses to, where it is lower than the AS2 limits.
+
+### Delayed receipts
+
+The URL for a delayed receipt comes from the message, so the server connects only to a URL listed whole in the partner's `ReceiptDeliveryUrls` (empty by default); anything else refuses the message. Redirects are not followed. A receipt is posted up to 3 times, 2 seconds apart and doubling, for connection failures, 408, 429 and 5xx. A partner that never got it sends its message again and is sent the same receipt.
+
+A receipt posted to us is matched to a waiting message by partner and Original-Message-ID and then checked as above. It uses up the waiting message only if it can be the partner's: readable, for that message, and signed by the partner when a signed receipt was asked for. An authentic receipt that reports a failure, or returns another integrity check, is delivered to `OnReceipt` with its `Failure`. A receipt that matches nothing, is repeated or comes under another partner's name is refused (404). An unsigned receipt, when that is all that was asked for, can be made up by anyone who knows the names and the Message-ID.
+
+### Sending
+
+The client posts the same bytes under the same Message-ID up to 3 times when the partner cannot be reached, its answer cannot be read, or it answers 408, 429 or 5xx (RFC 4130 §5.5). Other statuses are final. A receipt that reports a failure is returned to the caller and never a reason to send again. Sending the file anew later builds a different message, so it needs a new Message-ID.
+
+### Messages received twice, and what is remembered
+
+A message is a duplicate when the same partner has had a file stored under the same Message-ID. It is verified like any other, then answered with the receipt given the first time, byte for byte (RFC 4130 §5.5), and nothing is stored. Refused messages are not remembered, so a corrected or retried one is processed.
+
+Received receipts and sent messages still waiting for theirs are kept in an `IAs2Store`. The default, `As2MemoryStore`, is in memory and holds the latest 10,000 of each: after a restart a repeated message is stored again (under a new name), and a delayed receipt for an earlier message matches nothing. Implement `IAs2Store` over a database or files to keep them; a server and the clients sending for it must share it. A crash between committing a file and recording its message has the same effect as a restart. A store that fails on lookup refuses the message with 503.
+
+## Interoperability
+
+Checked by running the products, on loopback, with `tests/Interop/As2/openas2.sh` and `pyas2.sh` (see each script for usage; `tools/fetch-as2-peers.sh` fetches the pinned releases).
+
+| Peer | Exchanged, both directions | Verified |
+|---|---|---|
+| OpenAS2 4.16.0 on Java 21 | signed and encrypted (AES-256 CBC, SHA-256); signed receipts, synchronous and delayed; compression before and after signing | the integrity check, by each side on the other's receipts; files byte for byte |
+| pyas2lib 1.4.4 | signed and encrypted; signed synchronous receipts | the same |
+
+Observed:
+
+- OpenAS2 4.16.0 opens RSA-OAEP. It does not open AES-GCM (AuthEnvelopedData): it stores the encrypted bytes and answers `processed`. Only the integrity check in the receipt reveals it, and it fails as it should. Use a CBC cipher with it.
+- pyas2lib 1.4.4 cannot open RSA-OAEP and reports `decryption-failed`, which is why PKCS #1 v1.5 is the default.
+- pyas2lib 1.4.4 turns a bare CR or LF in a payload into CRLF while building a message, and then finds that the receipt's integrity check does not match its own. Binary content from it arrives changed.

@@ -81,6 +81,25 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Records a path a protocol front end refuses by its own rules, such as one with an encoded separator, and returns the
+    /// exception to throw.
+    /// </summary>
+    public PermissionDeniedException RefusePath(string path, string reason)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(reason);
+        Host.Audit(Connection, AuditAction.ResolvePath, AuditOutcome.Denied, User.Name, path, detail: reason);
+        return new PermissionDeniedException("The path is not allowed.");
+    }
+
+    /// <summary>
+    /// Requires permissions before a front end does anything on their behalf, for protocol operations that are not one call
+    /// here (such as taking a lock).
+    /// </summary>
+    /// <exception cref="PermissionDeniedException">The user lacks one of them; the refusal is audited.</exception>
+    public void Demand(Permissions required, VirtualPath path, AuditAction action = AuditAction.Access) => Demand(required, action, path);
+
     /// <summary>The entry at a path, or null. Needs <see cref="Permissions.Read"/> or <see cref="Permissions.List"/>.</summary>
     public async ValueTask<FileEntry?> StatAsync(VirtualPath path, CancellationToken cancellationToken = default)
     {
@@ -164,7 +183,7 @@ public sealed partial class TransferSession : IAsyncDisposable
             () => Store.BeginWriteAsync(storePath, WriteOptions(options), cancellationToken),
             AuditAction.Upload,
             path).ConfigureAwait(false);
-        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, 0) { ExpectedLength = options.ExpectedLength };
+        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, 0) { ExpectedLength = options.ExpectedLength, Replaces = existing is not null };
         await TrackAsync(upload).ConfigureAwait(false);
         Audit(AuditAction.Upload, AuditOutcome.Started, path);
         if (keep > 0)
@@ -511,7 +530,7 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
     }
 
-    internal async ValueTask<FileEntry> CommitAsync(IFileUpload upload, VirtualPath path, CancellationToken cancellationToken)
+    internal async ValueTask CheckCommitAsync(IFileUpload upload, VirtualPath path, CancellationToken cancellationToken)
     {
         if (Host.Events.PreCommit is { } hook)
         {
@@ -531,6 +550,16 @@ public sealed partial class TransferSession : IAsyncDisposable
             {
                 throw new UploadRejectedException();
             }
+        }
+    }
+
+    // isChecked: the caller has already had CheckCommitAsync pass for this upload.
+    internal async ValueTask<FileEntry> CommitAsync(
+        IFileUpload upload, VirtualPath path, CancellationToken cancellationToken, bool isChecked = false)
+    {
+        if (!isChecked)
+        {
+            await CheckCommitAsync(upload, path, cancellationToken).ConfigureAwait(false);
         }
 
         FileEntry? committed = null;

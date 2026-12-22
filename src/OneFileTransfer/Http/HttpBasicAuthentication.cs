@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Linq;
 using System.Text;
+using System.Text.Unicode;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Users;
 
@@ -16,7 +17,6 @@ namespace RecursiveAI.OneFileTransfer.Http;
 public sealed class HttpBasicAuthentication
 {
     private const int MaxCachedLogins = 10_000;
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private readonly TransferHost _host;
     private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
@@ -150,7 +150,9 @@ public sealed class HttpBasicAuthentication
                 return false;
             }
 
-            string text = StrictUtf8.GetString(bytes, 0, length);
+            // The challenge asks for UTF-8 (RFC 7617 §2.1), but not every client obeys: other bytes are read as Latin-1.
+            ReadOnlySpan<byte> decoded = bytes.AsSpan(0, length);
+            string text = Utf8.IsValid(decoded) ? Encoding.UTF8.GetString(decoded) : Encoding.Latin1.GetString(decoded);
             int colon = text.IndexOf(':', StringComparison.Ordinal);
 
             // RFC 7617 §2: neither part may hold control characters.
@@ -162,10 +164,6 @@ public sealed class HttpBasicAuthentication
             userName = text[..colon];
             password = text[(colon + 1)..];
             return true;
-        }
-        catch (DecoderFallbackException)
-        {
-            return false;
         }
         finally
         {
