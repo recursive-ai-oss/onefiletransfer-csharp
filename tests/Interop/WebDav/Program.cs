@@ -11,6 +11,7 @@ using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 using RecursiveAI.OneFileTransfer.WebDav;
+using RecursiveAI.OneFileTransfer.WebDav.Interop;
 
 // Drives real WebDAV clients, as black boxes, against WebDavServer over TLS on loopback:
 //   dotnet run --project tests/Interop/WebDav -- [--curl <path>] [--cadaver <path>] [--rclone <path>] [--work <directory>]
@@ -19,6 +20,12 @@ using RecursiveAI.OneFileTransfer.WebDav;
 // tools/run-s3-peer.sh. --memory lists 50,000 entries, moves that much each way and fills a user's property budget, and
 // reports the process's peak resident memory. Client output is kept under the work directory. All credentials and
 // certificates are made for the run.
+
+// --desktop serves a share for a client driven by hand (see DesktopShare.cs).
+if (args.Contains("--desktop"))
+{
+    return await DesktopShare.RunAsync(args);
+}
 
 string Option(string name, string fallback) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : fallback;
 

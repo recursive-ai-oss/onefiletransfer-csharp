@@ -136,10 +136,30 @@ internal static class ReleaseStory
                     EndPoint = new IPEndPoint(IPAddress.Loopback, 0),
                     Tls = tls,
                 });
+                // A third, behind a relay that can drop the network part way through a transfer.
+                const int RelayedPorts = 16;
+                int passive = FreePorts(RelayedPorts);
+                await using FtpServer relayed = FtpServer.Start(new FtpServerSettings
+                {
+                    Host = new TransferHost(new TransferHostSettings
+                    {
+                        Authenticator = users,
+                        Events = new TransferEvents { OnUpload = OnUpload },
+                        Audit = Print,
+                    }),
+                    EndPoint = new IPEndPoint(IPAddress.Loopback, 0),
+                    Tls = tls,
+                    PublicAddress = CuttingRelay.Address,
+                    PassivePorts = new PassivePortRange(passive, passive + RelayedPorts - 1),
+                });
+                string cutFile = Path.Combine(work, "cut");
+                using var relay = new CuttingRelay(relayed.LocalEndPoint.Port, passive, RelayedPorts, cutFile);
                 string environment = Path.Combine(work, "server.env");
                 File.WriteAllText(environment + ".part", $"""
                     EXPLICIT_PORT={audited.LocalEndPoint.Port}
                     IMPLICIT_PORT={implicitServer.LocalEndPoint.Port}
+                    RELAY_PORT={relay.ControlPort}
+                    CUT_FILE={cutFile}
                     PASSWORD={password}
                     CERTIFICATE={authority}
                     FILES={files}

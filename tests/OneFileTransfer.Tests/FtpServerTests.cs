@@ -374,6 +374,79 @@ public class FtpServerTests
         await ftp.ExpectAsync("NOOP", 200);
     }
 
+    // What FileZilla does: it takes the position to resume at from the listing.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ListingsShowAKeptUploadsLengthSoThatAClientResumesThere(bool overExisting)
+    {
+        await using var server = new FtpRig();
+        if (overExisting)
+        {
+            await server.Rig.SeedAsync("alice/cut", "the old content, longer than the part");
+        }
+
+        using FtpProbe ftp = await server.LoginAsync();
+        await CutAsync(ftp, "cut", "first part,");
+
+        foreach (string verb in new[] { "MLSD", "LIST" })
+        {
+            string line = Assert.Single((await ftp.DownloadAsync(verb)).Split("\r\n", StringSplitOptions.RemoveEmptyEntries));
+            Assert.Matches(verb == "MLSD" ? "^type=file;size=11;perm=[a-z]+; cut$" : " 11 .* cut$", line);
+        }
+
+        Assert.Contains("size=11;", await ftp.ExpectAsync("MLST cut", 250), StringComparison.Ordinal);
+        Assert.Equal(overExisting ? "cut\r\n" : "", await ftp.DownloadAsync("NLST"));
+
+        await ftp.ExpectAsync("REST 11", 350);
+        await ftp.UploadAsync("STOR cut", " second");
+        Assert.Equal("first part, second", await server.Rig.ReadAsync("alice/cut"));
+        Assert.Contains("size=18;", await ftp.ExpectAsync("MLST cut", 250), StringComparison.Ordinal);
+    }
+
+    // Restarting from the committed file here would join its bytes to the tail of the file that was being sent.
+    [Theory]
+    [InlineData("REST 37")]
+    [InlineData("REST 4")]
+    public async Task ARestartThatDoesNotMatchTheKeptUploadChangesNothing(string restart)
+    {
+        await using var server = new FtpRig();
+        await server.Rig.SeedAsync("alice/cut", "the old content, longer than the part");
+        using FtpProbe ftp = await server.LoginAsync();
+        await CutAsync(ftp, "cut", "first part,");
+
+        await ftp.ExpectAsync(restart, 350);
+        await ftp.PassivePortAsync();
+        Assert.Contains("after 11 bytes", await ftp.ExpectAsync("STOR cut", 550), StringComparison.Ordinal);
+        Assert.Equal("the old content, longer than the part", await server.Rig.ReadAsync("alice/cut"));
+        Assert.Contains("213 11", await ftp.ExpectAsync("SIZE cut", 213), StringComparison.Ordinal);
+        Assert.Empty(server.Rig.EventsOf("upload"));
+    }
+
+    [Fact]
+    public async Task DeletingANewFileThatIsOnlyAKeptUploadDropsIt()
+    {
+        await using var server = new FtpRig();
+        using FtpProbe ftp = await server.LoginAsync();
+        await CutAsync(ftp, "cut", "first part,");
+
+        await ftp.ExpectAsync("DELE cut", 250);
+        await ftp.ExpectAsync("SIZE cut", 550);
+        Assert.Equal("", await ftp.DownloadAsync("MLSD"));
+        await ftp.ExpectAsync("DELE cut", 550);
+    }
+
+    private static async Task CutAsync(FtpProbe ftp, string name, string sent)
+    {
+        (TcpClient socket, Stream stream) = await ftp.BeginTransferAsync("STOR " + name);
+        using (socket)
+        {
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(sent));
+            socket.Client.Shutdown(SocketShutdown.Send);
+            await ftp.ExpectAsync(null, 426);
+        }
+    }
+
     [Fact]
     public async Task ADownloadAfterSizeGaveAKeptUploadsShorterLengthIsRefused()
     {
