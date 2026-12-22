@@ -1,0 +1,91 @@
+# FTP and FTPS server
+
+This document describes behaviour, not an API. Users, permissions, quotas, paths, commits and limits follow the other documents here.
+
+## Security defaults
+
+- Logins need TLS. Without it `USER` gets 530, so the password is never sent. Plaintext logins must be enabled by name.
+- Explicit FTPS (`AUTH TLS`) or implicit FTPS (a setting), TLS 1.2 and 1.3.
+- Data connections are protected. In explicit mode a transfer before `PBSZ 0` and `PROT P` gets 521; in implicit mode protection is on from the start. `PROT C` gets 534 unless clear data connections are enabled by name.
+- `anonymous` and `ftp` get 530 unless enabled by name; the authenticator still decides.
+- Three failed logins close the connection (421), on top of the back-off that applies across connections.
+- `CCC` is refused (534) and `REIN` is not offered (502), because neither can take TLS off the control connection safely.
+- Bytes that arrived in clear text behind `AUTH TLS` are discarded before the handshake (RFC 4217 section 4 also resets user and transfer settings).
+
+## Commands
+
+| Group | Commands |
+|---|---|
+| Session | `USER PASS ACCT QUIT NOOP SYST HELP FEAT OPTS HOST STAT ABOR` |
+| Security | `AUTH TLS`, `PBSZ`, `PROT` |
+| Parameters | `TYPE` (A, I, L 8), `STRU F`, `MODE S`, `ALLO`, `REST` |
+| Data connections | `PASV EPSV PORT EPRT` |
+| Transfers | `RETR STOR APPE STOU` |
+| Listings | `LIST NLST MLSD MLST` |
+| Files and directories | `PWD CWD CDUP MKD RMD DELE RNFR RNTO SIZE MDTM MFMT` (and the `X` forms of the directory commands) |
+
+Sources: RFC 959, 2228, 2389, 2428, 2577, 2640, 3659, 4217, 7151 and, for `MFMT`, draft-somers-ftp-mfxx-04. Anything else gets 502, a line that is not a command 500.
+
+- Names are UTF-8 (RFC 2640) and decoded strictly; invalid UTF-8 gets 501. Telnet commands before `ABOR` are skipped.
+- **ASCII type changes nothing.** Files are stored and sent byte for byte, so `SIZE` and `REST` always count stored bytes.
+- `RNTO` replaces an existing file, as a POSIX rename does. Rename needs the Write and Delete permissions. `RMD` removes empty directories only.
+- `LIST` answers in the shape of `ls -l` with placeholder owner and mode and UTC times; leading options such as `-a` are ignored. Wildcards are not expanded.
+- `MLSD` and `MLST` give the facts `type`, `size`, `modify` and `perm`; `perm` follows the user's permissions.
+- A command sent during a transfer is run after it, except `ABOR` and `STAT`.
+
+## Replies on failure
+
+| Failure | Reply |
+|---|---|
+| Refused path or missing permission, not found, conflict, rejected by the pre-commit hook | 550 |
+| Quota or size limit | 552 |
+| Not supported by the storage target | 504 |
+| Storage failure | 451 |
+| Data connection lost, aborted or stalled | 426 |
+| No data connection / TLS failed on it / protection level refused | 425 / 522 / 521 |
+
+Reply texts are fixed; they do not repeat what the storage said.
+
+## Data connections
+
+- A passive listener is bound to the address the client reached, on a port from the configured range (or any), takes one connection and is closed. A connection from any address other than the control connection's is reset without a byte, and the server keeps waiting for the right one.
+- `PORT` and `EPRT` must name the control connection's own address and a port of 1024 or above, else 504 (RFC 2577). Active mode can be turned off.
+- Behind NAT, set the public IPv4 address for `PASV` replies and forward the passive port range. `EPSV` replies carry no address.
+
+### TLS sessions on data connections
+
+`SslStream` lets a server resume TLS sessions but does not tell it whether a session was resumed, so the server **cannot require** that a data connection resumes the control connection's session. A data connection is instead tied to the control connection by its peer address, and, when the client presented a certificate on the control connection, by requiring the same certificate (522 otherwise). Someone who shares the client's address, such as another user behind the same NAT, and wins the race to a passive port is therefore not told apart by the server; with a client certificate they are.
+
+## When an upload is complete
+
+An upload is committed, and reported, only when its data connection ended properly:
+
+- **Under TLS** the client must send `close_notify` before closing. A bare TCP close gets 426 and the upload is treated as cut off, because it cannot be told from a truncation.
+- **Without TLS** (only when enabled) stream mode offers nothing but the TCP close, so a client that dies can leave a short file that looks complete. A reset, an idle timeout, `ABOR` or a control connection that is already closed still stop the commit.
+
+An upload that is cut off is kept for resume where the storage target can, and discarded otherwise. Nothing becomes visible and no upload event is raised.
+
+### Resume
+
+- While an upload is kept, `SIZE` reports **its** length, even when an older file has the same name. A client that asks for the size and carries on from there then produces the right file. `MLSD` and `MLST` still show the committed file.
+  - The cost: a downloading client also asks for the size, and curl stops at that many bytes and reports success. So after `SIZE` has given a length shorter than the file, `RETR` of it on the same connection gets 450 until the kept upload is finished or dropped (lftp, which would have coped, is refused too: the server cannot tell them apart). Only users with the Write permission are told of kept uploads, so read-only users are not affected.
+- `APPE` continues a kept upload; so does `REST n` then `STOR` when `n` is its length.
+- Any other `STOR` to the same name, or deleting the file, drops the kept upload. `REST n` with a smaller `n` restarts from the committed file if that holds `n` bytes; a position that neither has gets 550 and changes nothing.
+- Without a kept upload, `APPE` appends to the file and `REST n` then `STOR` keeps its first `n` bytes. `REST n` then `RETR` sends from byte `n`.
+
+## Limits and stopping
+
+The host's limits apply: connections overall and per address (421), command length (8 KiB; 500 and close), time to log in including the TLS handshake (1 minute), idle time for the control connection and for each read or write on a data connection (5 minutes), and file size. Establishing a data connection, handshake included, has its own timeout (30 seconds). Transfers use a fixed buffer, and listings are sent as they are read.
+
+A graceful stop closes idle connections with 421 and lets transfers finish until the caller's patience runs out, then cuts them off (keeping uploads as above).
+
+## Clients
+
+Observed by running the clients against this server on Linux; `tests/Interop/Ftp` repeats it.
+
+| Client | Observed |
+|---|---|
+| curl 8.18.0 (OpenSSL 3.5.5) | Tries `AUTH SSL` (504), then `AUTH TLS`. Sends `close_notify` after uploads. Resumes the TLS session on data connections (TLS 1.2 and 1.3). `-C -` uploads use `SIZE` then `APPE`. |
+| lftp 4.9.3 (GnuTLS 3.8.12) | Sends `HOST` and `FEAT`. Sends `close_notify` after uploads. Resumes the TLS session on data connections (TLS 1.2 and 1.3). `put -c` uses `SIZE`, `REST` and `STOR`. Sets times with `MFMT` after uploads. |
+
+Both did upload, list, download, resume in both directions, rename and delete over explicit and implicit FTPS, in passive and active mode.
