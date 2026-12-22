@@ -26,8 +26,8 @@ public sealed partial class SftpClient
         DownloadAsync(remotePath, TransferSink.ToStorage(target, ClientPaths.Target(remotePath, targetPath), _settings.KeepPartialDownloads), resume: false, cancellationToken);
 
     /// <summary>
-    /// Downloads a file into storage, in the directory the storage gives <see cref="SftpClientSettings.UserName"/> (for
-    /// example <c>Storage.Memory("partners/{user}")</c>). Use <see cref="Storage.Resolve"/> to choose another name.
+    /// Downloads a file into storage, in the place the storage names for a client (for
+    /// example <c>Storage.Local("incoming")</c> is that directory itself; <c>{user}</c> in a template stands for the user name).
     /// </summary>
     /// <exception cref="InvalidOperationException">No user name is set.</exception>
     public Task<TransferResult> DownloadAsync(string remotePath, Storage target, string? targetPath = null, CancellationToken cancellationToken = default) =>
@@ -65,7 +65,7 @@ public sealed partial class SftpClient
     public Task<TransferResult> ResumeDownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
         DownloadAsync(remotePath, TransferSink.ToStorage(target, ClientPaths.Target(remotePath, targetPath), keepPartial: true), resume: true, cancellationToken);
 
-    /// <summary>Like the storage location form, in the directory the storage gives <see cref="SftpClientSettings.UserName"/>.</summary>
+    /// <summary>Like the storage location form, in the place the storage names for a client.</summary>
     public Task<TransferResult> ResumeDownloadAsync(string remotePath, Storage target, string? targetPath = null, CancellationToken cancellationToken = default) =>
         ResumeDownloadAsync(remotePath, Locate(target), targetPath, cancellationToken);
 
@@ -85,7 +85,7 @@ public sealed partial class SftpClient
     public Task<TransferResult> UploadAsync(StorageLocation source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
         UploadAsync(TransferSource.FromStorage(source, VirtualPath.ParseRelative(sourcePath)), remotePath, resume: false, cancellationToken);
 
-    /// <summary>Uploads a file from the directory the storage gives <see cref="SftpClientSettings.UserName"/>.</summary>
+    /// <summary>Uploads a file from the place the storage names for a client.</summary>
     /// <exception cref="InvalidOperationException">No user name is set.</exception>
     public Task<TransferResult> UploadAsync(Storage source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
         UploadAsync(Locate(source), sourcePath, remotePath, cancellationToken);
@@ -124,15 +124,15 @@ public sealed partial class SftpClient
     public Task<TransferResult> ResumeUploadAsync(StorageLocation source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
         UploadAsync(TransferSource.FromStorage(source, VirtualPath.ParseRelative(sourcePath)), remotePath, resume: true, cancellationToken);
 
-    /// <summary>Completes an upload of a file from the directory the storage gives <see cref="SftpClientSettings.UserName"/>.</summary>
+    /// <summary>Completes an upload of a file from the place the storage names for a client.</summary>
     public Task<TransferResult> ResumeUploadAsync(Storage source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
         ResumeUploadAsync(Locate(source), sourcePath, remotePath, cancellationToken);
 
     private StorageLocation Locate(Storage storage)
     {
         ArgumentNullException.ThrowIfNull(storage);
-        return storage.Resolve(_settings.UserName
-            ?? throw new InvalidOperationException("Set SftpClientSettings.UserName, or pass storage.Resolve(name)."));
+        return storage.ResolveForClient(_settings.UserName
+            ?? throw new InvalidOperationException("Set SftpClientSettings.UserName, or pass a StorageLocation."));
     }
 
     private async Task<byte[]> OpenAsync(string path, OpenFlags flags, CancellationToken cancellationToken)

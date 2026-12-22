@@ -26,7 +26,7 @@ public sealed partial class FtpClient
         return UploadTreeAsync(() => SourceTree.StorageAsync(source, path, Limits, cancellationToken), remoteDirectory, cancellationToken);
     }
 
-    /// <summary>Uploads a directory from the one the storage gives this client's user name.</summary>
+    /// <summary>Uploads a directory from the one the storage names for a client.</summary>
     public Task<DirectoryTransferResult> UploadDirectoryAsync(Storage source, string sourcePath, string remoteDirectory, CancellationToken cancellationToken = default) =>
         UploadDirectoryAsync(Locate(source), sourcePath, remoteDirectory, cancellationToken);
 
@@ -50,7 +50,7 @@ public sealed partial class FtpClient
             DownloadDestination.Storage(target, targetPath, _settings.KeepPartialDownloads, cancellationToken),
             cancellationToken);
 
-    /// <summary>Downloads a remote directory into the one the storage gives this client's user name.</summary>
+    /// <summary>Downloads a remote directory into the one the storage names for a client.</summary>
     public Task<DirectoryTransferResult> DownloadDirectoryAsync(string remoteDirectory, Storage target, string targetPath = "", CancellationToken cancellationToken = default) =>
         DownloadDirectoryAsync(remoteDirectory, Locate(target), targetPath, cancellationToken);
 

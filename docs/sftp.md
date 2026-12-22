@@ -7,15 +7,23 @@ program's standard input and output.
 ## Hosting a server
 
 ```csharp
-ISigningKey hostKey = SshCredential.ReadPrivateKey(File.ReadAllBytes("host_key"));
-await using var server = SftpServer.Listen(2222, hostKey, authenticator,
-    onUpload: async (upload, cancellationToken) => { /* upload.User, upload.Path */ });
+await using var server = SftpServer.Listen(2222, "host_key", auth: users,
+    onUpload: async (user, path, stream) => await ImportAsync(user.Name, path, stream));
+await server.RunAsync();
 ```
 
-`authenticator` is any provider in [users-and-passwords.md](users-and-passwords.md): users from code or JSON, a password
-file, `authorized_keys` files or a callback. Where each user's files go is the user's `Storage`. The host key is an
-OpenSSH private key file (Ed25519, ECDSA or RSA), which `ssh-keygen -t ed25519 -N "" -f host_key` writes; keep it,
-since clients remember it. To host the server in an ASP.NET Core application, see [aspnetcore.md](aspnetcore.md#sftp).
+`auth` is any provider in [users-and-passwords.md](users-and-passwords.md): users from code or JSON, a password
+file, `authorized_keys` files or a callback. Where each user's files go is the user's `Storage`. The callbacks and
+`RunAsync` are described in [events and commits](events-and-commits.md#the-one-line-servers).
+
+**Host key.** Clients remember it, so it must not change. Given a path, `Listen` reads the OpenSSH private key file there
+(Ed25519, ECDSA or RSA, unencrypted). If there is no file it makes one (ECDSA P-256) that only its owner can read: mode
+600, and on Windows an access list naming only the current user. A file that is there and is not a key is an error and is
+never overwritten; on Unix, one that others than its owner can get at is refused. `ssh-keygen -y -f host_key` prints the
+public key for a client's `known_hosts`. `SftpHostKey.LoadOrCreate` and `SftpHostKey.Load` (which takes a passphrase) do
+the same for a server configured through settings. `Listen` also takes a key object in place of the path.
+
+To host the server in an ASP.NET Core application, see [aspnetcore.md](aspnetcore.md#sftp).
 
 `SftpServer.Start(SftpServerSettings)` takes a shared `TransferHost` (limits, events, audit), the address, several host
 keys, the channel settings below and a sink for the SSH layer's own audit records.

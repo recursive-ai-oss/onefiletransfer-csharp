@@ -66,26 +66,110 @@ public sealed class SftpServer : IAsyncDisposable
     private TransferHost Host { get; }
 
     /// <summary>
-    /// Starts an SFTP server with the default limits.
+    /// Starts a server as the form taking a key does, with its host key kept in a file.
     /// </summary>
     /// <param name="port">The port, 22 by convention; 0 picks a free one.</param>
-    /// <param name="hostKey">
-    /// The key the server proves itself with: Ed25519, ECDSA or RSA. A client remembers it, so keep it from run to run. An
-    /// OpenSSH key file is read with OneSsh's <c>SshCredential.ReadPrivateKey</c>. The server does not dispose it.
-    /// </param>
-    /// <param name="authenticator">Decides who may log in and where their files live.</param>
-    /// <param name="onUpload">Called once for each upload, after the file is committed.</param>
+    /// <param name="hostKeyPath">The file of the key the server proves itself with. If there is no file, a new key is made
+    /// and written there, readable by its owner only; see <see cref="SftpHostKey.LoadOrCreate"/>.</param>
+    /// <param name="auth">Decides who may log in and where their files live.</param>
+    /// <param name="onUpload">Called once for each upload, after the file is committed, with the user, the path and the
+    /// file open for reading; the stream is closed when the callback returns. A callback that needs nothing to await can be
+    /// a plain lambda; for one that does, use <c>async</c>. What it throws is not sent to the client, which already has the
+    /// file stored: it is audited as a failed handler. Opening the file is one read request on cloud storage; the form
+    /// taking an <see cref="UploadEvent"/> opens nothing.</param>
+    /// <param name="preCommit">Asked once the whole file has arrived and before anyone can see it, with the user, the path
+    /// and the staged content. False refuses the upload and nothing is stored. When null, every upload is accepted.</param>
+    /// <param name="address">The address to listen on; all addresses when null.</param>
+    /// <exception cref="SocketException">The port cannot be listened on.</exception>
+    /// <exception cref="InvalidDataException">The file is there and is not a private key.</exception>
+    public static SftpServer Listen(
+        int port,
+        string hostKeyPath,
+        IUserAuthenticator auth,
+        Func<User, VirtualPath, Stream, Task> onUpload,
+        IPAddress? address = null,
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
+        Listen(port, SftpHostKey.LoadOrCreate(hostKeyPath), auth, onUpload, address, preCommit);
+
+    /// <inheritdoc cref="Listen(int, string, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, IPAddress, Func{User, VirtualPath, Stream, Task{bool}})"/>
+    public static SftpServer Listen(
+        int port,
+        string hostKeyPath,
+        IUserAuthenticator auth,
+        Action<User, VirtualPath, Stream> onUpload,
+        IPAddress? address = null,
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
+        Listen(port, SftpHostKey.LoadOrCreate(hostKeyPath), auth, onUpload, address, preCommit);
+
+    /// <inheritdoc cref="Listen(int, string, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, IPAddress, Func{User, VirtualPath, Stream, Task{bool}})"/>
+    public static SftpServer Listen(
+        int port,
+        string hostKeyPath,
+        IUserAuthenticator auth,
+        Func<UploadEvent, CancellationToken, ValueTask>? onUpload = null,
+        IPAddress? address = null,
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
+        Listen(port, SftpHostKey.LoadOrCreate(hostKeyPath), auth, onUpload, address, preCommit);
+
+    /// <summary>
+    /// Starts an SFTP server with the default limits. Other events, limits and audit are set through <see cref="Start"/>.
+    /// </summary>
+    /// <param name="port">The port, 22 by convention; 0 picks a free one.</param>
+    /// <param name="hostKey">The key the server proves itself with: Ed25519, ECDSA or RSA. A client remembers it, so it has
+    /// to stay the same from run to run; the form taking a path sees to that. The server does not dispose it.</param>
+    /// <param name="auth">Decides who may log in and where their files live.</param>
+    /// <param name="onUpload">Called once for each upload, after the file is committed, with the user, the path and the
+    /// file open for reading; the stream is closed when the callback returns. A callback that needs nothing to await can be
+    /// a plain lambda; for one that does, use <c>async</c>. What it throws is not sent to the client, which already has the
+    /// file stored: it is audited as a failed handler. Opening the file is one read request on cloud storage; the form
+    /// taking an <see cref="UploadEvent"/> opens nothing.</param>
+    /// <param name="preCommit">Asked once the whole file has arrived and before anyone can see it, with the user, the path
+    /// and the staged content. False refuses the upload and nothing is stored. When null, every upload is accepted.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
     /// <exception cref="SocketException">The port cannot be listened on.</exception>
     public static SftpServer Listen(
         int port,
         ISigningKey hostKey,
-        IUserAuthenticator authenticator,
+        IUserAuthenticator auth,
+        Func<User, VirtualPath, Stream, Task> onUpload,
+        IPAddress? address = null,
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
+        StartWith(port, hostKey, auth, HandlerEvents.Create(onUpload, preCommit), address);
+
+    /// <inheritdoc cref="Listen(int, ISigningKey, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, IPAddress, Func{User, VirtualPath, Stream, Task{bool}})"/>
+    public static SftpServer Listen(
+        int port,
+        ISigningKey hostKey,
+        IUserAuthenticator auth,
+        Action<User, VirtualPath, Stream> onUpload,
+        IPAddress? address = null,
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
+        StartWith(port, hostKey, auth, HandlerEvents.Create(onUpload, preCommit), address);
+
+    /// <summary>
+    /// The same server, told of each upload as an <see cref="UploadEvent"/>, which carries the file's details and the connection.
+    /// </summary>
+    /// <param name="port">The port, 22 by convention; 0 picks a free one.</param>
+    /// <param name="hostKey">The key the server proves itself with: Ed25519, ECDSA or RSA. A client remembers it, so it has
+    /// to stay the same from run to run; the form taking a path sees to that. The server does not dispose it.</param>
+    /// <param name="auth">Decides who may log in and where their files live.</param>
+    /// <param name="onUpload">Called once for each upload, after the file is committed; none when null.</param>
+    /// <param name="preCommit">Asked once the whole file has arrived and before anyone can see it, with the user, the path
+    /// and the staged content. False refuses the upload and nothing is stored. When null, every upload is accepted.</param>
+    /// <param name="address">The address to listen on; all addresses when null.</param>
+    public static SftpServer Listen(
+        int port,
+        ISigningKey hostKey,
+        IUserAuthenticator auth,
         Func<UploadEvent, CancellationToken, ValueTask>? onUpload = null,
-        IPAddress? address = null) =>
+        IPAddress? address = null,
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
+        StartWith(port, hostKey, auth, HandlerEvents.Create(onUpload, preCommit), address);
+
+    private static SftpServer StartWith(int port, ISigningKey hostKey, IUserAuthenticator auth, TransferEvents events, IPAddress? address) =>
         Start(new SftpServerSettings
         {
-            Host = new TransferHost(new TransferHostSettings { Authenticator = authenticator, Events = new TransferEvents { OnUpload = onUpload } }),
+            Host = new TransferHost(new TransferHostSettings { Authenticator = auth, Events = events }),
             EndPoint = new IPEndPoint(address ?? (Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any), port),
             HostKeys = [new SshHostKey(hostKey)],
         });
@@ -148,6 +232,14 @@ public sealed class SftpServer : IAsyncDisposable
             await Task.WhenAll(_connections.Values).ConfigureAwait(false);
         }
     }
+    /// <summary>
+    /// Serves until Ctrl+C or SIGTERM, until <paramref name="cancellationToken"/> is cancelled, or until the server is stopped
+    /// some other way; then returns once it has stopped. A signal or the token stops it as <see cref="StopAsync"/> does, giving
+    /// transfers in progress 10 seconds before they are cut off; a second signal ends the process. The signals are taken only
+    /// while this is being awaited.
+    /// </summary>
+    public Task RunAsync(CancellationToken cancellationToken = default) =>
+        ServerRun.UntilStoppedAsync(StopAsync, _stopping.Token, cancellationToken);
 
     /// <summary>Stops at once: every session is ended and transfers in progress are cut off.</summary>
     public async ValueTask DisposeAsync()

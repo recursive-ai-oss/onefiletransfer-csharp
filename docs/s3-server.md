@@ -5,7 +5,8 @@
 
 ```csharp
 var users = StaticUserProvider.FromJsonFile("users.json", Storage.Local("files"));
-await using S3Server server = S3Server.Listen(9000, tls, users, onUpload: (upload, ct) => Handle(upload, ct));
+await using var server = S3Server.Listen(9000, tls, auth: users, onUpload: (user, path, stream) => Console.WriteLine($"{user.Name} {path}"));
+await server.RunAsync();
 ```
 
 `Listen` takes TLS settings or `null`. A signature does not reveal the secret key, but over plaintext anyone on the path can

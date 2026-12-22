@@ -237,7 +237,7 @@ public static class AwsCredentialProviders
             CancellationToken cancellationToken)
         {
             string? region = Variable("AWS_REGION") ?? Variable("AWS_DEFAULT_REGION") ?? profile.GetValueOrDefault("region");
-            string endpoint = Variable("AWS_ENDPOINT_URL_STS")
+            string endpoint = AwsEndpoints.Configured(_settings, "sts")?.AbsoluteUri
                 ?? (region is null ? "https://sts.amazonaws.com/" : $"https://sts.{region}.amazonaws.com{(region.StartsWith("cn-", StringComparison.Ordinal) ? ".cn" : "")}/");
             if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? uri) || !(uri.Scheme == Uri.UriSchemeHttps || uri.IsLoopback))
             {

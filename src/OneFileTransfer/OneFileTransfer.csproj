@@ -7,6 +7,11 @@
   <ItemGroup>
     <InternalsVisibleTo Include="$(LibName).Tests" />
     <InternalsVisibleTo Include="$(LibName).Interop.S3" />
+    <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).As2" />
+    <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).Ftp" />
+    <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).S3" />
+    <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).Sftp" />
+    <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).WebDav" />
   </ItemGroup>
 
   <!-- Compiled into each protocol package that has a client. -->

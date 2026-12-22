@@ -7,6 +7,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Added
 
 - Server safeguards an operator can see and set: failed TLS handshakes and refused FTP data connections in the audit records, a minimum response rate on the HTTP server, and cancellation of HTTP requests whose client has gone.
+- The one-line servers take `onUpload` as `(user, path, stream)` and a `preCommit` hook; each server has `RunAsync`, which stops it on Ctrl+C or `SIGTERM`.
+- `SftpServer.Listen` can keep its host key in a file, made on first use; AS2 identities and partners load from PEM files, and `As2Server.Listen` can take a storage target in place of users.
+- `Storage.S3` takes an endpoint, and the S3 client honours `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL` and the shared config file's endpoint settings.
+- A client given a storage target uses it as written, with no directory for the login name added.
 - Sample programs for each common job: servers for FTPS, SFTP, WebDAV, S3 and AS2, per-user S3 storage, refusing an upload, and pulling files over FTPS or SFTP.
 - The HTTP servers close the longest-idle connection of an address at the connection limit, so that the Windows WebDAV client, which opens many, keeps working.
 - A WebDAV server (classes 1 and 2, with locks and quota properties) over any storage target.

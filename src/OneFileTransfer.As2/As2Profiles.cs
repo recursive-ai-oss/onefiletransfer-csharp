@@ -140,6 +140,22 @@ public sealed record As2Identity
     /// The mail address put in Disposition-Notification-To. RFC 4130 §7.3 requires one and requires receivers to ignore it.
     /// </summary>
     public string MailAddress { get; init; } = "as2@example.invalid";
+
+    /// <summary>
+    /// An identity with one key, from PEM files. For a rollover, or a key that is not in a file, make the
+    /// <see cref="As2KeyPair"/> objects yourself.
+    /// </summary>
+    /// <param name="name">Our AS2 name.</param>
+    /// <param name="certificatePath">The certificate, PEM.</param>
+    /// <param name="keyPath">The unencrypted private key, PEM; the certificate's file when null.</param>
+    /// <exception cref="CryptographicException">The files do not hold a certificate and its key.</exception>
+    /// <exception cref="IOException">A file cannot be read.</exception>
+    public static As2Identity FromPemFiles(string name, string certificatePath, string? keyPath = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentException.ThrowIfNullOrEmpty(certificatePath);
+        return new As2Identity { Name = name, Keys = [new As2KeyPair(X509Certificate2.CreateFromPemFile(certificatePath, keyPath))] };
+    }
 }
 
 /// <summary>Where compression happens relative to signing (RFC 5402 §3).</summary>
@@ -245,6 +261,24 @@ public sealed record As2Partner
         As2ContentCipher.Aes128Cbc, As2ContentCipher.Aes192Cbc, As2ContentCipher.Aes256Cbc,
         As2ContentCipher.Aes128Gcm, As2ContentCipher.Aes192Gcm, As2ContentCipher.Aes256Gcm,
     ];
+
+    /// <summary>A partner from its certificate file, with every other setting at its default. Use <c>with</c> to change one.</summary>
+    /// <param name="name">The partner's AS2 name.</param>
+    /// <param name="certificatePath">
+    /// The partner's certificate, PEM. Only the first certificate in the file is taken, so that a file holding a chain does not
+    /// make its authority a signer. During a rollover, list both in <see cref="SigningCertificates"/> yourself.
+    /// </param>
+    /// <param name="url">Where to send to; needed by <see cref="As2Client"/> only.</param>
+    /// <exception cref="CryptographicException">The file holds no certificate.</exception>
+    /// <exception cref="UriFormatException">The URL is not one.</exception>
+    /// <exception cref="IOException">The file cannot be read.</exception>
+    public static As2Partner FromPemFile(string name, string certificatePath, string? url = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentException.ThrowIfNullOrEmpty(certificatePath);
+        var certificate = X509Certificate2.CreateFromPem(File.ReadAllText(certificatePath));
+        return new As2Partner { Name = name, SigningCertificates = [certificate], Url = url is null ? null : new Uri(url) };
+    }
 }
 
 /// <summary>Bounds on incoming and outgoing messages. All are on by default; sizes are bytes.</summary>

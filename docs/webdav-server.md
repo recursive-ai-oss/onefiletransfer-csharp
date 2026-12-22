@@ -4,6 +4,13 @@
 HTTPS with Basic authentication; `WebDavServer.Start` takes `WebDavServerSettings`. The request handling is
 `WebDavHandler`, written against `HttpExchange`, so another HTTP server can carry it.
 
+```csharp
+await using var server = WebDavServer.Listen(443, tls, auth: users, onUpload: (user, path, stream) => Console.WriteLine($"{user.Name} {path}"));
+await server.RunAsync();
+```
+
+The callbacks and `RunAsync` are described in [events and commits](events-and-commits.md#the-one-line-servers).
+
 ## Methods
 
 | Method | Notes |

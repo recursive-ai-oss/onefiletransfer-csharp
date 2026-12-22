@@ -13,6 +13,6 @@ await using var client = await FtpClient.ConnectAsync(new FtpClientSettings
     TrustedRoots = [X509CertificateLoader.LoadCertificateFromFile("server.pem")],
 });
 
-// Files land in incoming/alice, the folder of the name we logged in with. Storage.S3 or any other storage works the same.
+// Files land in incoming/. Storage.S3 or any other storage works the same.
 var result = await client.DownloadDirectoryAsync("outbox", Storage.Local("incoming"));
 Console.WriteLine($"Fetched {result.Files} files, {result.BytesTransferred} bytes.");

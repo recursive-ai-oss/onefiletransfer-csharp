@@ -172,8 +172,7 @@ public sealed class As2TransportTests
     {
         await using As2Bob bob = As2Bob.Start();
         var outbox = new MemoryFileStore(1 << 20);
-        await outbox.CreateDirectoryAsync(VirtualPath.ParseRelative(Alice), default);
-        await using (IFileUpload upload = await outbox.BeginWriteAsync(VirtualPath.ParseRelative(Alice + "/a.txt"), new FileWriteOptions(), default))
+        await using (IFileUpload upload = await outbox.BeginWriteAsync(VirtualPath.ParseRelative("a.txt"), new FileWriteOptions(), default))
         {
             await upload.WriteAsync("abc"u8.ToArray(), default);
             await upload.CommitAsync(default);
