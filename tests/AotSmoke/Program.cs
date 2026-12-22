@@ -10,6 +10,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Events;
+using RecursiveAI.OneFileTransfer.Http;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Tls;
@@ -94,6 +95,37 @@ await using (TransferSession session = await host.LoginAsync(new PasswordCredent
 
 var store = new MemoryFileStore();
 await store.UploadAsync(VirtualPath.Parse("client-side"), new MemoryStream(content), content.Length);
+
+// The HTTP server over TLS with Basic authentication.
+var basic = new HttpBasicAuthentication(host);
+await using (HttpServer http = HttpServer.Listen(new HttpServerSettings
+{
+    Host = host,
+    Tls = tls,
+    EndPoint = new IPEndPoint(IPAddress.Loopback, 0),
+    Handler = async exchange =>
+    {
+        if (await basic.AuthenticateAsync(exchange, "smoke") is { } session)
+        {
+            await using (session)
+            {
+                await exchange.RequestBody.CopyToAsync(exchange.ResponseBody);
+            }
+        }
+    },
+}))
+{
+    using var client = new TcpClient();
+    await client.ConnectAsync(http.LocalEndPoint);
+    await using var stream = new SslStream(
+        client.GetStream(), false, (_, presented, _, _) => presented!.GetCertHashString() == tls.Certificate.Thumbprint);
+    await stream.AuthenticateAsClientAsync("smoke test");
+    string login = Convert.ToBase64String("alice:smoke-test"u8);
+    await stream.WriteAsync(Encoding.ASCII.GetBytes(
+        $"POST /echo HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic {login}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nping"));
+    using var reply = new StreamReader(stream, Encoding.Latin1);
+    Require((await reply.ReadToEndAsync()).EndsWith("4\r\nping\r\n0\r\n\r\n", StringComparison.Ordinal), "http");
+}
 
 Require(uploaded.SequenceEqual(["/in/data.bin", "/parts"]), "events");
 Require(audited > 0, "audit");

@@ -68,6 +68,24 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         }
     }
 
+    /// <summary>Whether <see cref="TryBegin"/> would give a ticket now, without taking one.</summary>
+    public bool MayBegin(IPEndPoint? remote, string userName, out TimeSpan retryAfter)
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = time.GetUtcNow();
+            retryAfter = TimeSpan.Zero;
+            if (remote is not null && Find("a:" + AddressKey(remote.Address), now) is { } address
+                && !MayTry(address, limits.MaxLoginFailuresPerAddress, limits.MaxConcurrentLoginsPerAddress, now, out retryAfter))
+            {
+                return false;
+            }
+
+            return Find("u:" + userName.ToUpperInvariant(), now) is not { } user
+                || MayTry(user, limits.MaxLoginFailuresPerUser, int.MaxValue, now, out retryAfter);
+        }
+    }
+
     internal static string AddressKey(IPAddress address)
     {
         if (address.IsIPv4MappedToIPv6)
@@ -100,15 +118,21 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         return true;
     }
 
+    private State? Find(string key, DateTimeOffset now)
+    {
+        if (_states.TryGetValue(key, out State? state)
+            && state.Failures > 0 && now >= state.BlockedUntil && now - state.LastFailure > limits.LoginFailureMemory)
+        {
+            state.Failures = 0;
+        }
+
+        return state;
+    }
+
     private State Get(string key, DateTimeOffset now)
     {
-        if (_states.TryGetValue(key, out State? state))
+        if (Find(key, now) is { } state)
         {
-            if (state.Failures > 0 && now >= state.BlockedUntil && now - state.LastFailure > limits.LoginFailureMemory)
-            {
-                state.Failures = 0;
-            }
-
             return state;
         }
 

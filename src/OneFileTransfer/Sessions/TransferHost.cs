@@ -199,6 +199,16 @@ public sealed class TransferHost
         return key is null ? throw Refuse(attempt, connection, accessKeyId) : new AccessKeyLogin(this, key, connection, attempt);
     }
 
+    // For a login answered from a cache: refused exactly when a fresh attempt would be.
+    internal void ThrowIfBackingOff(TransferConnection connection, string userName)
+    {
+        if (!_throttle.MayBegin(connection.RemoteEndPoint, userName, out TimeSpan retryAfter))
+        {
+            Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "backing off");
+            throw new AuthenticationFailedException("Too many failed logins; try again later.") { RetryAfter = retryAfter };
+        }
+    }
+
     internal AuthenticationFailedException Refuse(LoginThrottle.Attempt attempt, TransferConnection connection, string? userName)
     {
         attempt.Fail();

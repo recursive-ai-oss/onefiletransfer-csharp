@@ -1,0 +1,222 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using RecursiveAI.OneFileTransfer.Sessions;
+using RecursiveAI.OneFileTransfer.Tls;
+
+namespace RecursiveAI.OneFileTransfer.Http;
+
+/// <summary>What an <see cref="HttpServer"/> is made of.</summary>
+public sealed record HttpServerSettings
+{
+    /// <summary>Supplies the limits and counts the connections.</summary>
+    public required TransferHost Host { get; init; }
+
+    /// <summary>Serves the requests. It is responsible for authentication: nothing here does it unasked.</summary>
+    public required HttpHandler Handler { get; init; }
+
+    /// <summary>Where to listen; port 0 picks a free port.</summary>
+    public required IPEndPoint EndPoint { get; init; }
+
+    /// <summary>The TLS setup, or null (the default) for plaintext. The server does not dispose it.</summary>
+    public TlsSettings? Tls { get; init; }
+
+    /// <summary>The protocol name in audit events about connections; <c>http</c>.</summary>
+    public string Protocol { get; init; } = "http";
+
+    /// <summary>
+    /// The host names requests may be addressed to, without ports (an IPv6 address in brackets); any other gets 421. Null (the
+    /// default) accepts any name. Set it when a browser could be tricked into reaching the server under another name.
+    /// </summary>
+    public IReadOnlyCollection<string>? AllowedHosts { get; init; }
+
+    /// <summary>
+    /// Told of failures that are not the peer's doing: a handler or storage error, or a failure to accept connections. It runs
+    /// on the thread of the failure and should return quickly.
+    /// </summary>
+    public Action<Exception>? OnError { get; init; }
+}
+
+/// <summary>
+/// A small HTTP/1.1 server (RFC 9110, RFC 9112) over TCP and TLS: persistent connections, chunked bodies with trailers,
+/// <c>Expect: 100-continue</c> and any method. Requests whose framing could be read two ways are refused and the connection
+/// closed. Limits come from the host's <see cref="Limits.TransferLimits"/>.
+/// </summary>
+public sealed class HttpServer : IAsyncDisposable
+{
+    private static readonly TimeSpan DisposeGrace = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan AbortWait = TimeSpan.FromSeconds(5);
+
+    private readonly Socket _listener;
+    private readonly ConcurrentDictionary<Http1Connection, Task> _connections = new();
+    private readonly CancellationTokenSource _stopping = new();
+    private readonly CancellationTokenSource _abort = new();
+    private readonly Lock _lock = new();
+    private Task _accepting = Task.CompletedTask;
+    private Task? _stopped;
+
+    private HttpServer(HttpServerSettings settings, Socket listener)
+    {
+        Settings = settings;
+        _listener = listener;
+        LocalEndPoint = (IPEndPoint)listener.LocalEndPoint!;
+    }
+
+    /// <summary>Where the server listens.</summary>
+    public IPEndPoint LocalEndPoint { get; }
+
+    internal HttpServerSettings Settings { get; }
+
+    internal CancellationToken Stopping => _stopping.Token;
+
+    internal CancellationToken Aborting => _abort.Token;
+
+    /// <summary>Binds and starts serving.</summary>
+    /// <exception cref="SocketException">The address cannot be used.</exception>
+    public static HttpServer Listen(HttpServerSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(settings.Host);
+        ArgumentNullException.ThrowIfNull(settings.Handler);
+        ArgumentNullException.ThrowIfNull(settings.EndPoint);
+        ArgumentException.ThrowIfNullOrEmpty(settings.Protocol);
+
+        var listener = new Socket(settings.EndPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            if (settings.EndPoint.Address.Equals(IPAddress.IPv6Any))
+            {
+                listener.DualMode = true;
+            }
+
+            listener.Bind(settings.EndPoint);
+            listener.Listen(512);
+        }
+        catch
+        {
+            listener.Dispose();
+            throw;
+        }
+
+        var server = new HttpServer(settings, listener);
+        server._accepting = Task.Run(server.AcceptAsync);
+        return server;
+    }
+
+    /// <summary>
+    /// Stops accepting, closes idle connections and waits for the requests in progress, each of which closes its connection.
+    /// Cancelling the token cuts off whatever is left.
+    /// </summary>
+    public Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            _stopped ??= StopCoreAsync();
+        }
+
+        return WaitOrAbortAsync(_stopped, cancellationToken);
+    }
+
+    /// <summary>Stops, giving requests in progress 10 seconds.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        using var grace = new CancellationTokenSource(DisposeGrace);
+        await StopAsync(grace.Token).ConfigureAwait(false);
+    }
+
+    internal void Report(Exception error)
+    {
+        try
+        {
+            Settings.OnError?.Invoke(error);
+        }
+        catch (Exception)
+        {
+            // There is nowhere left to report to.
+        }
+    }
+
+    private async Task WaitOrAbortAsync(Task stopped, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await stopped.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await _abort.CancelAsync().ConfigureAwait(false);
+            foreach (Http1Connection connection in _connections.Keys)
+            {
+                connection.Abort();
+            }
+
+            // A handler that ignores cancellation is left behind.
+            await Task.WhenAny(stopped, Task.Delay(AbortWait, CancellationToken.None)).ConfigureAwait(false);
+        }
+    }
+
+    private async Task StopCoreAsync()
+    {
+        await _stopping.CancelAsync().ConfigureAwait(false);
+        _listener.Dispose();
+        await _accepting.ConfigureAwait(false);
+        await Task.WhenAll(_connections.Values).ConfigureAwait(false);
+    }
+
+    private async Task AcceptAsync()
+    {
+        while (!_stopping.IsCancellationRequested)
+        {
+            Socket socket;
+            try
+            {
+                socket = await _listener.AcceptAsync(_stopping.Token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+            {
+                return;
+            }
+            catch (SocketException e)
+            {
+                if (_stopping.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                // Out of descriptors, for one: wait rather than spin.
+                Report(e);
+                await Task.Delay(100, CancellationToken.None).ConfigureAwait(false);
+                continue;
+            }
+
+            IDisposable? lease = null;
+            try
+            {
+                var remote = (IPEndPoint?)socket.RemoteEndPoint;
+                lease = Settings.Host.OpenConnection(new TransferConnection(Settings.Protocol, remote, Settings.Tls is not null));
+                var connection = new Http1Connection(this, socket, lease, remote);
+
+                // Listed before it runs, so that it cannot finish before it is listed.
+                var start = new Task<Task>(connection.RunAsync);
+                Task running = start.Unwrap();
+                _connections[connection] = running;
+                _ = running.ContinueWith(
+                    (_, state) => _connections.TryRemove((Http1Connection)state!, out Task? _),
+                    connection,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                start.Start(TaskScheduler.Default);
+            }
+            catch (Exception e)
+            {
+                socket.Dispose();
+                lease?.Dispose();
+                if (e is not (LimitExceededException or SocketException))
+                {
+                    Report(e);
+                }
+            }
+        }
+    }
+}
