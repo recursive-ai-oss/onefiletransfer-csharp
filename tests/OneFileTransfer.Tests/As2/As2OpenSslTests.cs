@@ -14,6 +14,16 @@ namespace OneFileTransfer.Tests.As2;
 public sealed class As2OpenSslTests : IDisposable
 {
     private static readonly string Program = Environment.GetEnvironmentVariable("ONEFILETRANSFER_OPENSSL") ?? "/usr/bin/openssl";
+
+    // Some distributions build openssl without zlib, and then it can neither write nor read compressed data.
+    private static readonly Lazy<bool> HasZlib = new(() =>
+    {
+        using Process process = Process.Start(new ProcessStartInfo(Program, ["list", "-disabled"]) { RedirectStandardOutput = true })!;
+        string disabled = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return !disabled.Split('\n', StringSplitOptions.TrimEntries).Contains("ZLIB");
+    });
+
     private readonly string _directory = Directory.CreateTempSubdirectory("as2-openssl").FullName;
 
     public As2OpenSslTests()
@@ -120,6 +130,7 @@ public sealed class As2OpenSslTests : IDisposable
 
     private void Uncompress(string name)
     {
+        Assert.SkipUnless(HasZlib.Value, "openssl is built without zlib");
         File.WriteAllBytes(At("compressed.der"), Split(File.ReadAllBytes(At(name))).Body);
         OpenSsl("cms", "-uncompress", "-binary", "-inform", "DER", "-in", "compressed.der", "-out", name);
     }
@@ -137,6 +148,7 @@ public sealed class As2OpenSslTests : IDisposable
 
     private void Compress(string input, string output)
     {
+        Assert.SkipUnless(HasZlib.Value, "openssl is built without zlib");
         OpenSsl("cms", "-compress", "-binary", "-outform", "DER", "-in", input, "-out", "compressed.der");
         byte[] headers = Encoding.ASCII.GetBytes(
             "Content-Type: application/pkcs7-mime; smime-type=compressed-data; name=smime.p7z\r\nContent-Transfer-Encoding: binary\r\n\r\n");

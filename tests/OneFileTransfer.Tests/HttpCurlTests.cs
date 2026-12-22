@@ -24,7 +24,7 @@ public sealed class HttpCurlTests(ITestOutputHelper output) : IDisposable
         await File.WriteAllBytesAsync(upload, new byte[2 * 1024 * 1024]);
 
         (string body, string log) = await CurlAsync(site, "-sv", site.Url("/info"), site.Url("/info"));
-        Assert.Contains("Reusing existing", log);
+        Assert.Matches("Re-?using existing", log);
         Assert.StartsWith("GET /info /info 127.0.0.1", body);
 
         (body, log) = await CurlAsync(site, "-sv", "-H", "Transfer-Encoding: chunked", "-H", "Expect:", "--data-binary", "@" + upload, site.Url("/count"));
@@ -55,7 +55,7 @@ public sealed class HttpCurlTests(ITestOutputHelper output) : IDisposable
         (body, log) = await CurlAsync(site, "-sv", "-I", site.Url("/range"), site.Url("/range"));
         Assert.Contains("Content-Length: 36", body);
         Assert.DoesNotContain(HttpRig.Content, body);
-        Assert.Contains("Reusing existing", log);
+        Assert.Matches("Re-?using existing", log);
 
         (body, _) = await CurlAsync(site, "-s", "-D", "-", site.Url("/chunked"));
         Assert.Contains("hello world", body);
