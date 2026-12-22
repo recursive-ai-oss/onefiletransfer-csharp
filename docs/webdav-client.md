@@ -21,7 +21,7 @@ Where it differs:
 | Connection | HTTP keeps no session: calls run concurrently, a failed call leaves the client usable |
 | Rename, copy | `MOVE` and `COPY` on the server; nothing is replaced unless `overwrite` is asked for, and a directory never is |
 | Upload | one `PUT`; an upload can refuse to replace a file |
-| Resume of an upload | a file cannot be added to: nothing is sent if the server's file has the source's length, otherwise all of it |
+| Resume of an upload | a file cannot be added to: nothing is sent if the server's file has the source's length, otherwise all of it, replacing what is there (`StartOffset` 0) |
 | Resume of a download | only the same version of the file, see below |
 | Recursive transfers | 4 files at a time by default |
 | Extras | locks and quota |

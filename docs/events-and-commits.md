@@ -6,10 +6,23 @@ An upload is written to temporary storage and becomes visible only when it is co
 
 - A connection that drops, a source that fails or a body shorter than announced cannot be committed.
 - A discarded upload leaves nothing behind.
-- Where the protocol can resume and the target can keep partial uploads, an interrupted upload may be suspended instead. A new upload to the same path, or its deletion, drops it.
+- Where the protocol can resume and the target can keep partial uploads, an interrupted upload may be suspended instead ([kept uploads](#kept-uploads)).
 - Parent directories must exist, except for protocols that address files by key.
 
 Uploads that belong together, such as the attachments of one AS2 message, can be completed as a set: every one passes the pre-commit hook before any is published, a failure to publish one removes the new files already published, and the upload events follow only when all are in place. This is not a transaction of the store, and a replaced file is not brought back.
+
+## Kept uploads
+
+A kept (suspended) upload belongs to the user who sent it, matched by user name, also after a restart where the target
+keeps it that long. One is kept for each path and user.
+
+- Only that user sees its length, resumes it or drops it. Another user with the same directory sees the committed file at
+  that path, or nothing, and can upload, delete or rename there without touching it.
+- A new upload by the owner to the same path, or their deleting or renaming onto it, drops it.
+- Finishing it later replaces whatever is at the path by then, which needs `Permissions.Overwrite` if there is a file.
+- On local disk, deleting a directory, and renaming it, take the kept uploads inside with it, whoever owns them.
+
+A custom target implements this through the `owner` argument of `IResumableFileStore` and `IResumableUpload`.
 
 ## The one-line servers
 

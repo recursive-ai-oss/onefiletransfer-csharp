@@ -60,7 +60,14 @@ Keeping partial downloads is a setting, and the resuming calls always do it: a l
 
 ## Uploads
 
-An upload replaces the file. FTP has no way to say that a transfer was abandoned or to commit one, so **a broken or cancelled upload can leave a partial file on the server.** The client resets the data connection so that a server can tell the difference. After an upload the client compares the server's size with what it sent, where the server gives one. Resuming appends (`APPE`) what the server's file is short of, trusting that it holds the start of the source.
+An upload replaces the file. FTP has no way to say that a transfer was abandoned or to commit one, so **a broken or cancelled upload can leave a partial file on the server.** The client resets the data connection so that a server can tell the difference. After an upload the client compares the server's size with what it sent, where the server gives one. Resuming sends what the server's file is short of, trusting that it holds the start of the source: `REST` then `STOR`
+where the server lists `REST` in `FEAT`, so that the server knows which position is meant, and otherwise, or if the server
+answers that it does not take `REST` for an upload, `APPE`, which names no position.
+
+A server that answers 550 to that position, as this library's does once it has lost the cut upload, gets the whole file
+instead if that loses nothing: the source can be read again, and there is no file at the path or the file is the start of
+the source, which the client checks by downloading it. The result's `StartOffset` is then 0. Otherwise the call fails with
+a path conflict and nothing is replaced; upload without resuming to replace the file.
 
 ## Recursive transfers
 
