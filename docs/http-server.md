@@ -1,14 +1,13 @@
 # The HTTP server and the handler seam
 
 WebDAV, S3 and AS2 are written once, as handlers of an `HttpExchange`. The server in `RecursiveAI.OneFileTransfer.Http`
-carries them on its own listener; an adapter can carry the same handlers on ASP.NET Core's Kestrel. Bodies are streams on
-both, so neither copies them.
+carries them on its own listener; `RecursiveAI.OneFileTransfer.AspNetCore` carries the same handlers on ASP.NET Core's
+Kestrel ([aspnetcore.md](aspnetcore.md)). Bodies are streams on both, so neither copies them.
 
 ## The seam
 
-`HttpHandler` is `Task (HttpExchange exchange)`. A Kestrel adapter derives from `HttpExchange` around an `HttpContext` and
-calls the handler from a request delegate. The ASP.NET Core column names the documented API each member would use
-(.NET 10 API reference); no adapter exists yet.
+`HttpHandler` is `Task (HttpExchange exchange)`. The Kestrel adapter derives from `HttpExchange` around an `HttpContext` and
+calls the handler from a request delegate. The ASP.NET Core column names the API each member uses (.NET 10 API reference).
 
 | Member | Meaning | Supplied on Kestrel by |
 |---|---|---|

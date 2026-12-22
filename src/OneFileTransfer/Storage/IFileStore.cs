@@ -177,6 +177,12 @@ public interface IFileStore
     /// <exception cref="PathConflictException">The destination cannot be replaced, or lies inside the source.</exception>
     ValueTask MoveAsync(VirtualPath source, VirtualPath destination, bool overwrite, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Whether <see cref="SetLastModifiedAsync"/> works on this store; false by default. A store that overrides that method
+    /// returns true, so that protocols can offer it to clients.
+    /// </summary>
+    bool CanSetLastModified => false;
+
     /// <summary>Sets a file's modification time, if the backend allows it.</summary>
     /// <exception cref="OperationNotSupportedException">The store cannot set times. This is the default.</exception>
     ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken = default) =>

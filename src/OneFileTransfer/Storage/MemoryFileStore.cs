@@ -45,6 +45,9 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     }
 
     /// <inheritdoc/>
+    public bool CanSetLastModified => true;
+
+    /// <inheritdoc/>
     public ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken = default)
     {
         lock (_lock)

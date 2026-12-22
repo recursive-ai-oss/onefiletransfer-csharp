@@ -96,9 +96,10 @@ public sealed class FtpServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Stops accepting and closes idle connections; transfers in progress are allowed to finish until
+    /// Stops accepting and closes idle connections with reply 421; transfers in progress are allowed to finish until
     /// <paramref name="cancellationToken"/> is cancelled, after which they are cut off (uploads are kept for resume where the
-    /// storage target can). Returns when every connection has ended.
+    /// storage target can). For two seconds after its last transfer a client may still ask for a file's size or times, or set
+    /// them, before being told 421. Returns when every connection has ended.
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {

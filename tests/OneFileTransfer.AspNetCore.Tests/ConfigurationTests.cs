@@ -33,7 +33,11 @@ public class ConfigurationTests
     [InlineData("ftp:port", "2121", "FileTransfer:ftp:certificate")]
     [InlineData("ftp:certificate:path", "missing.pfx", "FileTransfer:ftp:certificate:path")]
     [InlineData("as2:identity:name", "me", "FileTransfer:as2:identity:certificates")]
+#if ONEFILETRANSFER_SFTP
+    [InlineData("sftp:port", "22", "FileTransfer:sftp:hostKeys")]
+#else
     [InlineData("sftp:port", "22", "FileTransfer:sftp")]
+#endif
     [InlineData("usres:0:name", "bob", "FileTransfer:usres")]
     public async Task AMistakeStopsStartupAndNamesTheSetting(string key, string value, string setting)
     {

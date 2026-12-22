@@ -1,3 +1,5 @@
+using RecursiveAI.OneFileTransfer.Stores;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -657,6 +659,78 @@ public class FtpServerTests
         }
 
         Assert.Equal("done", await server.Rig.ReadAsync("alice/last"));
+    }
+
+    [Fact]
+    public async Task AStoppingServerStillAnswersAboutTheFileJustSent()
+    {
+        await using var server = new FtpRig();
+        using FtpProbe ftp = await server.LoginAsync();
+        (TcpClient socket, Stream stream) = await ftp.BeginTransferAsync("STOR last");
+        using (socket)
+        {
+            Task stopped = server.Server.StopAsync();
+            await stream.WriteAsync("done"u8.ToArray());
+            await FtpProbe.EndAsync(socket, stream);
+            await ftp.ExpectAsync(null, 226);
+            Assert.Contains("213 4", await ftp.ExpectAsync("SIZE last", 213), StringComparison.Ordinal);
+            await ftp.ExpectAsync("MFMT 20200102030405 last", 213);
+
+            // Nothing new is started.
+            await ftp.ExpectAsync("EPSV", 421);
+            await stopped.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+    }
+
+    [Fact]
+    public async Task QuestionsCannotKeepAStoppingServerOpen()
+    {
+        await using var server = new FtpRig();
+        using FtpProbe ftp = await server.LoginAsync();
+        await ftp.UploadAsync("STOR last", "done");
+        Task stopped = server.Server.StopAsync();
+        var clock = Stopwatch.StartNew();
+        string reply;
+        do
+        {
+            await Task.Delay(100);
+            await ftp.SendAsync("NOOP");
+            reply = await ftp.ReadReplyAsync();
+        }
+        while (reply.StartsWith("200", StringComparison.Ordinal) && clock.Elapsed < TimeSpan.FromSeconds(10));
+
+        Assert.StartsWith("421", reply, StringComparison.Ordinal);
+        await stopped.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Theory]
+    [InlineData("memory", true)]
+    [InlineData("s3", false)]
+    public async Task FeatOffersMfmtOnlyWhereTimesCanBeSet(string target, bool offered)
+    {
+        var rig = new Rig();
+        if (target == "s3")
+        {
+            // Never reached: neither logging in nor FEAT touches the storage.
+            rig.UseStorage(Storage.S3("bucket", null, new S3ClientSettings
+            {
+                Endpoint = new Uri("http://127.0.0.1:9"),
+                AllowInsecureHttp = true,
+                Region = "us-east-1",
+                Credentials = AwsCredentialProviders.Static("TESTKEY", "test-secret-not-real"),
+            }));
+        }
+
+        await using var server = new FtpRig(rig);
+        using (FtpProbe before = await server.ConnectAsync())
+        {
+            Assert.DoesNotContain("MFMT", await before.ExpectAsync("FEAT", 211), StringComparison.Ordinal);
+        }
+
+        using FtpProbe ftp = await server.LoginAsync();
+        string features = await ftp.ExpectAsync("FEAT", 211);
+        Assert.Equal(offered, features.Contains(" MFMT", StringComparison.Ordinal));
+        Assert.Contains(" MDTM", features, StringComparison.Ordinal);
     }
 
     [Fact]

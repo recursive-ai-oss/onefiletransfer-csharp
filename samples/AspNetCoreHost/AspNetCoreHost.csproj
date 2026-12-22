@@ -6,6 +6,11 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <!-- SFTP, when the packages are built with it: the server is added from appsettings.Sftp.json. -->
+  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
+    <DefineConstants>$(DefineConstants);ONEFILETRANSFER_SFTP</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../src/OneFileTransfer.AspNetCore/OneFileTransfer.AspNetCore.csproj" />
   </ItemGroup>

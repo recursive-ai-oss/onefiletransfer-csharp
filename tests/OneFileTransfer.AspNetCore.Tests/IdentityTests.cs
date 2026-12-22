@@ -10,13 +10,13 @@ using RecursiveAI.OneFileTransfer.Users;
 
 namespace OneFileTransfer.AspNetCore.Tests;
 
-public class IdentityTests
+public partial class IdentityTests
 {
     private const string Password = "Identity-test-password-1";
 
-    private static Task<Rig> StartAsync() => Rig.StartAsync(
+    private static Task<Rig> StartAsync(params (string Key, string Value)[] more) => Rig.StartAsync(
         app => app.MapWebDav("/dav", s => s with { CredentialCacheLifetime = TimeSpan.Zero }),
-        new()
+        new(more.Select(m => KeyValuePair.Create(m.Key, (string?)m.Value)))
         {
             ["FileTransfer:storage:default:type"] = "local",
             ["FileTransfer:storage:default:directory"] = "files/{user}",

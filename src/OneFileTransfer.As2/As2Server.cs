@@ -78,13 +78,13 @@ public sealed class As2Server : IAsyncDisposable
     }
 
     /// <summary>
-    /// Stops accepting, lets the requests in progress finish until <paramref name="cancellationToken"/> is cancelled, then gives
-    /// delayed receipts still being posted 10 seconds.
+    /// Stops accepting, and lets the requests in progress and then the delayed receipts still being posted finish until
+    /// <paramref name="cancellationToken"/> is cancelled, after which they are cut off.
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         await _http.StopAsync(cancellationToken).ConfigureAwait(false);
-        await _handler.DisposeAsync().ConfigureAwait(false);
+        await _handler.StopAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Stops, giving requests in progress 10 seconds.</summary>
