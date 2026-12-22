@@ -17,3 +17,4 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Google Cloud Storage target (`Storage.Gcs`) and client: resumable uploads, rewrite and compose, V4 signed URLs, and Application Default Credentials including service account keys and workload identity federation.
 - SFTP server and client over any pair of streams: protocol versions 3 to 6 on the server and 3 in the client, the OpenSSH extensions the storage targets can honour, pipelined transfers, and resume of interrupted uploads.
 - AS2 messages and receipts: signing, encryption and compression in either order, several attachments, partner profiles, signed receipts with integrity checks. Not Drummond certified.
+- AS2 server (`As2Server.Listen`) and client: received files land in the mapped user's storage, synchronous and delayed receipts, bounded resending under the same Message-ID, and detection of messages received twice.

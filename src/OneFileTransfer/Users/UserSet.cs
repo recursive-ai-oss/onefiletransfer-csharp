@@ -54,6 +54,7 @@ internal sealed class UserSet
             PasswordCredential password => CheckPassword(password, workDone),
             PublicKeyCredential key => CheckPublicKey(key, connection, time),
             ClientCertificateCredential certificate => CheckCertificate(certificate, time.GetUtcNow()),
+            PartnerCredential partner => Find(partner.UserName!),
             _ => null,
         };
 

@@ -11,6 +11,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/OneFileTransfer.AotSmoke.csproj" />
     <Project Path="tests/Interop/Ftp/OneFileTransfer.Interop.Ftp.csproj" />
+    <Project Path="tests/Interop/As2Host/As2Host.csproj" />
     <Project Path="tests/Interop/SftpHost/SftpHost.csproj" />
     <Project Path="tests/OneFileTransfer.Tests/OneFileTransfer.Tests.csproj" />
   </Folder>

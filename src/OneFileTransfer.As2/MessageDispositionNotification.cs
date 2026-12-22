@@ -97,6 +97,32 @@ public sealed class MessageDispositionNotification
         return receipt;
     }
 
+    // Which message a delayed receipt claims to be for, so that what was kept can be found. Nothing is verified here: the
+    // answer only selects what ReadAsync then checks the receipt against.
+    internal static async Task<string?> PeekOriginalMessageIdAsync(
+        As2Headers headers, ReadOnlyMemory<byte> body, As2Settings settings, CancellationToken cancellationToken)
+    {
+        using var spools = new Spools(settings);
+        try
+        {
+            SpoolStream received = spools.New(settings.Limits.MaxReceiptBytes);
+            await received.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+            var entity = new MimeEntity(headers, received, 0, 0, received.Length);
+            if (entity.ContentType.Value == "multipart/signed")
+            {
+                entity = (await Multipart.SplitAsync(entity, entity.ContentType["boundary"], settings.Limits, cancellationToken).ConfigureAwait(false))[0];
+            }
+
+            var receipt = new MessageDispositionNotification();
+            await receipt.ReadReportAsync(entity, spools, cancellationToken).ConfigureAwait(false);
+            return receipt.OriginalMessageId;
+        }
+        catch (Exception e) when (e is Refusal or FileTransferException or FormatException or ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
     private async Task ReadReportAsync(MimeEntity entity, Spools spools, CancellationToken cancellationToken)
     {
         MimeValue type = entity.ContentType;

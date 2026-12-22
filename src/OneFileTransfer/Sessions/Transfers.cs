@@ -66,6 +66,13 @@ public sealed class FileUpload : IAsyncDisposable
 
     internal long? ExpectedLength { get; set; }
 
+    // Whether a file was there when the upload was opened.
+    internal bool Replaces { get; init; }
+
+    internal TransferSession Session => _session;
+
+    private bool _checked;
+
     /// <summary>Appends data. A failure other than misuse means this upload can no longer complete.</summary>
     /// <exception cref="QuotaExceededException">The user's quota would be exceeded; the upload is discarded.</exception>
     /// <exception cref="LimitExceededException">The file would be too large; the upload is discarded.</exception>
@@ -133,44 +140,84 @@ public sealed class FileUpload : IAsyncDisposable
     /// <exception cref="TransferProtocolException">The transfer was incomplete.</exception>
     public async ValueTask<FileEntry> CompleteAsync(CancellationToken cancellationToken = default)
     {
-        FileEntry entry;
-        long received;
+        FileEntry entry = await CommitCoreAsync(cancellationToken).ConfigureAwait(false);
+        await PublishedAsync(entry).ConfigureAwait(false);
+        return entry;
+    }
+
+    // Everything that can refuse the upload short of storing it, so that several can be checked before any is published.
+    internal async ValueTask CheckAsync(CancellationToken cancellationToken)
+    {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_state == State.Interrupted || (_state == State.Open && ExpectedLength is { } expected && expected != _received))
-            {
-                await EndAsync(State.Aborted, AuditOutcome.Aborted, "incomplete").ConfigureAwait(false);
-                throw new TransferProtocolException("The upload is incomplete.");
-            }
-
-            RequireOpen();
-            received = _received;
+            await RequireWholeAsync().ConfigureAwait(false);
             try
             {
-                entry = await _session.CommitAsync(_upload, Path, cancellationToken).ConfigureAwait(false);
+                await _session.CheckCommitAsync(_upload, Path, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e)
             {
-                AuditOutcome outcome = e is UploadRejectedException or QuotaExceededException or PermissionDeniedException
-                    ? AuditOutcome.Denied
-                    : AuditOutcome.Failed;
-                await EndAsync(State.Aborted, outcome, e.GetType().Name).ConfigureAwait(false);
+                await FailedAsync(e).ConfigureAwait(false);
                 throw;
             }
 
-            _state = State.Completed;
-            Finish();
+            _checked = true;
         }
         finally
         {
             _gate.Release();
         }
-
-        _session.Audit(AuditAction.Upload, AuditOutcome.Succeeded, Path, bytes: received);
-        await _session.NotifyUploadAsync(entry).ConfigureAwait(false);
-        return entry;
     }
+
+    internal async ValueTask<FileEntry> CommitCoreAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await RequireWholeAsync().ConfigureAwait(false);
+            FileEntry entry;
+            try
+            {
+                entry = await _session.CommitAsync(_upload, Path, cancellationToken, _checked).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                await FailedAsync(e).ConfigureAwait(false);
+                throw;
+            }
+
+            _state = State.Completed;
+            Finish();
+            return entry;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async ValueTask PublishedAsync(FileEntry entry)
+    {
+        _session.Audit(AuditAction.Upload, AuditOutcome.Succeeded, Path, bytes: _received);
+        await _session.NotifyUploadAsync(entry).ConfigureAwait(false);
+    }
+
+    private async ValueTask RequireWholeAsync()
+    {
+        if (_state == State.Interrupted || (_state == State.Open && ExpectedLength is { } expected && expected != _received))
+        {
+            await EndAsync(State.Aborted, AuditOutcome.Aborted, "incomplete").ConfigureAwait(false);
+            throw new TransferProtocolException("The upload is incomplete.");
+        }
+
+        RequireOpen();
+    }
+
+    private ValueTask FailedAsync(Exception e) => EndAsync(
+        State.Aborted,
+        e is UploadRejectedException or QuotaExceededException or PermissionDeniedException ? AuditOutcome.Denied : AuditOutcome.Failed,
+        e.GetType().Name);
 
     /// <summary>Keeps the upload so that <see cref="TransferSession.ResumeUploadAsync"/> can continue it.</summary>
     /// <exception cref="OperationNotSupportedException">The store cannot keep partial uploads; dispose to discard.</exception>

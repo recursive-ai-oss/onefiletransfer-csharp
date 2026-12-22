@@ -48,11 +48,14 @@ public enum As2ContentCipher
 /// <summary>How the content key is encrypted to a partner's RSA certificate. EC certificates always use ECDH (RFC 5753).</summary>
 public enum As2KeyTransport
 {
-    /// <summary>RSAES-OAEP with SHA-256 (RFC 3560), the default.</summary>
-    OaepSha256,
-
-    /// <summary>RSAES-PKCS1-v1_5 (RFC 3370). Older, and what a partner without OAEP needs. Incoming messages may always use it.</summary>
+    /// <summary>
+    /// RSAES-PKCS1-v1_5 (RFC 3370), the default: the scheme AS2 products can be relied on to open. Incoming messages may
+    /// always use it.
+    /// </summary>
     Pkcs1V15,
+
+    /// <summary>RSAES-OAEP with SHA-256 (RFC 3560). The stronger scheme; choose it for a partner known to open it.</summary>
+    OaepSha256,
 }
 
 internal static class As2Algorithms
