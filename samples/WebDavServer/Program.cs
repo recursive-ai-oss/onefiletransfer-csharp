@@ -8,13 +8,9 @@ using RecursiveAI.OneFileTransfer.WebDav;
 using var tls = TlsSettings.FromPemFiles("server.pem", "server.key");
 var users = StaticUserProvider.FromJsonFile("users.json", Storage.Local("files"));
 
-await using var server = WebDavServer.Listen(8443, tls, users,
-    onUpload: (upload, cancel) =>
-    {
-        Console.WriteLine($"{upload.User.Name} saved {upload.Path}");
-        return ValueTask.CompletedTask;
-    },
+await using var server = WebDavServer.Listen(8443, tls, auth: users,
+    onUpload: (user, path, stream) => Console.WriteLine($"{user.Name} saved {path}"),
     address: IPAddress.Loopback);
 
 Console.WriteLine($"WebDAV on https://localhost:{server.LocalEndPoint.Port}/. Ctrl+C stops.");
-await Task.Delay(Timeout.Infinite);
+await server.RunAsync();

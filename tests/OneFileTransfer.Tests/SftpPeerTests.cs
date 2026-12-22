@@ -103,7 +103,7 @@ public sealed class SftpPeerTests
     public Task PullsIntoALocalTargetAndPushesBack() => WithServerAsync(
         async (client, directory) =>
         {
-            Storage target = Storage.Local(Path.Join(directory, "stored"));
+            Storage target = Storage.Local(Path.Join(directory, "stored"), "{user}");
             await PullAndPushAsync(client, directory, target.Resolve("alice"), target);
         },
         new SftpClientSettings { UserName = "alice" });
@@ -113,7 +113,7 @@ public sealed class SftpPeerTests
         async (client, directory) =>
         {
             string bucket = await S3PeerTests.NewBucketAsync();
-            Storage target = Storage.S3(bucket, settings: S3PeerTests.Settings());
+            Storage target = Storage.S3(bucket, "{user}", S3PeerTests.Settings());
             await PullAndPushAsync(client, directory, target.Resolve("alice"), target);
         },
         new SftpClientSettings { UserName = "alice" });

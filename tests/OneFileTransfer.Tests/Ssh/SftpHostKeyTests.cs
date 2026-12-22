@@ -1,0 +1,114 @@
+using System.Net;
+using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Sftp;
+using RecursiveAI.OneFileTransfer.Users;
+using RecursiveAI.OneCrypto.Wire.Ssh;
+using RecursiveAI.OneSsh.Client;
+
+namespace OneFileTransfer.Tests.Ssh;
+
+public sealed class SftpHostKeyTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("host-key-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private string KeyPath => Path.Combine(_directory, "keys", "host_key");
+
+    private static byte[] Blob(string path)
+    {
+        using var key = (IDisposable)SftpHostKey.Load(path);
+        return SshPublicKey.FromPublicKeyInfo(((RecursiveAI.OneCrypto.Keys.ISigningKey)key).PublicKey).Blob.ToArray();
+    }
+
+    [Fact]
+    public void AMissingKeyIsMadeForItsOwnerOnlyAndThenKept()
+    {
+        using (SftpHostKey.LoadOrCreate(KeyPath) as IDisposable)
+        {
+        }
+
+        byte[] written = File.ReadAllBytes(KeyPath);
+        byte[] first = Blob(KeyPath);
+        using (SftpHostKey.LoadOrCreate(KeyPath) as IDisposable)
+        {
+        }
+
+        Assert.StartsWith("-----BEGIN OPENSSH PRIVATE KEY-----", Encoding.ASCII.GetString(written));
+        Assert.Equal(written, File.ReadAllBytes(KeyPath));
+        Assert.Equal(first, Blob(KeyPath));
+        Assert.Equal([KeyPath], Directory.GetFiles(Path.GetDirectoryName(KeyPath)!));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(KeyPath));
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not a key\n")]
+    public void AFileThatIsNotAKeyIsRefusedAndLeftAlone(string contents)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(KeyPath)!);
+        File.WriteAllText(KeyPath, contents);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        Assert.Throws<InvalidDataException>(() => SftpHostKey.LoadOrCreate(KeyPath));
+
+        Assert.Equal(contents, File.ReadAllText(KeyPath));
+    }
+
+    [Fact]
+    public void AKeyOthersCanReadIsRefused()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("No permission bits.");
+            return;
+        }
+
+        using (SftpHostKey.LoadOrCreate(KeyPath) as IDisposable)
+        {
+        }
+
+        File.SetUnixFileMode(KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+
+        Assert.Throws<UnauthorizedAccessException>(() => SftpHostKey.LoadOrCreate(KeyPath));
+    }
+
+    [Fact]
+    public async Task ListenServesWithAKeyFileAndRefusesWhatPreCommitRefuses()
+    {
+        List<string> uploads = [];
+        var users = CallbackAuthenticator.Passwords((name, _) => new User(name, Storage.Memory()));
+        await using SftpServer server = SftpServer.Listen(
+            0, KeyPath, auth: users,
+            onUpload: async (user, path, stream) => uploads.Add($"{path} {await new StreamReader(stream).ReadToEndAsync()}"),
+            preCommit: (user, path, stream) => Task.FromResult(path.Value != "/refused"),
+            address: IPAddress.Loopback);
+        using var key = (IDisposable)SftpHostKey.Load(KeyPath);
+        await using SftpClient client = await SftpClient.ConnectAsync(new SftpConnectionSettings
+        {
+            Host = "127.0.0.1",
+            Port = server.LocalEndPoint.Port,
+            UserName = "bob",
+            Password = SshRig.Password,
+            HostKeyVerifier = SshHostKeyVerifiers.PublicKey(
+                SshPublicKey.FromPublicKeyInfo(((RecursiveAI.OneCrypto.Keys.ISigningKey)key).PublicKey)),
+        });
+
+        await Assert.ThrowsAnyAsync<FileTransferException>(() => client.UploadAsync(new MemoryStream([1]), "refused"));
+        await client.UploadAsync(new MemoryStream("hello"u8.ToArray()), "greeting");
+
+        Assert.Equal(["/greeting hello"], uploads);
+        Assert.Null(await client.GetEntryAsync("refused"));
+
+        using var stop = new CancellationTokenSource();
+        Task running = server.RunAsync(stop.Token);
+        await stop.CancelAsync();
+        await running.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+}

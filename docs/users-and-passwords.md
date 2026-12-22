@@ -31,7 +31,13 @@ The password's UTF-8 bytes are hashed as they are, without Unicode normalisation
 
 New hashes use 600 000 iterations with SHA-256, or 220 000 with SHA-512, following the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). Salting and the stored cost follow [NIST SP 800-63B](https://pages.nist.gov/800-63-4/sp800-63b.html). Each string carries its own parameters, so the defaults can rise while older hashes keep working.
 
-Make a hash in code with `PasswordHash.Create(password)`, or from a shell:
+Make a hash in code:
+
+```csharp
+string passwordHash = PasswordHash.Create("the password");
+```
+
+or from a shell:
 
 ```sh
 python3 -c 'import base64, getpass, hashlib, os

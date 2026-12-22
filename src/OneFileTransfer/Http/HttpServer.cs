@@ -116,6 +116,14 @@ public sealed class HttpServer : IAsyncDisposable
 
         return WaitOrAbortAsync(_stopped, cancellationToken);
     }
+    /// <summary>
+    /// Serves until Ctrl+C or SIGTERM, until <paramref name="cancellationToken"/> is cancelled, or until the server is stopped
+    /// some other way; then returns once it has stopped. A signal or the token stops it as <see cref="StopAsync"/> does, giving
+    /// transfers in progress 10 seconds before they are cut off; a second signal ends the process. The signals are taken only
+    /// while this is being awaited.
+    /// </summary>
+    public Task RunAsync(CancellationToken cancellationToken = default) =>
+        ServerRun.UntilStoppedAsync(StopAsync, Stopping, cancellationToken);
 
     /// <summary>Stops, giving requests in progress 10 seconds.</summary>
     public async ValueTask DisposeAsync()

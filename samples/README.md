@@ -22,7 +22,10 @@ Run everything below from this folder. The servers listen on this machine only.
 
 [users.json](users.json) holds two users, `alice` and `bob`, with the password `sample-password` and published access keys. They
 are for trying the samples: replace them before anyone else can reach a server. To hash your own passwords, see
-[users and passwords](../docs/users-and-passwords.md).
+[users and passwords](../docs/users-and-passwords.md); in C#, `PasswordHash.Create("the password")` gives the string for
+`passwordHash`.
+
+Ctrl+C stops a server.
 
 The servers need a certificate. This makes a self-signed one for `localhost`:
 
@@ -42,10 +45,10 @@ The file is in `files/alice/outbox/`.
 
 ## SftpServer
 
-SFTP is built on the `RecursiveAI.OneSsh` package, so it is switched on with `-p:IncludeSftp=true`. The server needs a host key:
+SFTP is built on the `RecursiveAI.OneSsh` package, so it is switched on with `-p:IncludeSftp=true`. The server makes its host
+key in the file `host_key` on the first run.
 
 ```sh
-ssh-keygen -t ed25519 -N "" -f host_key
 dotnet run --project SftpServer -p:IncludeSftp=true
 sftp -P 2222 alice@127.0.0.1
 ```
@@ -54,8 +57,8 @@ At the `sftp>` prompt, `mkdir outbox` (unless it is there already) and `put READ
 
 ## S3StorageServer
 
-Needs an S3 service. As written it uses a MinIO at `http://127.0.0.1:9000` with a bucket called `uploads`; delete the
-`S3ClientSettings` to use AWS.
+Needs an S3 service. As written it uses a MinIO at `http://127.0.0.1:9000` with a bucket called `uploads`; remove the
+`endpoint:` argument to use AWS (or whatever endpoint your AWS configuration names).
 
 ```sh
 export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...   # the service's keys, not the sample users'
@@ -127,7 +130,7 @@ Start FtpsServer and upload to its `outbox` as shown above, then:
 dotnet run --project FtpsPull
 ```
 
-The files are in `incoming/alice/`.
+The files are in `incoming/`.
 
 ## SftpPull
 
@@ -135,7 +138,7 @@ Start SftpServer and put a file in `outbox` as shown above. The client accepts o
 stores into a bucket called `inbound` on the same MinIO as S3StorageServer:
 
 ```sh
-echo "[127.0.0.1]:2222 $(cut -d' ' -f1,2 host_key.pub)" > known_hosts
+echo "[127.0.0.1]:2222 $(ssh-keygen -y -f host_key | cut -d' ' -f1,2)" > known_hosts
 export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
 aws --endpoint-url http://127.0.0.1:9000 s3 mb s3://inbound
 dotnet run --project SftpPull -p:IncludeSftp=true

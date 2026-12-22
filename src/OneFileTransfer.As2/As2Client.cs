@@ -155,13 +155,13 @@ public sealed class As2Client : IDisposable
     }
 
     /// <summary>
-    /// Sends a file from a storage target, in the directory it gives our AS2 name (for example
-    /// <c>Storage.Local("outbox/{user}")</c>). Use <see cref="Storage.Resolve"/> to choose another name.
+    /// Sends a file from a storage target: <c>Storage.Local("outbox")</c> is that directory itself, and <c>{user}</c> in a
+    /// template stands for our AS2 name.
     /// </summary>
     public Task<As2SendResult> SendAsync(Storage source, string sourcePath, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return SendAsync(source.Resolve(_settings.Identity.Name), sourcePath, cancellationToken);
+        return SendAsync(source.ResolveForClient(_settings.Identity.Name), sourcePath, cancellationToken);
     }
 
     /// <summary>Sends one message of one or several files.</summary>

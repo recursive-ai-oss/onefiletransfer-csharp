@@ -9,13 +9,9 @@ using var tls = TlsSettings.FromPemFiles("server.pem", "server.key");
 // Clients sign with the access keys in users.json. A bucket is a folder: files/<user>/<bucket>.
 var users = StaticUserProvider.FromJsonFile("users.json", Storage.Local("files"));
 
-await using var server = S3Server.Listen(9100, tls, users,
-    onUpload: (upload, cancel) =>
-    {
-        Console.WriteLine($"{upload.User.Name} uploaded {upload.Path}");
-        return ValueTask.CompletedTask;
-    },
+await using var server = S3Server.Listen(9100, tls, auth: users,
+    onUpload: (user, path, stream) => Console.WriteLine($"{user.Name} uploaded {path}"),
     address: IPAddress.Loopback);
 
 Console.WriteLine($"S3 on https://localhost:{server.LocalEndPoint.Port}. Ctrl+C stops.");
-await Task.Delay(Timeout.Infinite);
+await server.RunAsync();

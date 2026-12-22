@@ -103,6 +103,20 @@ The decompression bound is the size limit: DEFLATE's own ratio is at most about 
 
 ## Exchanging messages
 
+```csharp
+var us = As2Identity.FromPemFiles("Globex", "globex.pem", "globex.key");
+var acme = As2Partner.FromPemFile("Acme", "acme.pem");
+await using var server = As2Server.Listen(4080, us, [acme], Storage.Local("files"),
+    onUpload: (user, path, stream) => Console.WriteLine($"{user.Name} sent {path}"));
+await server.RunAsync();
+
+// On Acme's side.
+var globex = As2Partner.FromPemFile("Globex", "globex.pem", url: "http://edi.example.com:4080/");
+await As2Client.SendFileAsync(As2Identity.FromPemFiles("Acme", "acme.pem", "acme.key"), globex, "order.edi");
+```
+
+Given a storage target, `Listen` needs no users: each partner's files go to a directory named by its `UserName`, else its AS2 name, which has to be usable as a file name. `FromPemFile` takes the first certificate in the file only, so that a chain does not make its authority a signer; during a rollover set `SigningCertificates` to both.
+
 `As2Server.Listen` takes messages and delayed receipts; `As2Client` sends. The server is written against the HTTP handler seam (`As2Handler`), so another web server can carry it. It takes `POST` at any path, over plain HTTP or TLS. Signatures and encryption protect a message either way; TLS also hides the names and headers. The client uses `HttpClient`, validates server certificates and follows no redirect.
 
 ### Partners and users

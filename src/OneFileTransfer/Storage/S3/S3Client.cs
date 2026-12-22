@@ -41,8 +41,10 @@ public sealed class S3Client
             throw new ArgumentException("The region is not a region name.", nameof(settings));
         }
 
-        _isAws = Settings.Endpoint is null;
-        _endpoint = Settings.Endpoint
+        AwsCredentialChainSettings configuration = Settings.SharedConfiguration ?? new AwsCredentialChainSettings();
+        Uri? endpoint = Settings.Endpoint ?? AwsEndpoints.Configured(configuration, "s3");
+        _isAws = endpoint is null;
+        _endpoint = endpoint
             ?? new Uri($"https://s3.{Region}.amazonaws.com{(Region.StartsWith("cn-", StringComparison.Ordinal) ? ".cn" : "")}");
         if (_endpoint.Scheme != Uri.UriSchemeHttps
             && !(_endpoint.Scheme == Uri.UriSchemeHttp && (_endpoint.IsLoopback || Settings.AllowInsecureHttp)))
@@ -55,7 +57,7 @@ public sealed class S3Client
             throw new ArgumentException("The endpoint may not carry a query or credentials.", nameof(settings));
         }
 
-        _credentials = Settings.Credentials ?? AwsCredentialProviders.Default();
+        _credentials = Settings.Credentials ?? AwsCredentialProviders.Default(configuration);
         _http = new CloudHttp(Settings.HttpHandler, Settings.Retry, Settings.TimeProvider);
     }
 

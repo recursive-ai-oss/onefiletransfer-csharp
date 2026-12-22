@@ -2,6 +2,13 @@
 
 This document describes behaviour, not an API. Users, permissions, quotas, paths, commits and limits follow the other documents here.
 
+```csharp
+await using var server = FtpServer.Listen(21, tls, auth: users, onUpload: (user, path, stream) => Console.WriteLine($"{user.Name} {path}"));
+await server.RunAsync();
+```
+
+The callbacks and `RunAsync` are described in [events and commits](events-and-commits.md#the-one-line-servers).
+
 ## Security defaults
 
 - Logins need TLS. Without it `USER` gets 530, so the password is never sent. Plaintext logins must be enabled by name.

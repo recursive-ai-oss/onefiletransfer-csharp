@@ -24,7 +24,9 @@ Nothing is reachable without an authentication provider. A provider receives a p
 
 ## Storage targets
 
-A target is a tree of files. Paths given to it are relative to its own root, already normalised and checked. A user's root is a directory inside a target, usually produced by a template such as `{user}`. A template accepts only a user name that is a single safe path name. Targets given without a template default to one directory per user; sharing one root has to be asked for.
+A target is a tree of files. Paths given to it are relative to its own root, already normalised and checked. A user's root is a directory inside a target, usually produced by a template such as `{user}`. A template accepts only a user name that is a single safe path name. Targets given without a template default to one directory per user on a server; sharing one root has to be asked for.
+
+A client is one program fetching and sending, so a target it is handed is used as written: `client.DownloadDirectoryAsync("outbox", Storage.Local("incoming"))` writes into `incoming/`, and `Storage.S3("inbound")` means the top of the bucket. A template that names `{user}` still expands, to the name the client signs in with (for AS2, its own AS2 name).
 
 A target stores and streams files; no operation needs a whole file in memory. It may also:
 

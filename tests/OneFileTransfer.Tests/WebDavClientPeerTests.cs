@@ -151,7 +151,7 @@ public sealed class WebDavClientPeerTests
     public Task PullsIntoAnS3Target() => WithServerAsync(async (client, directory) =>
     {
         string bucket = await S3PeerTests.NewBucketAsync();
-        Storage target = Storage.S3(bucket, settings: S3PeerTests.Settings());
+        Storage target = Storage.S3(bucket, "{user}", S3PeerTests.Settings());
         byte[] content = RandomNumberGenerator.GetBytes(12_000_001);
         await File.WriteAllBytesAsync(Path.Join(directory, "served", "report.bin"), content);
         TransferResult pulled = await client.DownloadAsync("report.bin", target);

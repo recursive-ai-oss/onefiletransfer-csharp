@@ -18,8 +18,19 @@ public enum S3AddressingStyle
 /// <summary>How to reach S3 or an S3-compatible service.</summary>
 public sealed record S3ClientSettings
 {
-    /// <summary>The service, such as <c>https://account.r2.cloudflarestorage.com</c>; AWS S3 in <see cref="Region"/> when null.</summary>
+    /// <summary>
+    /// The service, such as <c>https://account.r2.cloudflarestorage.com</c>. When null, the endpoint configured for S3 outside
+    /// the code is used: <c>AWS_ENDPOINT_URL_S3</c>, <c>AWS_ENDPOINT_URL</c> or <c>endpoint_url</c> in the shared config file,
+    /// unless <c>AWS_IGNORE_CONFIGURED_ENDPOINT_URLS</c> or <c>ignore_configured_endpoint_urls</c> is true. With none, AWS S3 in
+    /// <see cref="Region"/>. Whoever can set the process's environment or that file therefore decides where the data goes.
+    /// </summary>
     public Uri? Endpoint { get; init; }
+
+    /// <summary>
+    /// Where configuration outside the code is read from, for the endpoint and, when <see cref="Credentials"/> is null, the
+    /// credentials: environment, home directory and profile. The process's own when null.
+    /// </summary>
+    public AwsCredentialChainSettings? SharedConfiguration { get; init; }
 
     /// <summary>The signing region; <c>AWS_REGION</c>, else <c>AWS_DEFAULT_REGION</c>, else <c>us-east-1</c>.</summary>
     public string? Region { get; init; }

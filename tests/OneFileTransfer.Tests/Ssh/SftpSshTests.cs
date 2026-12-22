@@ -497,15 +497,18 @@ public sealed class SftpSshTests
     }
 
     [Fact]
-    public async Task TheClientNamesItsStorageByTheLoginNameUnlessTold()
+    public async Task TheClientUsesItsStorageAsGivenAndTheLoginNameOnlyWhereAsked()
     {
         await using var rig = new SshRig();
         await using SftpClient client = await rig.ConnectAsync();
         await client.UploadAsync(Bytes("mine"), "f");
         var local = Storage.Memory();
         await client.DownloadAsync("f", local, "copy");
-        StorageLocation location = local.Resolve("alice");
-        Assert.NotNull(await location.Store.StatAsync(location.Root.Combine(VirtualPath.Parse("/copy"))));
+        var named = Storage.Memory("{user}");
+        await client.DownloadAsync("f", named, "copy");
+
+        Assert.NotNull(await local.Resolve("alice").Store.StatAsync(VirtualPath.Parse("/copy")));
+        Assert.NotNull(await named.Resolve("alice").Store.StatAsync(VirtualPath.Parse("/alice/copy")));
     }
 
     [Fact]

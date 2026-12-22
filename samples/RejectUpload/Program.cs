@@ -1,49 +1,29 @@
 // An FTPS server that refuses programs, whatever they are named.
 using System.Net;
 using RecursiveAI.OneFileTransfer;
-using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Ftp;
-using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 
 using var tls = TlsSettings.FromPemFiles("server.pem", "server.key");
+var users = StaticUserProvider.FromJsonFile("users.json", Storage.Local("files"));
 
-var events = new TransferEvents
-{
+await using var server = FtpServer.Listen(2121, tls, auth: users,
+    onUpload: (user, path, stream) => Console.WriteLine($"Accepted {path} from {user.Name}"),
     // Runs when the whole file has arrived and before anyone can see it. False refuses it: nothing is stored.
-    PreCommit = async (upload, cancel) =>
+    preCommit: async (user, path, stream) =>
     {
-        await using var content = await upload.OpenReadAsync(cancel);
         var start = new byte[4];
-        var read = await content.ReadAtLeastAsync(start, start.Length, throwOnEndOfStream: false, cancel);
+        var read = await stream.ReadAtLeastAsync(start, start.Length, throwOnEndOfStream: false);
         var isProgram = start.AsSpan(0, read).StartsWith("MZ"u8) || start.AsSpan(0, read).StartsWith("\u007fELF"u8);
         if (isProgram)
         {
-            Console.WriteLine($"Refused {upload.Path} from {upload.User.Name}");
+            Console.WriteLine($"Refused {path} from {user.Name}");
         }
 
         return !isProgram;
     },
-    OnUpload = (upload, cancel) =>
-    {
-        Console.WriteLine($"Accepted {upload.Path} from {upload.User.Name}");
-        return ValueTask.CompletedTask;
-    },
-};
-
-// The pre-commit hook is set on the host, which Listen makes for you; here we make it ourselves.
-var host = new TransferHost(new TransferHostSettings
-{
-    Authenticator = StaticUserProvider.FromJsonFile("users.json", Storage.Local("files")),
-    Events = events,
-});
-await using var server = FtpServer.Start(new FtpServerSettings
-{
-    Host = host,
-    EndPoint = new IPEndPoint(IPAddress.Loopback, 2121),
-    Tls = tls,
-});
+    address: IPAddress.Loopback);
 
 Console.WriteLine($"FTPS on {server.LocalEndPoint}. Ctrl+C stops.");
-await Task.Delay(Timeout.Infinite);
+await server.RunAsync();
