@@ -1,3 +1,4 @@
+using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Stores;
 
@@ -71,11 +72,19 @@ internal sealed class ReadHandle(FileDownload download) : Handle(download.Entry.
         return read;
     }
 
-    // A download counts as delivered when the end of the file was sent.
+    // For a copy the server makes itself (copy-data): nothing of it goes to the client, so it is not part of a download.
+    public ValueTask<Stream> OpenCopySourceAsync(long offset, CancellationToken cancellationToken) =>
+        download.OpenUncountedReadAsync(new ByteRange(offset), cancellationToken);
+
+    /// <summary>Set once the server has copied from this handle, even nothing.</summary>
+    public bool CopiedFrom { get; set; }
+
+    // A download counts as delivered when the end of the file was sent. An empty file has nothing to send, so there it is
+    // enough that the handle was not used only to copy from.
     public override async ValueTask CloseAsync(CancellationToken cancellationToken)
     {
         await DropAsync().ConfigureAwait(false);
-        if (_furthest >= Entry.Length)
+        if (_furthest >= Entry.Length && (_furthest > 0 || !CopiedFrom))
         {
             await download.CompleteAsync().ConfigureAwait(false);
         }
@@ -199,6 +208,12 @@ internal sealed class WriteHandle : Handle
         if (!create && existing is null && suspended is null)
         {
             throw new PathNotFoundException("No such file.");
+        }
+
+        // Said at the open rather than at the first write, when the client may already have sent much.
+        if (existing is not null)
+        {
+            session.Demand(Permissions.Overwrite, path, AuditAction.Upload);
         }
 
         var handle = new WriteHandle(session, settings, budget, path, append, truncate ? 0 : existing?.Length ?? 0, suspended);

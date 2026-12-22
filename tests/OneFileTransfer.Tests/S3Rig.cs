@@ -27,6 +27,7 @@ internal sealed class S3Rig : IAsyncDisposable
     [
         ("alice", Permissions.All), ("bob", Permissions.All), ("reader", Permissions.ReadOnly),
         ("nodelete", Permissions.All & ~Permissions.Delete), ("nolist", Permissions.All & ~Permissions.List),
+        ("dropbox", Permissions.All & ~Permissions.Overwrite),
     ];
 
     public S3Rig(TransferLimits? limits = null, TimeProvider? time = null, string? baseHostName = null, Func<string, Storage>? storage = null)

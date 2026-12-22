@@ -25,7 +25,7 @@ public sealed partial class TransferSession
         options ??= new UploadOptions();
         Demand(Permissions.Write, AuditAction.Upload, path);
         IMultipartFileStore store = Multipart();
-        await CheckDestinationAsync(path, options, cancellationToken).ConfigureAwait(false);
+        FileEntry? existing = await CheckDestinationAsync(path, options, cancellationToken).ConfigureAwait(false);
         if (Ledger.PendingUploads(User.Name) >= Host.Limits.MaxPendingUploadsPerUser)
         {
             Audit(AuditAction.Upload, AuditOutcome.Denied, path, "too many pending uploads");
@@ -34,7 +34,7 @@ public sealed partial class TransferSession
 
         VirtualPath storePath = StorePath(path);
         string id = await StoreCallAsync(
-            () => store.CreateMultipartUploadAsync(storePath, WriteOptions(options), cancellationToken),
+            () => store.CreateMultipartUploadAsync(storePath, WriteOptions(Permitted(options, existing)), cancellationToken),
             AuditAction.Upload,
             path).ConfigureAwait(false);
         lock (Ledger.SyncRoot)

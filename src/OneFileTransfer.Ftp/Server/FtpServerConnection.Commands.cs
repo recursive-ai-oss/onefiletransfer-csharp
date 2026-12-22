@@ -720,6 +720,13 @@ internal sealed partial class FtpServerConnection
 
                 upload = await session.ResumeUploadAsync(path, cancellationToken: _abort).ConfigureAwait(false);
             }
+            else if (offset > 0 && !session.KeepsSuspendedUploads)
+            {
+                // The client may have this position from a kept upload that has since been lost, to a restart for one. The file
+                // now there is an older one, and keeping its first bytes would join old data to new.
+                await ReplyAsync(550, "No cut upload of this file is kept here: send the whole file.").ConfigureAwait(false);
+                return;
+            }
 
             bool resumed = upload is not null;
             upload ??= await session.OpenUploadAsync(

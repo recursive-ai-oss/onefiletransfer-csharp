@@ -326,12 +326,13 @@ internal static class UserSettingsReader
             {
                 "read" => Permissions.Read,
                 "write" => Permissions.Write,
+                "overwrite" => Permissions.Overwrite,
                 "delete" => Permissions.Delete,
                 "list" => Permissions.List,
                 "mkdir" => Permissions.CreateDirectory,
                 "all" => Permissions.All,
                 "none" => Permissions.None,
-                _ => throw problem("permissions", "a permission is read, write, delete, list, mkdir, all or none"),
+                _ => throw problem("permissions", "a permission is read, write, overwrite, delete, list, mkdir, all or none"),
             };
         }
 

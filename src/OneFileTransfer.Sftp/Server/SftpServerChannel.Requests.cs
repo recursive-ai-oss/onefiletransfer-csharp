@@ -532,20 +532,26 @@ internal sealed partial class ServerChannel
         }
 
         ulong left = length == 0 ? ulong.MaxValue : length;
+        source.CopiedFrom = true;
+        if (readOffset >= source.Entry.Length)
+        {
+            return;
+        }
+
+        Stream content = await source.OpenCopySourceAsync(readOffset, cancellationToken).ConfigureAwait(false);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         try
         {
             while (left > 0)
             {
                 int want = (int)Math.Min(left, (ulong)buffer.Length);
-                int read = await source.ReadAsync(readOffset, buffer.AsMemory(0, want), cancellationToken).ConfigureAwait(false);
+                int read = await content.ReadAtLeastAsync(buffer.AsMemory(0, want), want, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
                 if (read == 0)
                 {
                     break;
                 }
 
                 await destination.WriteAsync(writeOffset, buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                readOffset += read;
                 writeOffset += read;
                 left -= (ulong)read;
             }
@@ -553,6 +559,7 @@ internal sealed partial class ServerChannel
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+            await content.DisposeAsync().ConfigureAwait(false);
         }
     }
 

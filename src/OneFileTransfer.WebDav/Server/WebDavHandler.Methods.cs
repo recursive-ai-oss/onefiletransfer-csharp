@@ -116,7 +116,14 @@ public sealed partial class WebDavHandler
                 ? [(storePath, ChangeKind.Content), (storePath, ChangeKind.Membership)]
                 : [(storePath, ChangeKind.Content)]))
         {
-            var options = new UploadOptions { ExpectedLength = expected, ContentType = exchange.RequestHeaders["Content-Type"] };
+            var options = new UploadOptions
+            {
+                ExpectedLength = expected,
+                ContentType = exchange.RequestHeaders["Content-Type"],
+
+                // Some desktop clients make a file empty, lock it and then send the content; observed black-box.
+                ReplaceEmpty = _locks.Holds(request.Principal, request.Tokens, request.Store, storePath),
+            };
             FileUpload upload;
             try
             {
@@ -272,6 +279,12 @@ public sealed partial class WebDavHandler
         if (to is not null && !overwrite)
         {
             throw new DavException(412);
+        }
+
+        // Said before anything is removed: a destination that is replaced loses what it held.
+        if (to is not null)
+        {
+            session.Demand(Permissions.Overwrite, destination, move ? AuditAction.Rename : AuditAction.Copy);
         }
 
         bool replaceTree = to is not null && (to.IsDirectory || from.IsDirectory);

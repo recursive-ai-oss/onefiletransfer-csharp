@@ -134,7 +134,7 @@ internal sealed class Interceptor(Func<HttpRequestMessage, Func<Task<HttpRespons
 
 public sealed class As2TransportTests
 {
-    private static As2Client Client(As2Partner partner, IAs2Store? store = null, HttpMessageHandler? handler = null) => new(new As2ClientSettings
+    internal static As2Client Client(As2Partner partner, IAs2Store? store = null, HttpMessageHandler? handler = null) => new(new As2ClientSettings
     {
         Identity = AliceIdentity,
         Partner = partner,

@@ -195,6 +195,13 @@ public interface IFileStore
 /// </summary>
 public interface IResumableFileStore : IFileStore
 {
+    /// <summary>
+    /// True when a suspended upload lasts as long as the files do. When false (the default), one can be lost, by a restart for
+    /// instance, while the file it was going to replace stays; a server then cannot tell a client resuming it from one that
+    /// means that file, and refuses positions it cannot account for.
+    /// </summary>
+    bool KeepsSuspendedUploads => false;
+
     /// <summary>The length of the upload suspended for a path, or null if there is none.</summary>
     ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, CancellationToken cancellationToken = default);
 
