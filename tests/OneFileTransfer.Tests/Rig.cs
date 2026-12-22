@@ -69,7 +69,7 @@ internal sealed class Rig
 
     public List<DownloadEvent> Downloads { get; } = [];
 
-    public List<AuditEvent> Audit { get; } = [];
+    public AuditLog Audit { get; } = new();
 
     public static TransferConnection Connection(string address = "127.0.0.1") => new("test", new IPEndPoint(IPAddress.Parse(address), 50000), isEncrypted: false);
 
