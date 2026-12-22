@@ -32,6 +32,9 @@ public sealed class WebDavServer : IAsyncDisposable
     /// taking an <see cref="UploadEvent"/> opens nothing.</param>
     /// <param name="preCommit">Asked once the whole file has arrived and before anyone can see it, with the user, the path
     /// and the staged content. False refuses the upload and nothing is stored. When null, every upload is accepted.</param>
+    /// <param name="onError">Told of an exception thrown by <paramref name="onUpload"/>, <paramref name="preCommit"/> or
+    /// <paramref name="auth"/>, and of storage failures. When null, each one's type and stack trace, without its message, is
+    /// written to standard error.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
     /// <exception cref="SocketException">The port cannot be listened on.</exception>
     public static WebDavServer Listen(
@@ -40,18 +43,20 @@ public sealed class WebDavServer : IAsyncDisposable
         IUserAuthenticator auth,
         Func<User, VirtualPath, Stream, Task> onUpload,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        StartWith(port, tls, auth, HandlerEvents.Create(onUpload, preCommit), address);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        StartWith(port, tls, auth, HandlerEvents.Create(onUpload, preCommit, onError), address);
 
-    /// <inheritdoc cref="Listen(int, TlsSettings, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, IPAddress, Func{User, VirtualPath, Stream, Task{bool}})"/>
+    /// <inheritdoc cref="Listen(int, TlsSettings, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception})"/>
     public static WebDavServer Listen(
         int port,
         TlsSettings tls,
         IUserAuthenticator auth,
         Action<User, VirtualPath, Stream> onUpload,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        StartWith(port, tls, auth, HandlerEvents.Create(onUpload, preCommit), address);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        StartWith(port, tls, auth, HandlerEvents.Create(onUpload, preCommit, onError), address);
 
     /// <summary>
     /// The same server, told of each upload as an <see cref="UploadEvent"/>, which carries the file's details and the connection.
@@ -62,6 +67,9 @@ public sealed class WebDavServer : IAsyncDisposable
     /// <param name="onUpload">Called once for each upload, after the file is committed; none when null.</param>
     /// <param name="preCommit">Asked once the whole file has arrived and before anyone can see it, with the user, the path
     /// and the staged content. False refuses the upload and nothing is stored. When null, every upload is accepted.</param>
+    /// <param name="onError">Told of an exception thrown by <paramref name="onUpload"/>, <paramref name="preCommit"/> or
+    /// <paramref name="auth"/>, and of storage failures. When null, each one's type and stack trace, without its message, is
+    /// written to standard error.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
     public static WebDavServer Listen(
         int port,
@@ -69,8 +77,9 @@ public sealed class WebDavServer : IAsyncDisposable
         IUserAuthenticator auth,
         Func<UploadEvent, CancellationToken, ValueTask>? onUpload = null,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        StartWith(port, tls, auth, HandlerEvents.Create(onUpload, preCommit), address);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        StartWith(port, tls, auth, HandlerEvents.Create(onUpload, preCommit, onError), address);
 
     private static WebDavServer StartWith(int port, TlsSettings tls, IUserAuthenticator auth, TransferEvents events, IPAddress? address) =>
         Start(new WebDavServerSettings
@@ -78,6 +87,7 @@ public sealed class WebDavServer : IAsyncDisposable
             Host = new TransferHost(new TransferHostSettings { Authenticator = auth, Events = events }),
             EndPoint = new IPEndPoint(address ?? (Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any), port),
             Tls = tls,
+            OnError = events.OnHandlerError ?? ErrorReport.ToStandardError,
         });
 
     /// <summary>Starts a server.</summary>

@@ -174,6 +174,7 @@ public sealed class TransferHost
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Audit(connection, AuditAction.Login, AuditOutcome.Failed, credential.UserName, detail: e.GetType().Name);
+            ReportHandlerError(e);
             return false;
         }
         finally
@@ -464,11 +465,11 @@ public sealed class TransferHost
         }
     }
 
-    private void ReportHandlerError(Exception error)
+    internal void ReportHandlerError(Exception error)
     {
         try
         {
-            Events.OnHandlerError?.Invoke(error);
+            (Events.OnHandlerError ?? ErrorReport.ToStandardError)(error);
         }
         catch (Exception)
         {
@@ -526,6 +527,11 @@ public sealed class TransferHost
     {
         attempt.Release();
         Audit(connection, AuditAction.Login, AuditOutcome.Failed, userName, detail: error.GetType().Name);
+        if (error is not OperationCanceledException)
+        {
+            ReportHandlerError(error);
+        }
+
         return error is OperationCanceledException ? error : new AuthenticationFailedException("Authentication is not available.", error);
     }
 

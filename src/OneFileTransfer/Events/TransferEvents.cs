@@ -4,7 +4,8 @@ namespace RecursiveAI.OneFileTransfer.Events;
 
 /// <summary>
 /// The application's hooks. Notifications are awaited after the action has happened and before the peer gets its reply; an
-/// exception from one does not undo or fail the action, and goes to <see cref="OnHandlerError"/> and the audit sink.
+/// exception from one does not undo or fail the action, and goes to <see cref="OnHandlerError"/> and the audit sink. When
+/// <see cref="OnHandlerError"/> is null its type and stack trace are written to standard error.
 /// </summary>
 public sealed class TransferEvents
 {
@@ -30,7 +31,12 @@ public sealed class TransferEvents
     /// <summary>A user logged in. Not raised per request by HTTP protocols.</summary>
     public Func<LoginEvent, CancellationToken, ValueTask>? OnLogin { get; init; }
 
-    /// <summary>Receives exceptions thrown by the notification handlers and the audit sink.</summary>
+    /// <summary>
+    /// Receives exceptions thrown by the notification handlers, the pre-commit hook, the authenticator and the audit sink.
+    /// When null (the default) each one's type and stack trace, without its message, is written to standard error. Give a
+    /// handler that does nothing to silence that. The exception's message is whatever its thrower put there, so take care
+    /// where it is logged.
+    /// </summary>
     public Action<Exception>? OnHandlerError { get; init; }
 }
 
