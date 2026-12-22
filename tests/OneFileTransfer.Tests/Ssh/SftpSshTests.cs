@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using RecursiveAI.OneCrypto.Keys;
 using RecursiveAI.OneCrypto.Wire.Ssh;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Auditing;
@@ -146,17 +147,80 @@ public sealed class SftpSshTests
     {
         await using var rig = new SshRig(new TransferLimits { MaxLoginFailuresPerAddress = 2, LoginBackoff = TimeSpan.FromMinutes(1) });
         using var stranger = SshRig.NewKey();
-        for (int i = 0; i < 2; i++)
+        for (int i = 1; i <= 2; i++)
         {
             await Assert.ThrowsAsync<AuthenticationFailedException>(() => rig.ConnectAsync(password: null, key: stranger));
+
+            // Counted when the server sees the connection end.
+            await SshRig.EventuallyAsync(() => Denied(rig).Count() == i, "the refused connection to be counted");
         }
 
-        Assert.Equal(2, rig.Audit.Count(a => a is { Action: AuditAction.Login, Outcome: AuditOutcome.Denied, UserName: "alice" }));
+        Assert.All(Denied(rig), a => Assert.Equal(("alice", "1 public key refused"), (a.UserName, a.Detail)));
 
         // The known key is now refused too: the address is backing off.
         await Assert.ThrowsAsync<AuthenticationFailedException>(() => rig.ConnectAsync(password: null, key: rig.ClientKey));
         Assert.Contains(rig.Audit, a => a.Detail == "backing off");
         Assert.DoesNotContain(rig.Events, e => e.StartsWith("login", StringComparison.Ordinal));
+    }
+
+    private static IEnumerable<AuditEvent> Denied(SshRig rig) =>
+        rig.Audit.Where(a => a is { Action: AuditAction.Login, Outcome: AuditOutcome.Denied });
+
+    private static Task<SshConnection> OfferAsync(SshRig rig, params SshCredential[] credentials) =>
+        SshConnection.ConnectAsync(new SshClientSettings
+        {
+            Host = "127.0.0.1",
+            Port = rig.Port,
+            UserName = "alice",
+            Credentials = [.. credentials],
+            HostKeyVerifier = SshHostKeyVerifiers.PublicKey(SshPublicKey.FromPublicKeyInfo(rig.HostKey.PublicKey)),
+        });
+
+    [Fact]
+    public async Task OnlyUnknownKeysCountOncePerConnectionUntilBackOff()
+    {
+        // The default five failures, with a wait long enough to be seen.
+        await using var rig = new SshRig(new TransferLimits { LoginBackoff = TimeSpan.FromMinutes(1) });
+        using var first = (IDisposable)SshRig.NewKey();
+        using var second = (IDisposable)SshRig.NewKey();
+        using var third = (IDisposable)SshRig.NewKey();
+        SshCredential[] strangers =
+            [SshCredential.Key((ISigningKey)first), SshCredential.Key((ISigningKey)second), SshCredential.Key((ISigningKey)third)];
+        for (int i = 1; i <= 5; i++)
+        {
+            await Assert.ThrowsAsync<RecursiveAI.OneSsh.SshAuthenticationException>(() => OfferAsync(rig, strangers));
+            await SshRig.EventuallyAsync(() => Denied(rig).Count() == i, "the refused connection to be counted");
+            Assert.Equal("3 public keys refused", Denied(rig).Last().Detail);
+        }
+
+        await Assert.ThrowsAsync<AuthenticationFailedException>(() => rig.ConnectAsync(password: null, key: rig.ClientKey));
+        Assert.Contains(Denied(rig), a => a.Detail == "backing off");
+    }
+
+    [Fact]
+    public async Task AWrongPasswordCountsBesideRefusedKeysAndALoginForgivesThem()
+    {
+        await using var rig = new SshRig(new TransferLimits { MaxLoginFailuresPerAddress = 3, LoginBackoff = TimeSpan.FromMinutes(1) });
+        using var stranger = (IDisposable)SshRig.NewKey();
+        SshCredential unknown = SshCredential.Key((ISigningKey)stranger);
+
+        // Two failures: the password at once, the key when the connection ends.
+        await Assert.ThrowsAsync<RecursiveAI.OneSsh.SshAuthenticationException>(() => OfferAsync(rig, unknown, SshCredential.Password("wrong")));
+        await SshRig.EventuallyAsync(() => Denied(rig).Count() == 2, "both failures");
+
+        // None: the connection logs in.
+        await using (await OfferAsync(rig, unknown, SshCredential.Password(SshRig.Password)))
+        {
+        }
+
+        await using (await rig.ConnectAsync())
+        {
+        }
+
+        // The third failure reaches the limit.
+        await Assert.ThrowsAsync<AuthenticationFailedException>(() => rig.ConnectAsync("wrong"));
+        await Assert.ThrowsAsync<AuthenticationFailedException>(() => rig.ConnectAsync());
+        Assert.Equal([null, "1 public key refused", null, "backing off"], Denied(rig).Select(a => a.Detail));
     }
 
     [Fact]

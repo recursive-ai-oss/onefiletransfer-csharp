@@ -118,23 +118,24 @@ public sealed class TransferHost
     {
         ArgumentNullException.ThrowIfNull(credential);
         ArgumentNullException.ThrowIfNull(connection);
-        (User user, LoginThrottle.Attempt attempt) = await IdentifyAsync(credential, connection, cancellationToken).ConfigureAwait(false);
+        (User? user, LoginThrottle.Attempt attempt) = await FindUserAsync(credential, connection, cancellationToken).ConfigureAwait(false);
+        if (user is null)
+        {
+            throw Refuse(attempt, connection, credential.UserName);
+        }
+
         attempt.Release();
         return await OpenSessionAsync(user, connection).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Answers an SSH client that offers a public key before signing with it. Nothing is opened. Unlike
-    /// <see cref="CanLoginAsync"/>, a key that would not be accepted counts as a failed login: it is audited and adds to the
-    /// peer's back-off, since a client that is refused here never goes on to a login that could be counted.
+    /// Starts the logins of one connection, for a client that may offer several public keys before one fits. Dispose the
+    /// result when the connection ends.
     /// </summary>
-    /// <exception cref="AuthenticationFailedException">Refused, or backing off (<see cref="AuthenticationFailedException.RetryAfter"/>).</exception>
-    public async ValueTask CheckPublicKeyOfferAsync(PublicKeyCredential credential, TransferConnection connection, CancellationToken cancellationToken = default)
+    public LoginExchange BeginLoginExchange(TransferConnection connection)
     {
-        ArgumentNullException.ThrowIfNull(credential);
         ArgumentNullException.ThrowIfNull(connection);
-        (_, LoginThrottle.Attempt attempt) = await IdentifyAsync(credential, connection, cancellationToken).ConfigureAwait(false);
-        attempt.Release();
+        return new LoginExchange(this, connection);
     }
 
     /// <summary>
@@ -385,25 +386,30 @@ public sealed class TransferHost
         }
     }
 
-    // Asks the authenticator under the throttle. A refusal is recorded and thrown; on success the caller ends the attempt.
-    private async ValueTask<(User User, LoginThrottle.Attempt Attempt)> IdentifyAsync(Credential credential, TransferConnection connection, CancellationToken cancellationToken)
+    // Asks the authenticator under the throttle. A null user is a refusal that the caller records; the caller ends the attempt.
+    internal async ValueTask<(User? User, LoginThrottle.Attempt Attempt)> FindUserAsync(
+        Credential credential, TransferConnection connection, CancellationToken cancellationToken)
     {
         LoginThrottle.Attempt attempt = BeginAttempt(connection, credential.UserName);
-        User? user;
         try
         {
-            user = await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false);
+            return (await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false), attempt);
         }
         catch (FileTransferException e) when (e is PermissionDeniedException or AuthenticationFailedException)
         {
-            user = null;
+            return (null, attempt);
         }
         catch (Exception e)
         {
             throw ProviderFailed(attempt, connection, credential.UserName, e);
         }
+    }
 
-        return user is null ? throw Refuse(attempt, connection, credential.UserName) : (user, attempt);
+    // A failed login found out after the fact.
+    internal void CountFailure(TransferConnection connection, string userName, string detail)
+    {
+        _throttle.Fail(connection.RemoteEndPoint, userName);
+        Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: detail);
     }
 
     private LoginThrottle.Attempt BeginAttempt(TransferConnection connection, string? userName)

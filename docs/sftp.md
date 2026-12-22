@@ -22,10 +22,13 @@ keys, the channel settings below and a sink for the SSH layer's own audit record
 - **Logins:** password and public key. User certificates and keyboard-interactive are not accepted.
 - **What a client gets:** the `sftp` subsystem. Shells, commands, terminals, port and agent forwarding and other
   subsystems are refused.
-- **Back-off:** every wrong password, and every public key that would not be accepted, is audited and counts against the
-  address and the user name, as in [limits.md](limits.md). A client offers its keys one by one, so one with many keys can
-  meet the back-off before it reaches the right one; name the key to use (`ssh -o IdentitiesOnly=yes -i key`). A key
-  refused for backing off is indistinguishable from an unknown one.
+- **Back-off:** every wrong password is audited and counts against the address and the user name, as in
+  [limits.md](limits.md). A client offers its public keys one by one until one fits, so refused keys are treated
+  together: a connection that ends without logging in counts as one failure, however many keys it offered, and one that
+  logs in counts none for them. The audit record for such a connection is a denied login saying `3 public keys refused`;
+  `SshAudit` also receives each offer. While an address or name is backing off every key is refused, and a key refused
+  for that reason looks to the client like an unknown one. The SSH layer ends a connection after six failed attempts, so
+  a client with many keys should still name the one to use (`ssh -o IdentitiesOnly=yes -i key`).
 - **Limits:** connections overall and per address are counted before a byte is exchanged; sessions per user at login; the
   time to log in is `TransferLimits.LoginTimeout`.
 - **Idle:** a channel is closed after `IdleTimeout` without a request, and a connection that has had no SFTP channel open

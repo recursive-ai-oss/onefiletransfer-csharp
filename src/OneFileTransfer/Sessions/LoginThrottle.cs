@@ -68,6 +68,24 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         }
     }
 
+    /// <summary>Records a failure with no attempt in progress, whether or not the peer is backing off.</summary>
+    public void Fail(IPEndPoint? remote, string userName)
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = time.GetUtcNow();
+            State? address = remote is null ? null : Get("a:" + AddressKey(remote.Address), now);
+            State user = Get("u:" + userName.ToUpperInvariant(), now);
+            if (address is not null)
+            {
+                address.InFlight++;
+            }
+
+            user.InFlight++;
+            new Attempt(this, address, user).Fail();
+        }
+    }
+
     /// <summary>Whether <see cref="TryBegin"/> would give a ticket now, without taking one.</summary>
     public bool MayBegin(IPEndPoint? remote, string userName, out TimeSpan retryAfter)
     {

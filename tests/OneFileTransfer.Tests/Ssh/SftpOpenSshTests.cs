@@ -4,12 +4,14 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Users;
 using RecursiveAI.OneSsh;
 using RecursiveAI.OneSsh.Client;
+using RecursiveAI.OneSsh.Server;
 
 namespace OneFileTransfer.Tests;
 
@@ -97,7 +99,8 @@ public sealed class SftpOpenSshTests
         public string At(string name) => Path.Join(Directory, name);
 
         // Everything ssh would otherwise take from the real user's files is named here.
-        public List<string> Options(SshRig rig, bool password)
+        // The keys in before are offered first, in order.
+        public List<string> Options(SshRig rig, bool password, params string[] before)
         {
             string hostKey = SshRig.PublicKeyLine(rig.HostKey);
             File.WriteAllText(At("known_hosts"), $"[127.0.0.1]:{rig.Port} {hostKey}\n");
@@ -110,11 +113,15 @@ public sealed class SftpOpenSshTests
                 "-o", "StrictHostKeyChecking=yes",
                 "-o", "IdentityAgent=none",
                 "-o", "IdentitiesOnly=yes",
-                "-o", "IdentityFile=" + At("id"),
                 "-o", password ? "PreferredAuthentications=password" : "PreferredAuthentications=publickey",
                 "-o", password ? "BatchMode=no" : "BatchMode=yes",
                 "-o", "NumberOfPasswordPrompts=1",
             ];
+            foreach (string key in before.Append("id"))
+            {
+                options.AddRange(["-o", "IdentityFile=" + At(key)]);
+            }
+
             return options;
         }
 
@@ -195,6 +202,32 @@ public sealed class SftpOpenSshTests
 
         Assert.True(code == 0, output);
         Assert.DoesNotContain(prefix + "docs/renamed", await stored());
+    }
+
+    [Fact]
+    public async Task SftpWithFourKeysTheRightOneLastLogsInTimeAfterTime()
+    {
+        using var home = new Home();
+        await using SshRig rig = await RigAsync(home, Storage.Memory());
+        string[] others = ["first", "second", "third"];
+        foreach (string name in others)
+        {
+            await OpenSsh.NewKeyAsync(home.Directory, name);
+        }
+
+        await File.WriteAllLinesAsync(home.At("batch"), ["ls"]);
+        for (int i = 0; i < 10; i++)
+        {
+            (int code, string output) = await OpenSsh.RunAsync(
+                Path.Join(OpenSsh.Tools, "sftp"),
+                home.Directory,
+                [.. home.Options(rig, password: false, others), "-b", home.At("batch"), "-P", rig.Port.ToString(), "alice@127.0.0.1"]);
+            Assert.True(code == 0, $"login {i + 1}: {output}");
+        }
+
+        // The SSH layer saw all the refused offers; the host counted none of them.
+        Assert.Equal(30, rig.SshAudit.OfType<SshAuthenticationAudit>().Count(a => a is { Method: "publickey", Accepted: false }));
+        Assert.DoesNotContain(rig.Audit, a => a.Outcome == AuditOutcome.Denied);
     }
 
     [Fact]

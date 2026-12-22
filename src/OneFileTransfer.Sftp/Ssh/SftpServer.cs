@@ -193,7 +193,8 @@ public sealed class SftpServer : IAsyncDisposable
                 continue;
             }
 
-            var connection = new Connection(new TransferConnection(Subsystem, remote, isEncrypted: true), _abort.Token);
+            var peer = new TransferConnection(Subsystem, remote, isEncrypted: true);
+            var connection = new Connection(peer, Host.BeginLoginExchange(peer), _abort.Token);
             var listed = new TaskCompletionSource();
             _connections[connection] = ServeAsync(connection, socket, listed.Task);
             listed.SetResult();
@@ -214,6 +215,9 @@ public sealed class SftpServer : IAsyncDisposable
         {
             // The peer went away, broke the protocol or was cut off. It ends this connection and nothing else.
         }
+
+        // Keys offered by a client that never logged in count now.
+        connection.Exchange.Dispose();
 
         // Sessions are closed after their channels have ended, which may be a little after the connection has.
         await connection.ReleasedAsync().ConfigureAwait(false);
@@ -268,14 +272,17 @@ public sealed class SftpServer : IAsyncDisposable
         private bool _served;
         private bool _stopping;
 
-        public Connection(TransferConnection peer, CancellationToken abort)
+        public Connection(TransferConnection peer, LoginExchange exchange, CancellationToken abort)
         {
             Peer = peer;
+            Exchange = exchange;
             _closing = CancellationTokenSource.CreateLinkedTokenSource(abort);
             Closing = _closing.Token;
         }
 
         public TransferConnection Peer { get; }
+
+        public LoginExchange Exchange { get; }
 
         public CancellationToken Closing { get; }
 
@@ -419,8 +426,9 @@ public sealed class SftpServer : IAsyncDisposable
                         }
 
                         // A query: the client has proved nothing yet, so nothing is opened for it.
-                        await server.Host.CheckPublicKeyOfferAsync(credential, connection.Peer, cancellationToken).ConfigureAwait(false);
-                        return SshAuthenticationResult.Accept(new SshPrincipal(attempt.UserName));
+                        return await connection.Exchange.CheckPublicKeyAsync(credential, cancellationToken).ConfigureAwait(false)
+                            ? SshAuthenticationResult.Accept(new SshPrincipal(attempt.UserName))
+                            : SshAuthenticationResult.Reject;
 
                     default:
                         return SshAuthenticationResult.Reject;
@@ -434,7 +442,7 @@ public sealed class SftpServer : IAsyncDisposable
 
         private async ValueTask<SshAuthenticationResult> LoginAsync(Connection connection, Credential credential, CancellationToken cancellationToken)
         {
-            TransferSession session = await server.Host.LoginAsync(credential, connection.Peer, cancellationToken).ConfigureAwait(false);
+            TransferSession session = await connection.Exchange.LoginAsync(credential, cancellationToken).ConfigureAwait(false);
             var login = new Login(session);
             connection.Add(login, server.Settings.IdleTimeout);
             return SshAuthenticationResult.Accept(new SshPrincipal(credential.UserName!) { State = login });
