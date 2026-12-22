@@ -11,10 +11,8 @@ using var tls = new TlsSettings(SelfSignedCertificate.LoadOrCreate("server.pem",
 // alice's files are the objects under customers/alice/ in the bucket "uploads", bob's under customers/bob/.
 // The S3Server sample stands in for S3 here, over plain HTTP, which is only safe on this machine. For AWS, leave out the
 // settings and the endpoint: credentials then come from the usual AWS places.
-var s3 = new S3ClientSettings
-{
-    Credentials = AwsCredentialProviders.Static("SAMPLEALICE", "sample-secret-alice-not-for-real-use"), // From users.json.
-};
+// The keys are alice's from users.json.
+var s3 = new S3ClientSettings { Credentials = AwsCredentialProviders.Static("SAMPLEALICE", "sample-secret-alice-not-for-real-use") };
 var storage = Storage.S3("uploads", "customers/{user}", s3, endpoint: "http://127.0.0.1:9100");
 var users = StaticUserProvider.FromJsonFile("users.json", storage);
 
