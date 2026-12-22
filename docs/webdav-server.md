@@ -91,6 +91,23 @@ by writing a temporary file and renaming it (see below) therefore have the hook 
 Documents: `MaxRequestDocumentBytes` (1 MiB), no DTD, no external reference, 32 levels, 10 000 elements and attributes.
 The HTTP limits are in [limits](limits.md).
 
+## Clients checked
+
+`tests/Interop/WebDav` drives curl 8.18.0, cadaver 0.28 (with neon 0.36.0) and rclone 1.76.1 (vendor `other`) over TLS on
+loopback, onto local disk and onto an S3 server: upload, list, download, copy, move, delete, make and remove collections,
+and with cadaver lock, discover and unlock. `tools/fetch-webdav-clients.sh` fetches the pinned cadaver and rclone.
+Observed:
+
+- cadaver asks about a certificate the system does not trust only when it runs on a terminal; otherwise it rejects it.
+- cadaver locks with depth 0, exclusive, and its timeout is shortened to `MaxLockTimeout`.
+- rclone copies and renames within one server with `COPY` and `MOVE`.
+
+## Memory
+
+Transfers are streamed, and a listing is written as it is read, so neither a file's size nor a reply's size is held in
+memory. The local disk target does read a whole directory to produce each page of it: a very large directory costs memory
+in proportion to its entries, and time in proportion to entries times pages.
+
 ## Desktop clients
 
 The tests replay the save sequences these clients are publicly described as making: Explorer (empty `PUT`, `LOCK`,

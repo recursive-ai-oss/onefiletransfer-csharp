@@ -16,6 +16,7 @@ using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
+using RecursiveAI.OneFileTransfer.WebDav;
 
 // Run after a Native AOT publish: a server side and a client side exchange a file over TLS on loopback, the server writing
 // through a session.
@@ -159,6 +160,41 @@ await using (HttpServer http = HttpServer.Listen(new HttpServerSettings
 
 Require(uploaded.SequenceEqual(["/in/data.bin", "/parts"]), "events");
 Require(audited > 0, "audit");
+
+// WebDAV over TLS: a lock, an upload under it, a client-set property, a listing and a download.
+await using (WebDavServer dav = WebDavServer.Start(new WebDavServerSettings { Host = host, Tls = tls, EndPoint = new IPEndPoint(IPAddress.Loopback, 0) }))
+{
+    using var client = new HttpClient(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        SslOptions = { RemoteCertificateValidationCallback = (_, presented, _, _) => presented?.GetCertHashString() == tls.Certificate.Thumbprint },
+    });
+    client.DefaultRequestHeaders.Authorization = new("Basic", Convert.ToBase64String("alice:smoke-test"u8));
+    client.BaseAddress = new Uri($"https://localhost:{dav.LocalEndPoint.Port}");
+    async Task<(int Status, string Body, HttpResponseMessage Reply)> Dav(string method, string path, string? body = null, string? condition = null)
+    {
+        using var message = new HttpRequestMessage(new HttpMethod(method), path) { Content = body is null ? null : new StringContent(body) };
+        message.Headers.Add("Depth", "0");
+        if (condition is not null)
+        {
+            message.Headers.TryAddWithoutValidation("If", condition);
+        }
+
+        HttpResponseMessage response = await client.SendAsync(message);
+        return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(), response);
+    }
+
+    var locked = await Dav("LOCK", "/dav.txt", "<lockinfo xmlns='DAV:'><lockscope><exclusive/></lockscope><locktype><write/></locktype><owner>smoke</owner></lockinfo>");
+    string token = locked.Reply.Headers.GetValues("Lock-Token").Single();
+    Require(locked.Status == 201 && locked.Body.Contains("smoke"), "webdav lock");
+    Require((await Dav("PUT", "/dav.txt", "no token")).Status == 423, "webdav locked");
+    Require((await Dav("PUT", "/dav.txt", "over dav", $"({token})")).Status == 201, "webdav put");
+    var patched = await Dav("PROPPATCH", "/dav.txt", "<propertyupdate xmlns='DAV:'><set><prop><mark xmlns='x:'>kept</mark></prop></set></propertyupdate>", $"({token})");
+    Require(patched.Status == 207 && patched.Body.Contains("200 OK"), "webdav proppatch");
+    var found = await Dav("PROPFIND", "/dav.txt");
+    Require(found.Status == 207 && found.Body.Contains(">kept<") && found.Body.Contains("activelock"), "webdav propfind");
+    Require((await Dav("GET", "/dav.txt")).Body == "over dav", "webdav get");
+}
 
 // The S3 client: signing and reading a listing, answered without a network.
 var s3 = new S3Client(new S3ClientSettings
