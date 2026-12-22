@@ -1,0 +1,321 @@
+using System.Buffers;
+using System.Buffers.Binary;
+
+namespace RecursiveAI.OneFileTransfer.Sftp;
+
+/// <summary>
+/// An SFTP version 3 client over a pair of streams connected to a server, such as an SSH subsystem channel or a server
+/// program's standard input and output. Calls may run concurrently. Server failures arrive as
+/// <see cref="FileTransferException"/> types whose <see cref="FileTransferException.ReplyCode"/> is the SFTP status code; a
+/// lost connection or a malformed reply is a <see cref="TransferProtocolException"/>, after which the client is unusable.
+/// </summary>
+public sealed partial class SftpClient : IAsyncDisposable
+{
+    private readonly Stream _input;
+    private readonly Stream _output;
+    private readonly SftpClientSettings _settings;
+    private readonly SemaphoreSlim _writing = new(1, 1);
+    private readonly Lock _lock = new();
+    private readonly Dictionary<uint, TaskCompletionSource<Reply>> _pending = [];
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Dictionary<string, string> _extensions = new(StringComparer.Ordinal);
+    private Task _receiving = Task.CompletedTask;
+    private Exception? _broken;
+    private uint _nextId;
+    private int _blockBytes;
+    private int _disposed;
+
+    private SftpClient(Stream input, Stream output, SftpClientSettings settings)
+    {
+        _input = input;
+        _output = output;
+        _settings = settings;
+        _blockBytes = Math.Min(settings.BlockBytes, 32 * 1024);
+    }
+
+    /// <summary>The extensions the server announced, with their versions.</summary>
+    public IReadOnlyDictionary<string, string> ServerExtensions => _extensions;
+
+    /// <summary>Exchanges versions with the server and returns a client ready for use.</summary>
+    /// <param name="input">Bytes from the server.</param>
+    /// <param name="output">Bytes to the server.</param>
+    /// <param name="settings">The defaults when null.</param>
+    /// <param name="cancellationToken">Cancels connecting.</param>
+    /// <exception cref="TransferProtocolException">The server did not answer with version 3.</exception>
+    public static async Task<SftpClient> ConnectAsync(
+        Stream input,
+        Stream output,
+        SftpClientSettings? settings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(output);
+        settings ??= new SftpClientSettings();
+        ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxPendingRequests, 1, nameof(settings));
+        ArgumentOutOfRangeException.ThrowIfLessThan(settings.BlockBytes, 1, nameof(settings));
+        ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxReplyBytes, 34000, nameof(settings));
+        var client = new SftpClient(input, output, settings);
+        try
+        {
+            await client.StartAsync(cancellationToken).ConfigureAwait(false);
+            return client;
+        }
+        catch
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Ends the session. Unless <see cref="SftpClientSettings.LeaveOpen"/> is set, closes both streams.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Fail(new TransferProtocolException("The client is closed."));
+        await _lifetime.CancelAsync().ConfigureAwait(false);
+        if (!_settings.LeaveOpen)
+        {
+            try
+            {
+                await _output.DisposeAsync().ConfigureAwait(false);
+                await _input.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
+            {
+                // The connection was already gone.
+            }
+
+            await _receiving.ConfigureAwait(false);
+        }
+
+        // With the streams left open there is nothing to wait for: a stream that ignores cancellation is still being read
+        // until the caller closes it.
+    }
+
+    private async Task StartAsync(CancellationToken cancellationToken)
+    {
+        // Version 3 is offered and nothing higher: every server speaks it, and it is what most speak.
+        var init = new PacketWriter(PacketType.Init);
+        init.UInt32(3);
+        await _output.WriteAsync(init.Finish(), cancellationToken).ConfigureAwait(false);
+        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+        (byte[]? buffer, int length) = await PacketStream.ReadAsync(_input, new byte[4], _settings.MaxReplyBytes, cancellationToken).ConfigureAwait(false);
+        if (buffer is null)
+        {
+            throw new TransferProtocolException("The server closed the connection without answering.");
+        }
+
+        try
+        {
+            var reader = new PacketReader(buffer.AsMemory(0, length));
+            if ((PacketType)reader.Byte() != PacketType.Version || reader.UInt32() != 3)
+            {
+                throw new TransferProtocolException("The server did not agree to protocol version 3.");
+            }
+
+            while (reader.Remaining > 0)
+            {
+                string name = reader.Text();
+                _extensions[name] = reader.Text();
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        _receiving = ReceiveAsync();
+        if (_extensions.GetValueOrDefault(Extensions.Limits) == "1")
+        {
+            Reply reply = await RequestAsync(id => Extended(id, Extensions.Limits), cancellationToken).ConfigureAwait(false);
+            PacketReader reader = reply.Expect(PacketType.ExtendedReply);
+            reader.UInt64();
+            ulong read = reader.UInt64();
+            ulong write = reader.UInt64();
+
+            // Zero means the server sets no limit of its own.
+            ulong most = Math.Min(read == 0 ? ulong.MaxValue : read, write == 0 ? ulong.MaxValue : write);
+            _blockBytes = (int)Math.Min((ulong)_settings.BlockBytes, most);
+        }
+
+        // A data reply must fit in what is accepted.
+        _blockBytes = Math.Min(_blockBytes, _settings.MaxReplyBytes - 1024);
+    }
+
+    private async Task ReceiveAsync()
+    {
+        byte[] header = new byte[4];
+        try
+        {
+            while (true)
+            {
+                (byte[]? buffer, int length) = await PacketStream.ReadAsync(_input, header, _settings.MaxReplyBytes, _lifetime.Token).ConfigureAwait(false);
+                if (buffer is null)
+                {
+                    Fail(new TransferProtocolException("The server closed the connection."));
+                    return;
+                }
+
+                byte[] packet = buffer.AsSpan(0, length).ToArray();
+                ArrayPool<byte>.Shared.Return(buffer);
+                if (packet.Length < 5)
+                {
+                    throw new TransferProtocolException("A reply is too short.");
+                }
+
+                uint id = BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(1));
+                TaskCompletionSource<Reply>? waiting;
+                lock (_lock)
+                {
+                    if (!_pending.Remove(id, out waiting))
+                    {
+                        throw new TransferProtocolException("A reply answers no request.");
+                    }
+                }
+
+                waiting.TrySetResult(new Reply((PacketType)packet[0], packet.AsMemory(5)));
+            }
+        }
+        catch (Exception e)
+        {
+            // Whatever stopped the reading, every waiting call must hear of it.
+            Fail(e as TransferProtocolException ?? new TransferProtocolException("The connection was lost.", e));
+        }
+    }
+
+    private void Fail(Exception reason)
+    {
+        TaskCompletionSource<Reply>[] waiting;
+        lock (_lock)
+        {
+            _broken ??= reason;
+            waiting = [.. _pending.Values];
+            _pending.Clear();
+        }
+
+        foreach (TaskCompletionSource<Reply> request in waiting)
+        {
+            request.TrySetException(reason);
+
+            // Some are never awaited once an earlier one has failed.
+            _ = request.Task.Exception;
+        }
+    }
+
+    // Sends a request and returns the task of its reply. Once a packet starts to go out it is not cancelled, since half a
+    // packet would ruin the stream.
+    private async ValueTask<Task<Reply>> SendAsync(Func<uint, PacketWriter> request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await _writing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var source = new TaskCompletionSource<Reply>(TaskCreationOptions.RunContinuationsAsynchronously);
+            uint id;
+            lock (_lock)
+            {
+                if (_broken is not null)
+                {
+                    throw new TransferProtocolException(_broken.Message, _broken);
+                }
+
+                id = _nextId++;
+                _pending.Add(id, source);
+            }
+
+            PacketWriter packet = request(id);
+            try
+            {
+                await _output.WriteAsync(packet.Finish(), _lifetime.Token).ConfigureAwait(false);
+                await _output.FlushAsync(_lifetime.Token).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                var lost = new TransferProtocolException("The connection was lost.", e);
+                Fail(lost);
+                throw lost;
+            }
+
+            return source.Task;
+        }
+        finally
+        {
+            _writing.Release();
+        }
+    }
+
+    private async ValueTask<Reply> RequestAsync(Func<uint, PacketWriter> request, CancellationToken cancellationToken)
+    {
+        Task<Reply> reply = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+        return await reply.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static PacketWriter Request(PacketType type, uint id) => new PacketWriter(type).UInt32(id);
+
+    private static PacketWriter Extended(uint id, string name) => Request(PacketType.Extended, id).String(name);
+
+    private readonly record struct Reply(PacketType Type, ReadOnlyMemory<byte> Body)
+    {
+        // The reader for the reply wanted; a status in its place is the server's refusal.
+        public PacketReader Expect(PacketType type)
+        {
+            if (Type == type)
+            {
+                return new PacketReader(Body);
+            }
+
+            EnsureOk();
+            throw new TransferProtocolException("The server sent an unexpected reply.");
+        }
+
+        public void EnsureOk()
+        {
+            if (Error() is { } error)
+            {
+                throw error;
+            }
+        }
+
+        public StatusCode Status => Type == PacketType.Status
+            ? (StatusCode)new PacketReader(Body).UInt32()
+            : throw new TransferProtocolException("The server sent an unexpected reply.");
+
+        public FileTransferException? Error()
+        {
+            StatusCode code = Status;
+            if (code == StatusCode.Ok)
+            {
+                return null;
+            }
+
+            var reader = new PacketReader(Body);
+            reader.UInt32();
+
+            // The text is the server's and may hold anything.
+            string said = reader.Remaining > 0 ? reader.Text() : "";
+            said = string.Create(Math.Min(said.Length, 500), said, static (to, from) =>
+            {
+                for (int i = 0; i < to.Length; i++)
+                {
+                    to[i] = char.IsControl(from[i]) ? ' ' : from[i];
+                }
+            });
+            string message = $"The server answered status {(uint)code}: {said}";
+            return code switch
+            {
+                StatusCode.Eof => new TransferProtocolException(message) { ReplyCode = (int)code },
+                StatusCode.NoSuchFile => new PathNotFoundException(message) { ReplyCode = (int)code },
+                StatusCode.PermissionDenied => new PermissionDeniedException(message) { ReplyCode = (int)code },
+                StatusCode.BadMessage => new TransferProtocolException(message) { ReplyCode = (int)code },
+                StatusCode.OpUnsupported => new OperationNotSupportedException(message) { ReplyCode = (int)code },
+                _ => new RemoteStorageException(message) { ReplyCode = (int)code },
+            };
+        }
+    }
+}

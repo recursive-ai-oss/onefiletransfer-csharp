@@ -19,19 +19,7 @@ public sealed partial class LocalFileStore
             CheckCanHoldFile(path, at, options.Overwrite);
             Directory.CreateDirectory(_root);
             string temp = NewTempPath(at.Existing);
-            SafeFileHandle handle = File.OpenHandle(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous);
-            try
-            {
-                VerifyOpened(handle, Path.GetRelativePath(_root, temp));
-            }
-            catch
-            {
-                handle.Dispose();
-                File.Delete(temp);
-                throw;
-            }
-
-            return new Upload(this, path, temp, handle, options.Overwrite, 0);
+            return new Upload(this, path, temp, OpenNewTemp(temp), options.Overwrite, 0);
         }, cancellationToken);
     }
 
@@ -85,11 +73,114 @@ public sealed partial class LocalFileStore
         }
     }, cancellationToken);
 
+    private SafeFileHandle OpenNewTemp(string temp)
+    {
+        SafeFileHandle handle = File.OpenHandle(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous);
+        try
+        {
+            VerifyOpened(handle, Path.GetRelativePath(_root, temp));
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            File.Delete(temp);
+            throw;
+        }
+    }
+
+    private static async ValueTask WriteFileAsync(SafeFileHandle handle, ReadOnlyMemory<byte> data, long offset, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await RandomAccess.WriteAsync(handle, data, offset, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (Translate(e) is { } typed)
+        {
+            throw typed;
+        }
+    }
+
+    private static void TryDelete(string file)
+    {
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Left for the cleanup of abandoned uploads.
+        }
+    }
+
+    // Renames a finished file to its destination. The caller holds the store's lock; a handle given is closed first.
+    private FileEntry Publish(VirtualPath path, string source, bool overwrite, SafeFileHandle? held)
+    {
+        Location at = Locate(path);
+        CheckCanHoldFile(path, at, overwrite);
+        CreateDirectories(path.Parent);
+        held?.Dispose();
+        try
+        {
+            Replace(source, at.FullPath, overwrite);
+        }
+        catch (IOException e) when (File.Exists(at.FullPath) || Directory.Exists(at.FullPath))
+        {
+            throw new PathConflictException("The destination cannot be replaced.", e);
+        }
+
+        return Entry(path, new FileInfo(at.FullPath));
+    }
+
+    private static void Replace(string source, string destination, bool overwrite)
+    {
+        if (!overwrite)
+        {
+            MoveNew(source, destination);
+            return;
+        }
+
+        try
+        {
+            File.Move(source, destination, overwrite: true);
+        }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && File.Exists(destination))
+        {
+            // Windows will not rename over a file that is open for reading; replacing it is allowed.
+            File.Replace(source, destination, destinationBackupFileName: null);
+        }
+    }
+
+    // How many names lie between the root and a directory under it.
+    private int DepthOf(string directory) =>
+        directory.Length <= _root.Length ? 0 : Path.GetRelativePath(_root, directory).Split(Path.DirectorySeparatorChar).Length;
+
+    // The directories that may hold something kept for a path, deepest first, each with the path's names below it. One made
+    // before a parent directory existed sits higher up.
+    private IEnumerable<(string Directory, IEnumerable<string> Names)> Holders(VirtualPath path)
+    {
+        if (path.IsRoot)
+        {
+            yield break;
+        }
+
+        string[] names = NamesOf(path);
+        Location at = Locate(path);
+        int deepest = at.Found is Found.Alias or Found.Blocked ? at.Depth : Math.Min(at.Depth, names.Length - 1);
+        for (int depth = deepest; depth >= 0; depth--)
+        {
+            yield return (Path.Join(_root, Path.Join(names.AsSpan(0, depth))), names.Skip(depth));
+        }
+    }
+
+    private static string PathHash(IEnumerable<string> names) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('/', names))).AsSpan(0, 16));
+
     private static string NewTempPath(string directory) => Path.Join(directory, TempPrefix + RandomNumberGenerator.GetHexString(32, lowercase: true));
 
     // Named for the path below the directory holding it, so that it follows that directory when it is renamed.
     private static string SuspendedName(IEnumerable<string> names, bool overwrite) =>
-        SuspendedPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('/', names))).AsSpan(0, 16)) + (overwrite ? "-o" : "-n");
+        SuspendedPrefix + PathHash(names) + (overwrite ? "-o" : "-n");
 
     private static void CheckCanHoldFile(VirtualPath path, Location at, bool overwrite)
     {
@@ -112,20 +203,11 @@ public sealed partial class LocalFileStore
     private List<FileInfo> FindSuspended(VirtualPath path)
     {
         List<FileInfo> found = [];
-        if (path.IsRoot)
+        foreach ((string directory, IEnumerable<string> names) in Holders(path))
         {
-            return found;
-        }
-
-        string[] names = NamesOf(path);
-        Location at = Locate(path);
-        int deepest = at.Found is Found.Alias or Found.Blocked ? at.Depth : Math.Min(at.Depth, names.Length - 1);
-        for (int depth = deepest; depth >= 0; depth--)
-        {
-            string directory = Path.Join(_root, Path.Join(names.AsSpan(0, depth)));
             foreach (bool overwrite in (ReadOnlySpan<bool>)[true, false])
             {
-                var file = new FileInfo(Path.Join(directory, SuspendedName(names.Skip(depth), overwrite)));
+                var file = new FileInfo(Path.Join(directory, SuspendedName(names, overwrite)));
                 if (file.Exists && !IsLink(file) && !TryRemove(file.FullName, file, _suspendedLifetime))
                 {
                     found.Add(file);
@@ -142,20 +224,21 @@ public sealed partial class LocalFileStore
     {
         private bool _staged;
         private bool _done;
+        private string? _multipart;
 
         public long Length { get; private set; } = length;
+
+        // The content is that of a multipart upload, which ends when this commits.
+        public void CompletesMultipart(string directory)
+        {
+            _multipart = directory;
+            _staged = true;
+        }
 
         public async ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
         {
             RequireWriting();
-            try
-            {
-                await RandomAccess.WriteAsync(handle, data, Length, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception e) when (Translate(e) is { } typed)
-            {
-                throw typed;
-            }
+            await WriteFileAsync(handle, data, Length, cancellationToken).ConfigureAwait(false);
 
             Length += data.Length;
         }
@@ -173,27 +256,31 @@ public sealed partial class LocalFileStore
             ObjectDisposedException.ThrowIf(_done, this);
             lock (store._lock)
             {
-                Location at = store.Locate(path);
-                CheckCanHoldFile(path, at, overwrite);
                 if (!File.Exists(temp))
                 {
                     throw new PathNotFoundException("The directory was moved or removed during the upload.");
                 }
 
-                store.CreateDirectories(path.Parent);
                 File.SetLastWriteTimeUtc(handle, DateTime.UtcNow);
-                handle.Dispose();
-                try
+                if (_multipart is null)
                 {
-                    Replace(temp, at.FullPath, overwrite);
-                }
-                catch (IOException e) when (File.Exists(at.FullPath) || Directory.Exists(at.FullPath))
-                {
-                    throw new PathConflictException("The destination cannot be replaced.", e);
+                    FileEntry entry = store.Publish(path, temp, overwrite, handle);
+                    _done = true;
+                    return entry;
                 }
 
-                _done = true;
-                return Entry(path, new FileInfo(at.FullPath));
+                lock (MultipartLock)
+                {
+                    if (!Directory.Exists(_multipart))
+                    {
+                        throw new PathNotFoundException("No such upload.");
+                    }
+
+                    FileEntry entry = store.Publish(path, temp, overwrite, handle);
+                    _done = true;
+                    TryRemoveMultipart(_multipart);
+                    return entry;
+                }
             }
         }, cancellationToken);
 
@@ -212,8 +299,7 @@ public sealed partial class LocalFileStore
                     File.SetLastWriteTimeUtc(handle, DateTime.UtcNow);
                     handle.Dispose();
                     string directory = Path.GetDirectoryName(temp)!;
-                    int depth = directory.Length <= store._root.Length ? 0 : Path.GetRelativePath(store._root, directory).Split(Path.DirectorySeparatorChar).Length;
-                    File.Move(temp, Path.Join(directory, SuspendedName(NamesOf(path).Skip(depth), overwrite)), overwrite: true);
+                    File.Move(temp, Path.Join(directory, SuspendedName(NamesOf(path).Skip(store.DepthOf(directory)), overwrite)), overwrite: true);
                     _done = true;
                 }
             }, cancellationToken);
@@ -225,39 +311,13 @@ public sealed partial class LocalFileStore
             {
                 _done = true;
                 handle.Dispose();
-                try
-                {
-                    File.Delete(temp);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    // Left for the cleanup of abandoned uploads.
-                }
+                TryDelete(temp);
             }
 
             return default;
         }
 
         public ValueTask DisposeAsync() => AbortAsync();
-
-        private static void Replace(string source, string destination, bool overwrite)
-        {
-            if (!overwrite)
-            {
-                MoveNew(source, destination);
-                return;
-            }
-
-            try
-            {
-                File.Move(source, destination, overwrite: true);
-            }
-            catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && File.Exists(destination))
-            {
-                // Windows will not rename over a file that is open for reading; replacing it is allowed.
-                File.Replace(source, destination, destinationBackupFileName: null);
-            }
-        }
 
         private void RequireWriting()
         {

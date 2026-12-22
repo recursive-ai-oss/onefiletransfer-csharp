@@ -15,3 +15,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - An HTTP/1.1 server over TCP and TLS with a handler interface for the web protocols, range and conditional request helpers, and Basic authentication that checks a password once rather than on every request.
 - Azure Blob storage target (`Storage.AzureBlob`) and client: Shared Key, shared access signatures and Microsoft Entra tokens, block uploads, copy and paged listing, with connection-string, environment, workload identity and managed identity credentials.
 - Google Cloud Storage target (`Storage.Gcs`) and client: resumable uploads, rewrite and compose, V4 signed URLs, and Application Default Credentials including service account keys and workload identity federation.
+- SFTP server and client over any pair of streams: protocol versions 3 to 6 on the server and 3 in the client, the OpenSSH extensions the storage targets can honour, pipelined transfers, and resume of interrupted uploads.
+- AS2 messages and receipts: signing, encryption and compression in either order, several attachments, partner profiles, signed receipts with integrity checks. Not Drummond certified.
+- FTP and FTPS client: explicit and implicit TLS, passive and active mode, listings, resume, recursive transfers, and downloads that land in a storage target only when complete.
+- Multipart uploads on the local disk target, kept across restarts. Paging through a large local directory reads it once.

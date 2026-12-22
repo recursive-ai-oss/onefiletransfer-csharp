@@ -57,7 +57,21 @@ An upload is written to a reserved file in the deepest directory of its destinat
 
 A suspended upload is a reserved file beside the destination. It survives a restart, moves with its directory, and is removed after 24 hours by default. An unfinished upload left by a process that died is removed once nobody holds it and it has been untouched for an hour. Both are removed when their directory is listed, which a quota count does for the whole of a user's directory. A directory holding only suspended or abandoned uploads can be deleted.
 
-Content types and metadata are not kept. Entry tags are made from the length and modification time. Multipart uploads are not offered. A listing reads and sorts the whole directory for every page.
+Content types and metadata are not kept. Entry tags are made from the length and modification time.
+
+### Multipart uploads
+
+An upload's parts are files in a reserved directory in the deepest directory of the destination that exists when the upload is created. It is found only by the destination and the upload id together. Pending uploads survive a restart and move with their directory. Each part is one file named for its number and the MD5 of its content, which is also its tag; a part sent again replaces the earlier one.
+
+Assembling a single part renames it into place. Assembling several copies them in order into a temporary file, because there is no portable way to join files without copying: it reads and writes the whole file once and needs that much free disk on top of the parts. The result then commits like any upload, and the parts are removed.
+
+An upload that has received no part for 7 days (a constructor setting) is removed when its directory is listed. Until then the directory holding it is not empty and cannot be deleted.
+
+After a restart the library learns of a pending upload only when it is next used: until then its parts are not counted against the quota or the limit on pending uploads.
+
+### Listing
+
+A directory is read and sorted once for a paged listing, and the sorted names are kept for the following pages: at most 131072 names from one directory (a larger one is read once per such stretch) and 262144 over all listings in progress, for up to 5 minutes. Each entry is looked at again when its page is produced, so deletions show; a name added to a directory already read may not appear until the next listing. A continuation token stays valid when the kept names are gone or after a restart: the directory is read again.
 
 ## Directories over flat keys
 
@@ -67,6 +81,6 @@ Listings are ordered by the UTF-8 bytes of the path, a directory counting with a
 
 ## Quota
 
-A quota bounds the bytes of the files under the user's root. Usage is counted by listing them, then follows each change made through the library; it is counted again when older than the recount interval, so changes made by other means show up then. Users whose roots are the same directory share one usage figure.
+A quota bounds the bytes of the files under the user's root. Usage is counted by listing them, then follows each change made through the library; it is counted again when older than the recount interval, so changes made by other means show up then. Users whose roots are the same directory share one usage figure. For local disk this holds across targets and hosts in one process, when the targets name the directory the same way; a different spelling of it, or a link to it, is counted separately.
 
 While an upload is arriving it reserves the room by which it grows its destination, and is cut off as soon as that room runs out. Multipart parts and suspended uploads hold reservations too. The quota is checked again, exactly, when the upload is committed.

@@ -9,6 +9,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Using Include="System.Linq" />
+    <InternalsVisibleTo Include="$(LibName).Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
   </ItemGroup>
 

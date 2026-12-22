@@ -10,6 +10,7 @@ using System.Linq;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.As2;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Http;
 using RecursiveAI.OneFileTransfer.Sessions;
@@ -123,6 +124,31 @@ await using (TransferSession session = await host.LoginAsync(new PasswordCredent
     }
 }
 
+// Local disk: paged listing and a multipart upload.
+string directory = Directory.CreateTempSubdirectory("onefiletransfer-smoke-").FullName;
+try
+{
+    StorageLocation local = Storage.Local(directory).Resolve("alice");
+    var disk = (LocalFileStore)local.Store;
+    VirtualPath joined = local.Root.Append("joined");
+    string upload = await disk.CreateMultipartUploadAsync(joined, new FileWriteOptions { Overwrite = false });
+    UploadPart second = await disk.UploadPartAsync(joined, upload, 2, new MemoryStream(content));
+    UploadPart first = await disk.UploadPartAsync(joined, upload, 1, new MemoryStream(content));
+    await using (IFileUpload assembled = await disk.AssembleAsync(joined, upload, [first, second]))
+    {
+        Require((await assembled.CommitAsync()).Length == 2 * content.Length, "local multipart");
+    }
+
+    await disk.CopyFileAsync(joined, local.Root.Append("copy"), overwrite: false);
+    ListPage page = await disk.ListAsync(local.Root, new ListRequest { PageSize = 1 });
+    ListPage rest = await disk.ListAsync(local.Root, new ListRequest { ContinuationToken = page.ContinuationToken });
+    Require(page.Entries.Concat(rest.Entries).Select(e => e.Name).SequenceEqual(["copy", "joined"]), "local listing");
+}
+finally
+{
+    Directory.Delete(directory, recursive: true);
+}
+
 var store = new MemoryFileStore();
 await store.UploadAsync(VirtualPath.Parse("client-side"), new MemoryStream(content), content.Length);
 
@@ -157,8 +183,23 @@ await using (HttpServer http = HttpServer.Listen(new HttpServerSettings
     Require((await reply.ReadToEndAsync()).EndsWith("4\r\nping\r\n0\r\n\r\n", StringComparison.Ordinal), "http");
 }
 
+// AS2: a signed, encrypted and compressed message from a partner and its signed receipt.
+using var rsa = RSA.Create(2048);
+using X509Certificate2 as2Certificate = new CertificateRequest("CN=smoke partner", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+    .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+var identity = new As2Identity { Name = "smoke", Keys = [new As2KeyPair(as2Certificate)] };
+var partner = new As2Partner { Name = "smoke", SigningCertificates = [as2Certificate], Compression = As2Compression.BeforeSigning };
+using (As2OutgoingMessage sent = await As2MessageBuilder.BuildAsync(identity, partner, [new As2Attachment { Content = new MemoryStream(content) }]))
+using (As2IncomingMessage received = await As2MessageReader.ReadAsync(identity, _ => partner, sent.Headers, sent.Content))
+using (As2OutgoingMessage receipt = await received.CreateReceiptAsync())
+{
+    MessageDispositionNotification mdn = await MessageDispositionNotification.ReadAsync(identity, partner, sent.Sent!, receipt.Headers, receipt.Content);
+    Require(received.IsAccepted && mdn.IsDelivered && mdn.IsSigned, "as2");
+}
+
 Require(uploaded.SequenceEqual(["/in/data.bin", "/parts"]), "events");
 Require(audited > 0, "audit");
+Require(await SftpSmoke.RunAsync(), "sftp round trip");
 
 // The S3 client: signing and reading a listing, answered without a network.
 var s3 = new S3Client(new S3ClientSettings

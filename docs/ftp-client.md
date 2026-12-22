@@ -1,0 +1,67 @@
+# FTP and FTPS client
+
+This document describes behaviour, not an API.
+
+## Connecting
+
+The default is explicit FTPS on port 21: `AUTH TLS` before anything else, then `PBSZ 0` and `PROT P` (RFC 4217). Implicit FTPS (port 990) and plaintext are chosen by setting. TLS 1.2 and 1.3 only, unless the setting says otherwise.
+
+- If the server does not accept `AUTH TLS`, connecting fails before the user name is sent. There is no fallback to plaintext.
+- Bytes that arrive between the server's go-ahead and the TLS handshake are a protocol error.
+- The server certificate must chain to a trusted root and be for the host name. Trusting other roots, or accepting any certificate, are separate settings.
+
+After login the client asks for the server's features (`FEAT`), sends `OPTS UTF8 ON` where UTF-8 is advertised, and sets binary type. It never uses ASCII type, so no file is altered on the way. Names are UTF-8.
+
+## What other clients share
+
+The local side of a transfer is the same for every client in this library (`RecursiveAI.OneFileTransfer.Clients`): a source (stream, local file, storage target) and a sink (the same three) that is committed only once the whole file has arrived, with resume where the sink can keep a partial file; a remote entry; per-file progress; and the results of file and directory transfers. The commit rules under Downloads below are the sink's.
+
+## Data connections
+
+Passive mode uses `EPSV`, and `PASV` with servers that refuse it over IPv4. The connection always goes to the address of the control connection. A `PASV` reply naming another host fails the transfer, unless the setting says to ignore the named address. Active mode uses `EPRT`, falling back to `PORT`, and accepts a connection only from the server's address.
+
+## TLS session resumption
+
+Many servers require each data connection to resume the TLS session of the control connection. The platform's TLS stack offers resumption only by server name, so:
+
+- **A server named by an IP address gets no resumption.** Such a server refuses the transfer with reply 522. Connect by host name, or set the certificate host name.
+- The stack keeps sessions for the whole process under the exact spelling of the name. Connections open at the same time each spell it with a different letter case, which names the same host, so that they do not use up each other's sessions. A name with too few letters for the number of connections loses this.
+- Over TLS 1.3, a transfer that fails before anything came back from the server on the data connection (any failed upload, or a download cancelled right at the start) leaves no session for the next one. The client then closes the connection rather than fail later.
+
+## Listings
+
+`MLSD` and `MLST` (RFC 3659) are used where advertised. Otherwise `LIST` is parsed, in the Unix `ls -l` form or the DOS form; any other line fails the listing, so that an unknown format never looks like an empty directory. No standard defines these forms: times in them have no zone and are read as UTC, and a date without a year is taken to be within the last twelve months.
+
+`LIST` is sent without a path: the client changes into the directory first and back afterwards. It asks for hidden files with `LIST -a`, and repeats without the option if that is refused.
+
+## Untrusted names
+
+A listed name that holds a slash or a control character, or is not valid UTF-8, fails the listing. `.` and `..` are dropped. A name that goes to a storage target or a local directory must also pass the [path rules](paths.md); a recursive download checks every name in the tree before it writes anything. A name or path given to the client that holds CR, LF or NUL is refused before anything is sent.
+
+## Downloads
+
+| Destination | While it arrives | If it breaks |
+|---|---|---|
+| Storage target | an uncommitted upload; nothing is visible | discarded |
+| Local path | a temporary file beside it | deleted |
+| Stream | written to the stream | what arrived stays in the stream |
+
+A file is committed only after the server reports the transfer complete and, where the server gives a size, the number of bytes matches it. A cut connection can look like the end of a file, over TLS too, so with a server that has no `SIZE` the reply is all there is to go on.
+
+Keeping partial downloads is a setting, and the resuming calls always do it: a local path keeps `<path>.partial`, and a target that can suspend uploads keeps a suspended upload. Resuming sends `REST`. It trusts that the remote file has not changed; only a partial copy longer than the file is discarded.
+
+## Uploads
+
+An upload replaces the file. FTP has no way to say that a transfer was abandoned or to commit one, so **a broken or cancelled upload can leave a partial file on the server.** The client resets the data connection so that a server can tell the difference. After an upload the client compares the server's size with what it sent, where the server gives one. Resuming appends (`APPE`) what the server's file is short of, trusting that it holds the start of the source.
+
+## Recursive transfers
+
+The source tree is read first, then directories are made, then files move over several connections (4 by default; fewer if the server refuses more). Links and special files are skipped and counted. After a failure no further file is started, files under way finish, and the first error is reported.
+
+## Cancellation, timeouts and errors
+
+After a cancelled or failed transfer the client reads the server's reply and checks that nothing else is on its way. The connection is then either ready for the next call or closed; a closed client stays closed. Cancelling while waiting for a reply closes it.
+
+Every wait has a limit: connecting and TLS handshake 30 s, a complete reply 60 s, a data connection that moves nothing 60 s. Replies are limited to 64 KiB, listings to 100 000 entries and 32 MiB, downloads to 16 GiB, recursion to 32 levels. All are settings.
+
+Failures are the library's typed errors with the server's reply code. Reply 550 means a file is missing or not allowed, which servers do not tell apart; it is reported as not found. Errors of the local file system come through as the platform reports them.
