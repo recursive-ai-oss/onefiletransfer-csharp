@@ -406,6 +406,8 @@ public sealed class LocalFileStoreTests : IDisposable
             await Refused(path, () => _store.GetSuspendedLengthAsync(P(path)).AsTask());
         }
 
+        TestContext.Current.TestOutputHelper!.WriteLine($"file links made: {fileLinks}; refused for 13 operations each: {string.Join(' ', paths)}");
+
         // Links are not listed, and keep their directory from counting as empty.
         Assert.Equal(["/real/ 0", "/real/file 6"], await ListAsync(_store, "/", recursive: true));
         await _store.DeleteFileAsync(P("/real/file"));
