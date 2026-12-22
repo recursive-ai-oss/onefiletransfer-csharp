@@ -164,7 +164,7 @@ public sealed partial class TransferSession : IAsyncDisposable
             () => Store.BeginWriteAsync(storePath, WriteOptions(options), cancellationToken),
             AuditAction.Upload,
             path).ConfigureAwait(false);
-        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, 0) { ExpectedLength = options.ExpectedLength };
+        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, 0) { ExpectedLength = options.ExpectedLength, Replaces = existing is not null };
         await TrackAsync(upload).ConfigureAwait(false);
         Audit(AuditAction.Upload, AuditOutcome.Started, path);
         if (keep > 0)
@@ -511,7 +511,7 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
     }
 
-    internal async ValueTask<FileEntry> CommitAsync(IFileUpload upload, VirtualPath path, CancellationToken cancellationToken)
+    internal async ValueTask CheckCommitAsync(IFileUpload upload, VirtualPath path, CancellationToken cancellationToken)
     {
         if (Host.Events.PreCommit is { } hook)
         {
@@ -531,6 +531,16 @@ public sealed partial class TransferSession : IAsyncDisposable
             {
                 throw new UploadRejectedException();
             }
+        }
+    }
+
+    // isChecked: the caller has already had CheckCommitAsync pass for this upload.
+    internal async ValueTask<FileEntry> CommitAsync(
+        IFileUpload upload, VirtualPath path, CancellationToken cancellationToken, bool isChecked = false)
+    {
+        if (!isChecked)
+        {
+            await CheckCommitAsync(upload, path, cancellationToken).ConfigureAwait(false);
         }
 
         FileEntry? committed = null;

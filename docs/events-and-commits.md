@@ -9,6 +9,8 @@ An upload is written to temporary storage and becomes visible only when it is co
 - Where the protocol can resume and the target can keep partial uploads, an interrupted upload may be suspended instead. A new upload to the same path, or its deletion, drops it.
 - Parent directories must exist, except for protocols that address files by key.
 
+Uploads that belong together, such as the attachments of one AS2 message, can be completed as a set: every one passes the pre-commit hook before any is published, a failure to publish one removes the new files already published, and the upload events follow only when all are in place. This is not a transaction of the store, and a replaced file is not brought back.
+
 ## Pre-commit hook
 
 Runs once the content is complete and before it is visible, and can read it. Returning false, or failing for any reason, discards the upload. It applies to uploads, including appends, restarts and multipart completion, where it sees the whole resulting file. It does not run for renames or copies of stored files, so a rule about names is not enforced by it alone.

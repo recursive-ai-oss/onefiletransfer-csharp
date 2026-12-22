@@ -71,6 +71,19 @@ public sealed class ClientCertificateCredential : Credential
     public X509Certificate2 Certificate { get; }
 }
 
+/// <summary>
+/// A trading partner whose message the protocol has already checked against its partner profile, as an AS2 server does with a
+/// signature. There is nothing left to verify: the provider only says which user the partner's files belong to. Only a protocol
+/// server makes one, and only for a partner the application configured.
+/// </summary>
+public sealed class PartnerCredential : Credential
+{
+    /// <summary>Creates the credential.</summary>
+    /// <param name="userName">The user the partner profile names.</param>
+    public PartnerCredential(string userName)
+        : base(userName) => ArgumentException.ThrowIfNullOrEmpty(userName);
+}
+
 /// <summary>Decides who a peer is. Return null to refuse; do not say why.</summary>
 public interface IUserAuthenticator
 {
