@@ -26,7 +26,10 @@ public sealed class TlsSettings : IDisposable
     private readonly Lock _lock = new();
     private SslStreamCertificateContext? _context;
 
-    /// <summary>Uses a certificate that has its private key.</summary>
+    /// <summary>
+    /// Uses a certificate that has its private key. On Windows the key must not be an in-memory one (as
+    /// <c>CreateFromPem</c> and <c>CreateSelfSigned</c> make); <see cref="FromPem"/> handles that itself.
+    /// </summary>
     /// <param name="certificate">The server certificate. This object takes it over.</param>
     /// <param name="intermediates">Intermediate certificates to send with it.</param>
     /// <exception cref="ArgumentException">The certificate has no private key.</exception>

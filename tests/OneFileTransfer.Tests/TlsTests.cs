@@ -27,15 +27,18 @@ public class TlsTests
 
             // A self-signed client certificate does not validate unless the operator says so.
             using TlsSettings strict = TlsSettings.FromPemFiles(path);
+
+            // The client presents the reloaded certificate: Windows cannot sign with a key that only exists in memory.
+            X509Certificate2 offered = plain.Certificate;
             var required = new TlsSettings(strict.Certificate) { ClientCertificates = ClientCertificateMode.Require };
             Assert.False((await HandshakeAsync(required, clientCertificate: null)).Item1);
-            Assert.False((await HandshakeAsync(required, certificate)).Item1);
+            Assert.False((await HandshakeAsync(required, offered)).Item1);
             var mapped = new TlsSettings(strict.Certificate)
             {
                 ClientCertificates = ClientCertificateMode.Require,
                 ClientCertificateValidator = (_, presented, _, _) => presented!.GetCertHashString() == certificate.Thumbprint,
             };
-            Assert.True((await HandshakeAsync(mapped, certificate)).Item1);
+            Assert.True((await HandshakeAsync(mapped, offered)).Item1);
         }
         finally
         {
@@ -48,6 +51,9 @@ public class TlsTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         using var client = new TcpClient();
+
+        // A handshake that stalls fails the test instead of hanging the run.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         Task connect = client.ConnectAsync((IPEndPoint)listener.LocalEndpoint);
         using TcpClient accepted = await listener.AcceptTcpClientAsync();
         await connect;
@@ -58,10 +64,10 @@ public class TlsTests
         {
             TargetHost = "test",
             ClientCertificates = clientCertificate is null ? null : [clientCertificate],
-        });
+        }, limit.Token);
         try
         {
-            await server.AuthenticateAsServerAsync(settings.CreateServerOptions());
+            await server.AuthenticateAsServerAsync(settings.CreateServerOptions(), limit.Token);
             await clientSide;
             return (true, server.SslProtocol);
         }
