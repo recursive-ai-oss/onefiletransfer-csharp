@@ -2,6 +2,12 @@
 using System.Net;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.As2;
+using RecursiveAI.OneFileTransfer.Tls;
+
+// Each partner keeps its own key and gives the other its certificate. To try both on one machine, this makes both pairs on
+// the first run; real partners never see each other's keys.
+SelfSignedCertificate.LoadOrCreate("acme.pem", "acme.key").Dispose();
+SelfSignedCertificate.LoadOrCreate("globex.pem", "globex.key").Dispose();
 
 var us = As2Identity.FromPemFiles("Globex", "globex.pem", "globex.key");
 

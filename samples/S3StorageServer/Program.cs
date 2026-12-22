@@ -1,15 +1,21 @@
 using System.Net;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Ftp;
+using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 
-using var tls = TlsSettings.FromPemFiles("server.pem", "server.key");
+// A self-signed certificate, made in server.pem and server.key on the first run. Clients have to be told to trust server.pem.
+using var tls = new TlsSettings(SelfSignedCertificate.LoadOrCreate("server.pem", "server.key"));
 
 // alice's files are the objects under customers/alice/ in the bucket "uploads", bob's under customers/bob/.
-// Credentials come from the usual AWS places: environment variables, ~/.aws, or the machine's role.
-// The endpoint is a MinIO on this machine, over plain HTTP, which is only safe on loopback. For AWS, leave it out.
-var storage = Storage.S3("uploads", "customers/{user}", endpoint: "http://127.0.0.1:9000");
+// The S3Server sample stands in for S3 here, over plain HTTP, which is only safe on this machine. For AWS, leave out the
+// settings and the endpoint: credentials then come from the usual AWS places.
+var s3 = new S3ClientSettings
+{
+    Credentials = AwsCredentialProviders.Static("SAMPLEALICE", "sample-secret-alice-not-for-real-use"), // From users.json.
+};
+var storage = Storage.S3("uploads", "customers/{user}", s3, endpoint: "http://127.0.0.1:9100");
 var users = StaticUserProvider.FromJsonFile("users.json", storage);
 
 await using var server = FtpServer.Listen(2121, tls, auth: users,
