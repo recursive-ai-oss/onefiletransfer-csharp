@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>$(LibName).Samples.SftpServer</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/OneFileTransfer.Sftp/OneFileTransfer.Sftp.csproj" />
+  </ItemGroup>
+
+  <!-- SFTP over SSH needs OneSsh: build with -p:IncludeSftp=true. Without it this project is empty, so the solution still builds. -->
+  <PropertyGroup Condition="'$(IncludeSftp)' != 'true'">
+    <OutputType>Library</OutputType>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
+    <Compile Remove="**/*.cs" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,16 @@
+{
+  // Sample users, for trying things on one machine. Their password is "sample-password" and the access keys are public:
+  // replace all of them before anyone else can reach the server.
+  "users": [
+    {
+      "name": "alice",
+      "passwordHash": "$pbkdf2-sha256$i=600000$iFVcsJ3bpbeYCx1b1MXJhg$+mCOOhEgvN9pOVMOvB70scBzCjNkKwhRykYdYeljKMY",
+      "accessKeys": [ { "accessKeyId": "SAMPLEALICE", "secretAccessKey": "sample-secret-alice-not-for-real-use" } ]
+    },
+    {
+      "name": "bob",
+      "passwordHash": "$pbkdf2-sha256$i=600000$2wnyjRwx3GBz5nw53IBfnw$LjuNLEm7D3tUV8xbtwBXJEPL8hob8ZZJkadxqhhjvKE",
+      "accessKeys": [ { "accessKeyId": "SAMPLEBOB", "secretAccessKey": "sample-secret-bob-not-for-real-use" } ]
+    }
+  ]
+}

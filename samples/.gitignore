@@ -1,0 +1,8 @@
+# What running the samples makes: certificates, keys and files.
+*.pem
+*.key
+host_key
+host_key.pub
+known_hosts
+files/
+incoming/
