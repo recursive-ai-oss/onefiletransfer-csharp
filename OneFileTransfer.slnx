@@ -20,7 +20,17 @@
     <Project Path="tests/OneFileTransfer.Tests/OneFileTransfer.Tests.csproj" />
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/As2Receive/As2Receive.csproj" />
+    <Project Path="samples/As2Send/As2Send.csproj" />
     <Project Path="samples/AspNetCoreHost/AspNetCoreHost.csproj" />
+    <Project Path="samples/FtpsPull/FtpsPull.csproj" />
+    <Project Path="samples/FtpsServer/FtpsServer.csproj" />
+    <Project Path="samples/RejectUpload/RejectUpload.csproj" />
+    <Project Path="samples/S3Server/S3Server.csproj" />
+    <Project Path="samples/S3StorageServer/S3StorageServer.csproj" />
+    <Project Path="samples/SftpPull/SftpPull.csproj" />
+    <Project Path="samples/SftpServer/SftpServer.csproj" />
+    <Project Path="samples/WebDavServer/WebDavServer.csproj" />
   </Folder>
   <Folder Name="/fuzz/">
     <Project Path="fuzz/OneFileTransfer.Fuzz/OneFileTransfer.Fuzz.csproj" />
