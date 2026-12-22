@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Sftp;
@@ -71,6 +72,24 @@ public sealed class SftpHostKeyTests : IDisposable
         Assert.Throws<InvalidDataException>(() => SftpHostKey.LoadOrCreate(KeyPath));
 
         Assert.Equal(contents, File.ReadAllText(KeyPath));
+    }
+
+    [Fact]
+    public void ADamagedKeyIsNotTakenForAnEncryptedOne()
+    {
+        using (SftpHostKey.LoadOrCreate(KeyPath) as IDisposable)
+        {
+        }
+
+        string pem = File.ReadAllText(KeyPath);
+        PemFields fields = PemEncoding.Find(pem);
+        byte[] content = Convert.FromBase64String(pem[fields.Base64Data]);
+
+        // The two check integers open the private part, after its length. In an unencrypted key they have to be equal.
+        int check = content.AsSpan().LastIndexOf("ecdsa-sha2-nistp256"u8) - 8;
+        content[check] ^= 1;
+        File.WriteAllText(KeyPath, PemEncoding.WriteString(pem[fields.Label], content));
+        Assert.Throws<InvalidDataException>(() => SftpHostKey.Load(KeyPath));
     }
 
     [Fact]

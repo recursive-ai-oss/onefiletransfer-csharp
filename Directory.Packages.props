@@ -2,7 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- OneSsh has no published package yet: building with IncludeSftp needs a package source that has this version. -->
-    <OneSshVersion Condition="'$(OneSshVersion)' == ''">0.1.0-preview.5</OneSshVersion>
+    <OneSshVersion Condition="'$(OneSshVersion)' == ''">0.1.0-preview.6</OneSshVersion>
   </PropertyGroup>
   <ItemGroup>
     <!-- Family libraries, pinned. -->

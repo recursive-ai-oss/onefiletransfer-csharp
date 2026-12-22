@@ -74,7 +74,8 @@ public static class SftpHostKey
         {
             return SshCredential.ReadPrivateKey(contents, passphrase);
         }
-        catch (Exception e) when (e is not (PkcsPasswordException or OutOfMemoryException))
+        // A damaged file that is not encrypted is reported by the parser with the same exception as a missing passphrase.
+        catch (Exception e) when (e is not (PkcsPasswordException { Status: not PkcsStatus.Malformed } or OutOfMemoryException))
         {
             throw NotAKey(path);
         }
