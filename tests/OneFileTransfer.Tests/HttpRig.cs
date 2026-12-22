@@ -187,14 +187,17 @@ internal sealed class RawConnection(TcpClient client) : IDisposable
 
     public async Task SendAsync(string text) => await _stream.WriteAsync(Encoding.Latin1.GetBytes(text));
 
-    /// <summary>Reads until the server closes, or nothing arrives for <paramref name="quiet"/> milliseconds.</summary>
-    public async Task<(string Reply, bool Closed)> ReadAsync(int quiet = 700, string? until = null)
+    /// <summary>
+    /// Reads until the server closes, or nothing arrives for <paramref name="quiet"/> milliseconds. By default that is 700, but
+    /// 10 seconds for the first byte, which on a busy machine can be slow to come.
+    /// </summary>
+    public async Task<(string Reply, bool Closed)> ReadAsync(int? quiet = null, string? until = null)
     {
         var reply = new StringBuilder();
         byte[] buffer = new byte[4096];
         while (until is null || !reply.ToString().Contains(until, StringComparison.Ordinal))
         {
-            using var limit = new CancellationTokenSource(quiet);
+            using var limit = new CancellationTokenSource(quiet ?? (reply.Length == 0 ? 10_000 : 700));
             try
             {
                 int read = await _stream.ReadAsync(buffer, limit.Token);
