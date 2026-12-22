@@ -67,10 +67,10 @@ An upload that is cut off is kept for resume where the storage target can, and d
 
 ### Resume
 
-- While an upload is kept, `SIZE` reports **its** length, even when an older file has the same name. A client that asks for the size and carries on from there then produces the right file. `MLSD` and `MLST` still show the committed file.
-  - The cost: a downloading client also asks for the size, and curl stops at that many bytes and reports success. So after `SIZE` has given a length shorter than the file, `RETR` of it on the same connection gets 450 until the kept upload is finished or dropped (lftp, which would have coped, is refused too: the server cannot tell them apart). Only users with the Write permission are told of kept uploads, so read-only users are not affected.
+- While an upload is kept, `SIZE`, `LIST`, `MLSD` and `MLST` report **its** length, even when an older file has the same name, and listings show a new file that exists only as a kept upload. A client that takes the size from either and carries on from there produces the right file. The listings leave out the time, and `NLST` leaves kept uploads out. Downloading still gives the committed file, and `DELE` drops the kept upload with it. Only users with the Write permission see any of this. After a server restart `SIZE` still finds uploads that the storage target kept, but listings no longer show them.
+  - The cost: a downloading client also asks for the size, and curl stops at that many bytes and reports success. So after `SIZE` has given a length shorter than the file, `RETR` of it on the same connection gets 450 until the kept upload is finished or dropped (lftp, which would have coped, is refused too: the server cannot tell them apart).
 - `APPE` continues a kept upload; so does `REST n` then `STOR` when `n` is its length.
-- Any other `STOR` to the same name, or deleting the file, drops the kept upload. `REST n` with a smaller `n` restarts from the committed file if that holds `n` bytes; a position that neither has gets 550 and changes nothing.
+- Any other `STOR` to the same name, or deleting the file, drops the kept upload. `REST n` then `STOR` with any other `n` above 0 gets 550 and changes nothing: restarting from the committed file then would join its bytes to the rest of the file that was being sent.
 - Without a kept upload, `APPE` appends to the file and `REST n` then `STOR` keeps its first `n` bytes. `REST n` then `RETR` sends from byte `n`.
 
 ## Limits and stopping

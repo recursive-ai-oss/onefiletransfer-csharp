@@ -62,7 +62,7 @@ internal sealed partial class FtpServerConnection
                 await ReplyAsync(250, "Directory removed.").ConfigureAwait(false);
                 break;
             case "DELE":
-                await session.DeleteFileAsync(Resolve(session, argument), _abort).ConfigureAwait(false);
+                await DeleteAsync(session, Resolve(session, argument)).ConfigureAwait(false);
                 await ReplyAsync(250, "File deleted.").ConfigureAwait(false);
                 break;
             case "RNFR":
@@ -189,6 +189,32 @@ internal sealed partial class FtpServerConnection
         await ReplyAsync(350, "Ready for RNTO.").ConfigureAwait(false);
     }
 
+    private async Task DeleteAsync(TransferSession session, VirtualPath path)
+    {
+        try
+        {
+            await session.DeleteFileAsync(path, _abort).ConfigureAwait(false);
+        }
+        catch (PathNotFoundException) when (session.SupportsResume)
+        {
+            // A new file that exists only as a kept upload is listed, so deleting it has to work.
+            if (!await session.DiscardResumableUploadAsync(path, _abort).ConfigureAwait(false))
+            {
+                throw;
+            }
+        }
+    }
+
+    // A client such as FileZilla decides where to resume from the listing, so listings show a kept upload's length (and no time)
+    // to the users who could resume it. The committed file, if any, stays what a download gets.
+    private static async ValueTask<IReadOnlyDictionary<string, long>?> PendingAsync(
+        TransferSession session, VirtualPath directory, CancellationToken cancellationToken) =>
+        session.SupportsResume && session.User.Permissions.HasFlag(Permissions.Write)
+            ? await session.GetPendingResumesAsync(directory, cancellationToken).ConfigureAwait(false)
+            : null;
+
+    private static FileEntry Kept(VirtualPath path, long length) => new(path, FileEntryKind.File, length, null);
+
     private async Task SizeAsync(TransferSession session, string argument)
     {
         VirtualPath path = Resolve(session, argument);
@@ -247,7 +273,18 @@ internal sealed partial class FtpServerConnection
     private async Task MachineStatAsync(TransferSession session, string argument)
     {
         VirtualPath path = session.Resolve(_directory, argument);
-        FileEntry entry = await session.StatAsync(path, _abort).ConfigureAwait(false) ?? throw new PathNotFoundException();
+        FileEntry? entry = await session.StatAsync(path, _abort).ConfigureAwait(false);
+        if (!path.IsRoot && entry is not { IsDirectory: true }
+            && await PendingAsync(session, path.Parent, _abort).ConfigureAwait(false) is { } pending && pending.TryGetValue(path.Name, out long length))
+        {
+            entry = Kept(path, length);
+        }
+
+        if (entry is null)
+        {
+            throw new PathNotFoundException();
+        }
+
         await ReplyAsync(250, "Listing", [ListingFormat.Machine(entry, path.Value, _facts, session.User.Permissions)], "End").ConfigureAwait(false);
     }
 
@@ -644,8 +681,18 @@ internal sealed partial class FtpServerConnection
             // Carry on a kept upload when the client continues exactly where it stopped: APPE, or REST with that length.
             FileUpload? upload = null;
             if (session.SupportsResume && (append || offset > 0)
-                && await session.GetResumeLengthAsync(path, _abort).ConfigureAwait(false) is { } kept && (append || kept == offset))
+                && await session.GetResumeLengthAsync(path, _abort).ConfigureAwait(false) is { } kept)
             {
+                // Any other position comes from a client that has the committed file, or nothing, in mind while it sends
+                // the rest of the cut upload: restarting from the committed file would join old data to new.
+                if (!append && offset != kept)
+                {
+                    await ReplyAsync(550, string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"An upload of this file was cut after {kept} bytes: resume there, or send the whole file.")).ConfigureAwait(false);
+                    return;
+                }
+
                 upload = await session.ResumeUploadAsync(path, cancellationToken: _abort).ConfigureAwait(false);
             }
 
@@ -794,19 +841,45 @@ internal sealed partial class FtpServerConnection
                     first = file;
                 }
 
+                // NLST names what can be fetched, so it leaves kept uploads out.
+                IReadOnlyDictionary<string, long>? pending = entries is not null && verb != "NLST"
+                    ? await PendingAsync(session, path, _abort).ConfigureAwait(false)
+                    : null;
+                var shown = new HashSet<string>(StringComparer.Ordinal);
+
                 await SendAsync(channel, async (data, cancellationToken) =>
                 {
                     var text = new StringBuilder();
                     for (FileEntry? entry = first; entry is not null;)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (pending is not null && !entry.IsDirectory && pending.TryGetValue(entry.Name, out long length))
+                        {
+                            shown.Add(entry.Name);
+                            entry = Kept(entry.Path, length);
+                        }
+
                         text.Append(Format(entry)).Append("\r\n");
                         entry = entries is not null && await entries.MoveNextAsync().ConfigureAwait(false) ? entries.Current : null;
-                        if (text.Length >= TransferBufferBytes || entry is null)
+                        if (text.Length >= TransferBufferBytes)
                         {
                             await data.WriteAsync(Encoding.UTF8.GetBytes(text.ToString())).ConfigureAwait(false);
                             text.Clear();
                         }
+                    }
+
+                    // New files that so far exist only as kept uploads.
+                    foreach ((string name, long length) in pending ?? new Dictionary<string, long>())
+                    {
+                        if (!shown.Contains(name))
+                        {
+                            text.Append(Format(Kept(path.Append(name), length))).Append("\r\n");
+                        }
+                    }
+
+                    if (text.Length > 0)
+                    {
+                        await data.WriteAsync(Encoding.UTF8.GetBytes(text.ToString())).ConfigureAwait(false);
                     }
                 }).ConfigureAwait(false);
             }

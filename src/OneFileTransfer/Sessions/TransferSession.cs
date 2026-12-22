@@ -212,6 +212,55 @@ public sealed partial class TransferSession : IAsyncDisposable
     }
 
     /// <summary>
+    /// The kept uploads of files directly in a directory, by name, with the bytes each holds: what a listing shows a client that
+    /// decides from it where to resume. Only uploads kept since this host started are known; <see cref="GetResumeLengthAsync"/>
+    /// also finds older ones that the storage target kept. Needs <see cref="Permissions.Write"/>.
+    /// </summary>
+    public async ValueTask<IReadOnlyDictionary<string, long>> GetPendingResumesAsync(VirtualPath directory, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Write, AuditAction.Upload, directory);
+        var lengths = new Dictionary<string, long>(StringComparer.Ordinal);
+        if (Store is not IResumableFileStore store)
+        {
+            return lengths;
+        }
+
+        VirtualPath parent = StorePath(directory);
+        VirtualPath[] kept;
+        lock (Ledger.SyncRoot)
+        {
+            kept = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Where(Ledger.Suspended.Keys, path => path.Parent == parent));
+        }
+
+        foreach (VirtualPath path in kept)
+        {
+            if (await StoreCallAsync(() => store.GetSuspendedLengthAsync(path, cancellationToken), AuditAction.Upload, directory).ConfigureAwait(false) is { } length)
+            {
+                lengths.Add(path.Name, length);
+            }
+        }
+
+        return lengths;
+    }
+
+    /// <summary>
+    /// Drops the kept upload of a path, leaving any committed file as it is; false when there is none. Needs
+    /// <see cref="Permissions.Delete"/>.
+    /// </summary>
+    public async ValueTask<bool> DiscardResumableUploadAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Delete, AuditAction.Delete, path);
+        if (Store is not IResumableFileStore store
+            || await StoreCallAsync(() => store.GetSuspendedLengthAsync(StorePath(path), cancellationToken), AuditAction.Delete, path).ConfigureAwait(false) is null)
+        {
+            return false;
+        }
+
+        await DiscardSuspendedAsync(StorePath(path), cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
     /// Continues a suspended upload, or returns null. Carry on from <see cref="FileUpload.Length"/>. Needs
     /// <see cref="Permissions.Write"/>.
     /// </summary>
