@@ -64,7 +64,7 @@ public sealed class PasswordFileUserProvider : IUserAuthenticator, IAccessKeyPro
     /// </summary>
     public Action<Exception>? OnReloadFailed { get; init; }
 
-    /// <summary>The clock a file's age is measured against.</summary>
+    /// <summary>The clock for the file's age, certificate dates and key expiry.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     /// <summary>Why the file as it is now is not in force, or null when the last read succeeded.</summary>
@@ -93,7 +93,8 @@ public sealed class PasswordFileUserProvider : IUserAuthenticator, IAccessKeyPro
     {
         ArgumentNullException.ThrowIfNull(credential);
         cancellationToken.ThrowIfCancellationRequested();
-        return new(credential is PasswordCredential password ? Current().Authenticate(password, WorkDone) : null);
+        ArgumentNullException.ThrowIfNull(connection);
+        return new(Current().Authenticate(credential, connection, TimeProvider, WorkDone));
     }
 
     /// <inheritdoc/>

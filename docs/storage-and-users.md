@@ -20,7 +20,7 @@ Rename needs Write and Delete. Copy needs Read and Write, plus CreateDirectory f
 
 ## Authentication
 
-Nothing is reachable without an authentication provider. A provider receives a password, an SSH public key whose possession the protocol has already verified, or a TLS client certificate, and returns a user or nothing. Schemes that sign requests (SigV4) look up an access key, which returns the secret and the user; the protocol verifies the signature and reports the verdict. An access-key login that ends without a verdict counts as a failure. The built-in providers, password hashes and file formats are in [Users and passwords](users-and-passwords.md).
+Nothing is reachable without an authentication provider. A provider receives a password, an SSH public key whose possession the protocol has already verified, or a TLS client certificate, and returns a user or nothing. Schemes that sign requests (SigV4) look up an access key, which returns the secret and the user; the protocol verifies the signature and reports the verdict. An access-key login that ends without a verdict counts as a failure. The built-in providers, password hashes, keys, certificates and file formats are in [Users, passwords, keys and certificates](users-and-passwords.md).
 
 ## Storage targets
 
