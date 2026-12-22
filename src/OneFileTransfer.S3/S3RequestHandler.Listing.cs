@@ -73,7 +73,7 @@ public sealed partial class S3RequestHandler
             throw S3Error.Of("BucketAlreadyExists", 409, "The requested bucket name is not available.");
         }
 
-        request.Exchange.ResponseHeaders["Location"] = "/" + request.Bucket;
+        request.Exchange.ResponseHeaders["Location"] = _pathBase + "/" + request.Bucket;
     }
 
     // The naming rules of general purpose buckets (Amazon S3 User Guide, "Bucket naming rules"), for the ones made here.

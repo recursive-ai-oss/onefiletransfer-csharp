@@ -328,6 +328,7 @@ var gcs = new GcsClient(new GcsClientSettings
 Require((await gcs.ListObjectsAsync("bucket")).Items.Single().Key == "a b", "gcs listing");
 Require((await gcs.PutObjectAsync("bucket", "a b", new byte[] { 1 }, new GcsPutOptions { Metadata = new Dictionary<string, string> { ["k"] = "v" } })).Generation == 2, "gcs insert");
 Require((await gcs.SignUrlAsync(HttpMethod.Get, "bucket", "a b", TimeSpan.FromMinutes(1))).Query.Contains("X-Goog-Signature="), "gcs signed url");
+Require(await AspNetCoreSmoke.RunAsync(), "asp.net core round trip");
 Console.WriteLine("ok");
 return 0;
 

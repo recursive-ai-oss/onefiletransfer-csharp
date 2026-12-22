@@ -206,7 +206,7 @@ public sealed partial class S3RequestHandler
         await PublishedAsync(request, path, entry, kept, tag).ConfigureAwait(false);
         await ReplyAsync(request.Exchange, S3Xml.Write("CompleteMultipartUploadResult", writer =>
         {
-            writer.Element("Location", "/" + request.Bucket + "/" + AwsSignatureV4.UriEncode(request.Key, encodeSlash: false));
+            writer.Element("Location", _pathBase + "/" + request.Bucket + "/" + AwsSignatureV4.UriEncode(request.Key, encodeSlash: false));
             writer.Element("Bucket", request.Bucket);
             writer.Element("Key", request.Key);
             writer.Element("ETag", "\"" + (tag ?? _tags.Of(request.Session.User, entry)) + "\"");

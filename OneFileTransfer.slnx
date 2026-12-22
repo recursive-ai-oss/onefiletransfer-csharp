@@ -10,6 +10,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AotSmoke/OneFileTransfer.AotSmoke.csproj" />
+    <Project Path="tests/OneFileTransfer.AspNetCore.Tests/OneFileTransfer.AspNetCore.Tests.csproj" />
     <Project Path="tests/Interop/Ftp/OneFileTransfer.Interop.Ftp.csproj" />
     <Project Path="tests/Interop/As2Host/As2Host.csproj" />
     <Project Path="tests/Interop/S3/OneFileTransfer.Interop.S3.csproj" />
@@ -17,6 +18,9 @@
     <Project Path="tests/Interop/Vsftpd/OneFileTransfer.Interop.Vsftpd.csproj" />
     <Project Path="tests/Interop/WebDav/OneFileTransfer.Interop.WebDav.csproj" />
     <Project Path="tests/OneFileTransfer.Tests/OneFileTransfer.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/AspNetCoreHost/AspNetCoreHost.csproj" />
   </Folder>
   <Folder Name="/fuzz/">
     <Project Path="fuzz/OneFileTransfer.Fuzz/OneFileTransfer.Fuzz.csproj" />

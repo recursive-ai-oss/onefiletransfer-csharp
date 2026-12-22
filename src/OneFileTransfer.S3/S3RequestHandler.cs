@@ -20,6 +20,7 @@ public sealed partial class S3RequestHandler
 
     private readonly S3ServerSettings _settings;
     private readonly ContentTags _tags;
+    private readonly string _pathBase;
     private readonly KeyLocks _keyLocks = new();
 
     /// <summary>Creates a handler.</summary>
@@ -31,6 +32,13 @@ public sealed partial class S3RequestHandler
         ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxClockSkew, TimeSpan.Zero, nameof(settings));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxRequestDocumentBytes, nameof(settings));
         ArgumentException.ThrowIfNullOrEmpty(settings.Region, nameof(settings));
+        ArgumentNullException.ThrowIfNull(settings.PathBase, nameof(settings));
+        _pathBase = settings.PathBase.TrimEnd('/');
+        if (_pathBase.Length != 0 && _pathBase[0] != '/')
+        {
+            throw new ArgumentException("PathBase starts with a slash.", nameof(settings));
+        }
+
         _settings = settings;
         _tags = new ContentTags(settings.ContentTagCacheEntries);
     }
@@ -97,6 +105,17 @@ public sealed partial class S3RequestHandler
         if (path.Length == 0 || path[0] != '/')
         {
             throw S3Error.InvalidRequest("The request target must be a path.");
+        }
+
+        if (_pathBase.Length != 0)
+        {
+            // The signature covers the whole path, so only the addressing below sees it without the base.
+            if (!path.StartsWith(_pathBase, StringComparison.Ordinal) || (path.Length > _pathBase.Length && path[_pathBase.Length] != '/'))
+            {
+                throw S3Error.InvalidRequest("The request is outside the path this server is mounted under.");
+            }
+
+            path = path.Length == _pathBase.Length ? "/" : path[_pathBase.Length..];
         }
 
         path = path[1..];
