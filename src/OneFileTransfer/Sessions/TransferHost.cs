@@ -40,6 +40,9 @@ public sealed class TransferHost
 {
     private const int MaxAuditTextLength = 4096;
 
+    // Two targets on one local directory, in this host or another, count its bytes once.
+    private static readonly ConcurrentDictionary<(string Directory, VirtualPath Root), UsageLedger> LocalLedgers = new();
+
     private readonly TransferHostSettings _settings;
     private readonly IAccessKeyProvider? _accessKeys;
     private readonly LoginThrottle _throttle;
@@ -254,7 +257,11 @@ public sealed class TransferHost
     }
 
     internal UsageLedger LedgerFor(User user) =>
-        _ledgers.GetValue(user.Store, static _ => new ConcurrentDictionary<VirtualPath, UsageLedger>()).GetOrAdd(user.Root, static _ => new UsageLedger());
+        user.Store is LocalFileStore local
+            ? LocalLedgers.GetOrAdd(
+                (OperatingSystem.IsWindows() ? local.RootDirectory.ToUpperInvariant() : local.RootDirectory, user.Root),
+                static _ => new UsageLedger())
+            : _ledgers.GetValue(user.Store, static _ => new ConcurrentDictionary<VirtualPath, UsageLedger>()).GetOrAdd(user.Root, static _ => new UsageLedger());
 
     internal async ValueTask NotifyAsync<T>(Func<T, CancellationToken, ValueTask>? handler, T notification)
         where T : TransferEvent
