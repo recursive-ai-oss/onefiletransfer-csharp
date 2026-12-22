@@ -81,7 +81,7 @@ internal static class DesktopShare
                     field.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
                         ? $"{field.Key}: {field.Value.Split(' ')[0]} (not recorded)"
                         : $"{field.Key}: {field.Value}"));
-                string line = $"{DateTime.UtcNow:HH:mm:ss.fff} {exchange.Method} {exchange.Target.Raw}";
+                string line = $"{DateTime.UtcNow:HH:mm:ss.fff} #{exchange.RemoteEndPoint?.Port} {exchange.Method} {exchange.Target.Raw}";
                 try
                 {
                     await handler.HandleAsync(open ? new LoggedIn(exchange, injected) : exchange);

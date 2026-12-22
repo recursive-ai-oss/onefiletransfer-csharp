@@ -76,6 +76,18 @@ public sealed class TransferHost
     public IDisposable OpenConnection(TransferConnection connection)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        if (TryOpenConnection(connection) is { } lease)
+        {
+            return lease;
+        }
+
+        Audit(connection, AuditAction.Connect, AuditOutcome.Denied, null, detail: "too many connections");
+        throw new LimitExceededException("Too many connections.");
+    }
+
+    // Null when a limit is reached, for a server that may be able to make room and try again.
+    internal IDisposable? TryOpenConnection(TransferConnection connection)
+    {
         string? address = connection.RemoteEndPoint is { } remote ? LoginThrottle.AddressKey(remote.Address) : null;
         bool admitted;
         lock (_lock)
@@ -94,8 +106,7 @@ public sealed class TransferHost
 
         if (!admitted)
         {
-            Audit(connection, AuditAction.Connect, AuditOutcome.Denied, null, detail: "too many connections");
-            throw new LimitExceededException("Too many connections.");
+            return null;
         }
 
         return new Lease(() =>

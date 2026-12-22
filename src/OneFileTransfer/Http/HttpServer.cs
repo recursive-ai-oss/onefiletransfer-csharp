@@ -52,6 +52,7 @@ public sealed class HttpServer : IAsyncDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly CancellationTokenSource _abort = new();
     private readonly Lock _lock = new();
+    private long _idleStamp;
     private Task _accepting = Task.CompletedTask;
     private Task? _stopped;
 
@@ -163,6 +164,46 @@ public sealed class HttpServer : IAsyncDisposable
         await Task.WhenAll(_connections.Values).ConfigureAwait(false);
     }
 
+    // Some clients, the Windows WebDAV client among them, open a new connection for most requests and leave the old ones
+    // open. At a connection limit, the one that has waited longest for its next request from the same address makes way
+    // (RFC 9112 section 9.5 lets a server close an idle connection at any time).
+    private bool CloseOldestIdle(IPEndPoint? remote)
+    {
+        if (remote is null)
+        {
+            return false;
+        }
+
+        string address = LoginThrottle.AddressKey(remote.Address);
+        while (true)
+        {
+            Http1Connection? oldest = null;
+            long since = long.MaxValue;
+            foreach (Http1Connection connection in _connections.Keys)
+            {
+                if (connection.IdleSince is var idle and not 0 && idle < since
+                    && LoginThrottle.AddressKey(connection.RemoteEndPoint!.Address) == address)
+                {
+                    (oldest, since) = (connection, idle);
+                }
+            }
+
+            if (oldest is null)
+            {
+                return false;
+            }
+
+            // False when a request arrived on it meanwhile: look again.
+            if (oldest.TryCloseIdle())
+            {
+                return true;
+            }
+        }
+    }
+
+    // The order in which connections fell idle.
+    internal long NextIdleStamp() => Interlocked.Increment(ref _idleStamp);
+
     private async Task AcceptAsync()
     {
         while (!_stopping.IsCancellationRequested)
@@ -193,7 +234,10 @@ public sealed class HttpServer : IAsyncDisposable
             try
             {
                 var remote = (IPEndPoint?)socket.RemoteEndPoint;
-                lease = Settings.Host.OpenConnection(new TransferConnection(Settings.Protocol, remote, Settings.Tls is not null));
+                var peer = new TransferConnection(Settings.Protocol, remote, Settings.Tls is not null);
+                lease = Settings.Host.TryOpenConnection(peer)
+                    ?? (CloseOldestIdle(remote) ? Settings.Host.TryOpenConnection(peer) : null)
+                    ?? Settings.Host.OpenConnection(peer); // Audits the refusal and throws.
                 var connection = new Http1Connection(this, socket, lease, remote);
 
                 // Listed before it runs, so that it cannot finish before it is listed.

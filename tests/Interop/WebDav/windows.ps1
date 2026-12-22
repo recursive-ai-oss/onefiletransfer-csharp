@@ -102,7 +102,12 @@ try {
         Rename-Item -LiteralPath "$drive\$folder" -NewName $moved
         @(Get-ChildItem -LiteralPath (Join-Path $data $moved)).Count -eq $names.Count -and -not (Test-Path -LiteralPath (Join-Path $data $folder))
     }
-    Check 'delete the directory with its files' { Remove-Item -LiteralPath "$drive\$moved" -Recurse -Force; -not (Test-Path -LiteralPath (Join-Path $data $moved)) }
+    # One file at a time and then the empty directory: nothing is ever deleted recursively through the mapped drive.
+    Check 'delete the files and then the empty directory' {
+        foreach ($name in $names) { [IO.File]::Delete("$drive\$moved\$name") }
+        [IO.Directory]::Delete("$drive\$moved")
+        -not (Test-Path -LiteralPath (Join-Path $data $moved))
+    }
 
     # Beyond the client's default FileSizeLimitInBytes of 50,000,000.
     $large = Join-Path $local 'large.bin'
