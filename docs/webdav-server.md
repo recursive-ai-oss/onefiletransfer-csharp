@@ -115,6 +115,10 @@ The tests replay the save sequences these clients are publicly described as maki
 by URL (`LOCK`, `GET`, refresh, `PUT`, `UNLOCK`) and Word on a mapped drive (temporary file and renames). They are
 reconstructions, not captures. Still to be driven on the real systems, over HTTPS with a trusted certificate:
 
+For the Windows client, `tests/Interop/WebDav/windows.ps1` runs the file operations against a loopback share that records
+each request (`--desktop`). It has not yet been run through the Windows client: that starts the WebClient service, which
+an account without administrator rights can cause to start but cannot stop again.
+
 - **Windows Explorer** (the WebClient service): map a drive; browse a folder of several thousand files; copy in small,
   empty and over-50 MB files (`FileSizeLimitInBytes` defaults to 50 MB, `FileAttributesLimitInBytes` bounds a listing);
   rename, move, delete, make folders; check file times; sign in with a password holding non-ASCII characters, including
