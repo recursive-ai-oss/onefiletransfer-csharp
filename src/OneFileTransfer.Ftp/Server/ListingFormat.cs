@@ -18,9 +18,6 @@ internal enum MlsdFacts
 /// <summary>The lines of <c>LIST</c>, <c>MLSD</c> and <c>MLST</c>.</summary>
 internal static class ListingFormat
 {
-    /// <summary>The <c>time-val</c> of RFC 3659 section 2.3, in UTC.</summary>
-    public const string TimeFormat = "yyyyMMddHHmmss";
-
     /// <summary>
     /// A line in the shape of <c>ls -l</c>, which no document specifies but FTP clients parse. Owner, group and mode are
     /// placeholders; times are UTC, with the year instead of the time of day when older than half a year.
@@ -50,7 +47,7 @@ internal static class ListingFormat
 
         if (facts.HasFlag(MlsdFacts.Modify) && entry.LastModified is { } modified)
         {
-            line.Append(CultureInfo.InvariantCulture, $"modify={modified.ToUniversalTime().ToString(TimeFormat, CultureInfo.InvariantCulture)};");
+            line.Append(CultureInfo.InvariantCulture, $"modify={modified.ToUniversalTime().ToString(FtpWire.TimeFormat, CultureInfo.InvariantCulture)};");
         }
 
         if (facts.HasFlag(MlsdFacts.Perm))

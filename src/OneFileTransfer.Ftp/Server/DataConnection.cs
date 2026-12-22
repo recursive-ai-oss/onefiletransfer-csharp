@@ -263,7 +263,7 @@ internal sealed class DataChannel : IDisposable
         while (true)
         {
             Socket socket = await _listener.AcceptAsync(cancellationToken).ConfigureAwait(false);
-            if (socket.RemoteEndPoint is IPEndPoint remote && Normalize(remote.Address).Equals(_peer))
+            if (socket.RemoteEndPoint is IPEndPoint remote && FtpWire.Unmap(remote.Address).Equals(_peer))
             {
                 return socket;
             }
@@ -274,6 +274,4 @@ internal sealed class DataChannel : IDisposable
     }
 
     public void Dispose() => _listener?.Dispose();
-
-    public static IPAddress Normalize(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 }

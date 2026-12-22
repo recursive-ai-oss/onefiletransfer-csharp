@@ -267,6 +267,7 @@ await using (S3Server s3Server = S3Server.Listen(0, tls: null, keyUsers, address
     await body.CopyToAsync(received);
     Require(received.ToArray().SequenceEqual(new byte[] { 1, 2, 3 }), "s3 server round trip");
 }
+Require(await FtpSmoke.RunAsync(), "ftp round trip");
 
 // The S3 client: signing and reading a listing, answered without a network.
 var s3 = new S3Client(new S3ClientSettings

@@ -18,6 +18,13 @@ using RecursiveAI.OneFileTransfer.Users;
 // --memory moves that much each way through a store that keeps nothing and reports the process's peak resident memory.
 // Client output is kept under the work directory. All credentials and certificates are made for the run.
 
+// --story runs the release story instead (see ReleaseStory.cs): configured users on local disk and S3, curl, and our
+// client pulling from vsftpd.
+if (args.Contains("--story"))
+{
+    return await ReleaseStory.RunAsync(args);
+}
+
 string Option(string name, string fallback) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : fallback;
 
 string curl = Option("--curl", "curl");
