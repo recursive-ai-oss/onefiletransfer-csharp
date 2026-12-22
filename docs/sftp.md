@@ -146,13 +146,51 @@ exception, for example by the pre-commit hook, is sent as the status.
 
 ## Client
 
-`SftpClient` covers listing, stat, rename, delete, directories, attributes, free space, and streamed upload and download
-with resume, including whole directories. Reads and writes are pipelined; a transfer holds at most
-`MaxPendingRequests` blocks. A file download arrives in `<name>.partial` and is renamed when complete. A file upload
-that fails locally is not closed, so that the server does not publish part of a file.
+`SftpClient` covers listing, one entry, rename, delete, directories, attributes, free space, and streamed transfers of
+files and whole directories with resume. Its local side is the one every client in this library uses
+(`RecursiveAI.OneFileTransfer.Clients`): a stream, a local file or a storage target, with the same method names, commit
+rules and results as the [FTP client](ftp-client.md). It differs where the protocol or the connection does:
 
-Everything a server says is untrusted: reply sizes and listing sizes are bounded, names that are not single names are
-refused, and a directory download skips links and never writes outside its target.
+| | SFTP client |
+|---|---|
+| Connection | a pair of streams that are already logged in. The `Storage` overloads need `SftpClientSettings.UserName` |
+| Concurrency | calls may run concurrently; requests are multiplexed on the one connection |
+| Recursive transfers | one file at a time, each pipelined; no extra connections |
+| Rename | never replaces unless `overwrite` is asked for, which needs `posix-rename@openssh.com` |
+| Listed entries | carry the POSIX mode bits |
+| End of an upload | every write and the close are acknowledged, so the size is not asked for afterwards |
+
+Reads and writes are pipelined; a transfer holds at most `MaxPendingRequests` blocks.
+
+A download is committed only when the server has signalled the end of the file and, where it gave a size, that many bytes
+arrived. A broken one leaves nothing in a storage target and no local file, unless partial downloads are kept.
+
+An upload looks at its source before touching the remote file. If the source fails, changes length or the call is
+cancelled, the remote file is not closed, so that a server which publishes on close takes nothing; a server which writes
+in place, as OpenSSH's does, keeps what arrived.
+
+Resuming an upload asks for the remote length and writes from there without truncating; a remote file longer than the
+source is replaced. Where the server already has every byte, one empty write and the close are still sent. Resuming a
+download continues a kept partial copy, and starts again if that is longer than the remote file.
+
+Failures are the library's typed errors with the SFTP status code. Version 3 has no status for "already exists", so when
+making a directory or renaming fails generally, the client looks whether something is at the target and reports a
+conflict if so. A lost connection is a protocol error.
+
+Everything a server says is untrusted: reply, listing and download sizes are bounded; a listed name that holds a slash or
+a control character, or is not valid UTF-8, fails the listing; a name going to a storage target or local directory must
+also pass the [path rules](paths.md), and a recursive download checks every name before it writes anything.
+
+| Setting of `SftpClientSettings` | Default |
+|---|---|
+| `MaxPendingRequests` | 32 |
+| `BlockBytes` | 64 KiB, or 32 KiB with a server that states no limit |
+| `MaxReplyBytes` | 1 MiB |
+| `MaxListingEntries`, `MaxListingBytes` | 100 000, 32 MiB |
+| `MaxFileBytes` | 16 GiB |
+| `MaxDirectoryDepth` | 32 |
+
+The client sets no timeouts of its own: cancel the call, or dispose the client, to give up on a server that is silent.
 
 ## Interoperability checks
 
