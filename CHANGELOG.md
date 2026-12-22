@@ -22,3 +22,4 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Multipart uploads on the local disk target, kept across restarts. Paging through a large local directory reads it once.
 - AS2 server (`As2Server.Listen`) and client: received files land in the mapped user's storage, synchronous and delayed receipts, bounded resending under the same Message-ID, and detection of messages received twice.
 - The SFTP client transfers to and from storage targets, local files and streams with the same methods and results as the FTP client; downloads land only when complete.
+- S3-compatible server (`S3Server.Listen`): objects, multipart, copy, listings, ranges and conditional requests over any storage target, with Signature Version 4 headers, presigned URLs, chunked payloads and checksums.
