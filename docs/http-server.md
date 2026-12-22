@@ -82,6 +82,25 @@ peer and the platform's reason (see [events](events-and-commits.md#audit)). A cl
 shows up only if it does so during the handshake. Clients that check afterwards, curl 8.18.0 and .NET's `SslStream` on
 Linux among them, finish the handshake and close, which the server cannot tell from a client with nothing to ask.
 
+## A certificate for trying things out
+
+```csharp
+using var tls = new TlsSettings(SelfSignedCertificate.LoadOrCreate("server.pem", "server.key"));
+```
+
+`SelfSignedCertificate.LoadOrCreate` reads the two PEM files, and makes them first if neither is there: a self-signed RSA 2048 certificate for `localhost`, `127.0.0.1` and `::1` (or for the names given), valid for a year, with a key file only its owner can read. It never writes to a file that exists. One file without the other, files that are not a pair, and on Unix a key others can get at, are errors. After a year, delete both.
+
+It is for trying things out and for private networks whose clients you set up. No client trusts the certificate until it is given `server.pem`, never the key:
+
+| Client | How |
+|---|---|
+| curl | `--cacert server.pem` |
+| aws cli | `--ca-bundle server.pem` |
+| the FTP client here | `FtpClientSettings.TrustedRoots` |
+| a desktop | add `server.pem` to the system's trusted certificates, or accept it when asked |
+
+Telling a client to accept any certificate instead lets anyone on the path impersonate the server.
+
 ## TLS certificates on Windows
 
 This applies to every protocol that uses `TlsSettings`.

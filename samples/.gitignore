@@ -3,6 +3,6 @@
 *.key
 host_key
 host_key.pub
-known_hosts
+known_hosts*
 files/
 incoming/

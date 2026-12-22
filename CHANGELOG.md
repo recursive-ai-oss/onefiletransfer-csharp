@@ -6,6 +6,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- `SelfSignedCertificate.LoadOrCreate` makes and reuses a self-signed certificate for trying servers out; every sample now starts with one command.
 - Server safeguards an operator can see and set: failed TLS handshakes and refused FTP data connections in the audit records, a minimum response rate on the HTTP server, and cancellation of HTTP requests whose client has gone.
 - The one-line servers take `onUpload` as `(user, path, stream)` and a `preCommit` hook; each server has `RunAsync`, which stops it on Ctrl+C or `SIGTERM`.
 - `SftpServer.Listen` can keep its host key in a file, made on first use; AS2 identities and partners load from PEM files, and `As2Server.Listen` can take a storage target in place of users.

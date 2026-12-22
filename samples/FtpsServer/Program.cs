@@ -5,7 +5,8 @@ using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 
 // Run from the samples folder: the files named here are relative to it.
-using var tls = TlsSettings.FromPemFiles("server.pem", "server.key");
+// A self-signed certificate, made in server.pem and server.key on the first run. Clients have to be told to trust server.pem.
+using var tls = new TlsSettings(SelfSignedCertificate.LoadOrCreate("server.pem", "server.key"));
 
 // Each user in users.json gets a folder of their own: files/<name>.
 var users = StaticUserProvider.FromJsonFile("users.json", Storage.Local("files"));

@@ -5,7 +5,8 @@ using RecursiveAI.OneFileTransfer.Ftp;
 using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 
-using var tls = TlsSettings.FromPemFiles("server.pem", "server.key");
+// A self-signed certificate, made in server.pem and server.key on the first run. Clients have to be told to trust server.pem.
+using var tls = new TlsSettings(SelfSignedCertificate.LoadOrCreate("server.pem", "server.key"));
 var users = StaticUserProvider.FromJsonFile("users.json", Storage.Local("files"));
 
 await using var server = FtpServer.Listen(2121, tls, auth: users,

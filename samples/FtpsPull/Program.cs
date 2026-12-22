@@ -1,4 +1,4 @@
-// Fetches a partner's outbox over FTPS. Try it against the FtpsServer sample.
+// Fetches a partner's outbox over FTPS. Try it against the FtpsServer sample, which makes server.pem.
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Ftp;
