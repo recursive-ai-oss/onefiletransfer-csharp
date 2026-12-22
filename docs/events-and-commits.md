@@ -56,10 +56,21 @@ whether that was every byte of the file (`IsWholeFile`), and how many bytes were
 An SFTP client reads at any offset, in any order, so `IsWholeFile` means that every byte was asked for at least once, however
 the reads were ordered, and `Range` may have gaps inside it. A client that splits a file over several handles raises the event
 only for the one that reached the end, which is not the whole file. A handle tracks up to 4096 separate pieces; past that the
-download is not reported as whole. Data the server copies from an open handle for a `copy-data` request is counted like data
-sent.
+download is not reported as whole. Data the server copies for itself for a `copy-data` request is not a download and is not
+counted.
 
 A copy raises no event. Handlers are awaited before the peer gets its reply. A handler that fails does not undo or fail the action; the error is reported to the application.
+
+## Errors in callbacks
+
+An exception thrown by an event handler, the pre-commit hook, the authenticator or the audit sink goes to
+`TransferEvents.OnHandlerError`; the one-line `Listen` methods take it as `onError`, which also receives storage failures of the
+S3, WebDAV and AS2 servers. A failing hook still refuses the upload, and a failing authenticator still refuses the login.
+
+With no handler, the exception's type and stack trace are written to standard error, so that a bug in a callback does not go
+unnoticed. The message is left out: it can quote file contents or credentials. A handler given by the application gets the
+whole exception and should take the same care. To silence the default, pass one that does nothing. Hosted in ASP.NET Core,
+these go to `ILogger` and not to standard error.
 
 ## Audit
 

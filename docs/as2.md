@@ -132,7 +132,7 @@ A profile that does not require signatures gives the files of anyone who can rea
 Attachments go to `InboundDirectory` below the user's root (the root by default) through the user's session, so permissions, quota, the pre-commit hook and the upload event apply to each file.
 
 - A file name holding `/` or `\`, or one the virtual file system refuses (`..`, device names, `:` and so on), refuses the whole message. An attachment without a name is stored as `as2-` followed by the safe characters of the Message-ID.
-- Nothing is replaced by default: a taken name becomes `name (2).ext`, then `(3)`. With `OverwriteExisting`, a file replaces an earlier one, but two attachments of one message never replace each other.
+- Nothing is replaced by default: a taken name becomes `name (2).ext`, then `(3)`. With `OverwriteExisting`, and for a partner whose user has the Overwrite permission, a file replaces an earlier one (without it both are kept), but two attachments of one message never replace each other.
 - A positive receipt is built only after every file is committed. A refusal by permission, quota or the pre-commit hook, and a storage failure, give `processed/error: unexpected-processing-error` and leave no file of the message.
 - Several attachments are stored together or not at all: each is written and passes the pre-commit hook before any is published, and if publishing one fails the ones published are removed; upload events are raised only once all are in place. The stores have no transaction across files, so another reader can see a file that is then removed, and a crash in between leaves it. With `OverwriteExisting`, a file that replaced an earlier one stays.
 

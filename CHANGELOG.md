@@ -6,6 +6,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- `Permissions.Overwrite`: replacing a file needs it on every protocol, so a user without it can add files and never replace one.
+- Every `Listen` takes `onError`; without a handler, errors in callbacks are written to standard error without their messages.
+- The S3 client takes its region from the AWS profile when nothing else names one.
+- An FTP resume is refused where the storage target cannot vouch for the position, so that old data is never joined to new.
 - Server safeguards an operator can see and set: failed TLS handshakes and refused FTP data connections in the audit records, a minimum response rate on the HTTP server, and cancellation of HTTP requests whose client has gone.
 - The one-line servers take `onUpload` as `(user, path, stream)` and a `preCommit` hook; each server has `RunAsync`, which stops it on Ctrl+C or `SIGTERM`.
 - `SftpServer.Listen` can keep its host key in a file, made on first use; AS2 identities and partners load from PEM files, and `As2Server.Listen` can take a storage target in place of users.

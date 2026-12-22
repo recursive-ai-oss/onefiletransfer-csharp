@@ -46,6 +46,10 @@ never names anything above the user's root.
 The session checks each operation. `COPY` needs read and write, `MOVE` write and delete, replacing a collection delete,
 `LOCK` and `PROPPATCH` write. A user without list can read and write known files but not list a collection.
 
+`PUT` onto an existing file, and `COPY` or `MOVE` onto anything that exists, also need Overwrite. One exception: an empty file
+can be filled by a user who holds a lock on it and sends its token, because some desktop clients create a file empty, lock it
+and then send the content. A client that fills an empty file without a lock is refused.
+
 ## Locks
 
 - Locks are held in memory by the handler, keyed by the storage target and the path in it, so users who share files share
