@@ -259,6 +259,8 @@ public sealed class SftpServer : IAsyncDisposable
     // open for the idle timeout, or when the server is stopping and there is nothing left to finish.
     private sealed class Connection : IDisposable
     {
+        private static readonly TimeSpan LongestTimer = TimeSpan.FromDays(30);
+
         private readonly Lock _lock = new();
         private readonly CancellationTokenSource _closing;
         private readonly List<Login> _logins = [];
@@ -346,6 +348,12 @@ public sealed class SftpServer : IAsyncDisposable
 
         private void CloseAfter(TimeSpan delay)
         {
+            // A timer takes at most about seven weeks.
+            if (delay > LongestTimer)
+            {
+                delay = LongestTimer;
+            }
+
             try
             {
                 _closing.CancelAfter(delay);

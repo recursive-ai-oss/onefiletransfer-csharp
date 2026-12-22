@@ -272,21 +272,7 @@ public sealed class SftpSshTests
         await connection.DisposeAsync();
 
         // With one connection and one session allowed, a login works only once both have been given back.
-        SftpClient? again = null;
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        while (again is null)
-        {
-            try
-            {
-                again = await rig.ConnectAsync();
-            }
-            catch (Exception) when (clock.Elapsed < TimeSpan.FromSeconds(10))
-            {
-                await Task.Delay(50);
-            }
-        }
-
-        await again.DisposeAsync();
+        await SshRig.EventuallyAsync(() => rig.TryConnect(), "the connection and the session to be free");
         await Task.Delay(100);
         await AssertNothingCommittedAsync(rig);
     }
@@ -301,20 +287,7 @@ public sealed class SftpSshTests
         await killed.DisposeAsync();
 
         SftpClient? next = null;
-        await SshRig.EventuallyAsync(
-            () =>
-            {
-                try
-                {
-                    next = rig.ConnectAsync().GetAwaiter().GetResult();
-                    return true;
-                }
-                catch (Exception)
-                {
-                    return false;
-                }
-            },
-            "the killed client's place to be free");
+        await SshRig.EventuallyAsync(() => (next = rig.TryOpen()) is not null, "the killed client's place to be free");
         await using (next!)
         {
             // Released once, not twice: there is room for one, not two.
@@ -441,6 +414,34 @@ public sealed class SftpSshTests
     {
         public ValueTask<SshHostKeyDecision> VerifyAsync(SshHostKeyContext context, CancellationToken cancellationToken) =>
             new(new SshHostKeyDecision(SshHostKeyStatus.Unknown));
+    }
+
+    [Fact]
+    public async Task DisposingTheClientClosesTheConnectionItOpenedEvenMidUpload()
+    {
+        await using var rig = new SshRig(OneConnection);
+        SftpClient client = await rig.ConnectAsync();
+        var source = new StallingStream(200_000);
+        Task upload = client.UploadAsync(source, "cut");
+        await source.Stalled.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        source.Release();
+        await Assert.ThrowsAnyAsync<Exception>(() => upload.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        await SshRig.EventuallyAsync(() => rig.TryConnect(), "the connection to be free");
+    }
+
+    [Fact]
+    public async Task TheClientNamesItsStorageByTheLoginNameUnlessTold()
+    {
+        await using var rig = new SshRig();
+        await using SftpClient client = await rig.ConnectAsync();
+        await client.UploadAsync(Bytes("mine"), "f");
+        var local = Storage.Memory();
+        await client.DownloadAsync("f", local, "copy");
+        StorageLocation location = local.Resolve("alice");
+        Assert.NotNull(await location.Store.StatAsync(location.Root.Combine(VirtualPath.Parse("/copy"))));
     }
 
     [Fact]

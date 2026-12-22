@@ -215,9 +215,9 @@ public sealed class SftpOpenSshTests
 
         await RefusedAsync("shell request failed", ["-T"]);
         await RefusedAsync("exec request failed", [], "id");
-        await RefusedAsync("shell request failed", ["-tt"]);
+        await RefusedAsync("PTY allocation request failed", ["-tt"]);
         await RefusedAsync("subsystem request failed", ["-s"], "netconf");
-        await RefusedAsync("forwarding is not served", ["-W", "127.0.0.1:9"]);
+        await RefusedAsync("administratively prohibited", ["-W", "127.0.0.1:9"]);
         await RefusedAsync("remote port forwarding failed", ["-N", "-o", "ExitOnForwardFailure=yes", "-R", "0:127.0.0.1:9"]);
     }
 

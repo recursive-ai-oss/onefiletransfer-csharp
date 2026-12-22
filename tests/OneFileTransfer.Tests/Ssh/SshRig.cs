@@ -103,6 +103,27 @@ internal sealed class SshRig : IAsyncDisposable
     public Task<SftpClient> ConnectAsync(string? password = Password, ISigningKey? key = null, string user = "alice") =>
         SftpClient.ConnectAsync(Connection(password, key, user));
 
+    /// <summary>A logged-in client, or null while the server will not have one.</summary>
+    public SftpClient? TryOpen()
+    {
+        try
+        {
+            return ConnectAsync().GetAwaiter().GetResult();
+        }
+        catch (Exception e) when (e is RecursiveAI.OneSsh.SshException or IOException or SocketException or AuthenticationFailedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a client can log in and leave again now.</summary>
+    public bool TryConnect()
+    {
+        SftpClient? client = TryOpen();
+        client?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        return client is not null;
+    }
+
     /// <summary>
     /// An SSH connection whose TCP socket the test holds, so that it can cut the connection as a killed client would.
     /// </summary>

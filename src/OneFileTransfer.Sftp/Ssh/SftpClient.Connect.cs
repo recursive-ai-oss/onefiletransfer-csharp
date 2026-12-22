@@ -55,8 +55,9 @@ public sealed partial class SftpClient
         try
         {
             session = await connection.OpenSubsystemAsync("sftp", cancellationToken).ConfigureAwait(false);
-            var input = new ConnectionStream(session.StandardOutput, session, connection);
-            return await ConnectAsync(input, session.StandardInput, settings.Client with { LeaveOpen = false }, cancellationToken).ConfigureAwait(false);
+            var output = new ConnectionStream(session.StandardInput, session, connection);
+            SftpClientSettings client = settings.Client with { LeaveOpen = false, UserName = settings.Client.UserName ?? settings.UserName };
+            return await ConnectAsync(session.StandardOutput, output, client, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -70,14 +71,15 @@ public sealed partial class SftpClient
         }
     }
 
-    // The server's bytes. Disposing it, as the client does when it ends, closes the channel and the connection with it.
+    // The bytes to the server. Disposing it, as the client does when it ends, closes the channel and the connection, which
+    // also ends a write that the server has stopped taking.
     private sealed class ConnectionStream(Stream channel, SshSession session, SshConnection connection) : Stream
     {
-        public override bool CanRead => true;
+        public override bool CanRead => false;
 
         public override bool CanSeek => false;
 
-        public override bool CanWrite => false;
+        public override bool CanWrite => true;
 
         public override long Length => throw new NotSupportedException();
 
@@ -87,22 +89,32 @@ public sealed partial class SftpClient
             set => throw new NotSupportedException();
         }
 
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            channel.ReadAsync(buffer, cancellationToken);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            channel.WriteAsync(buffer, cancellationToken);
 
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            channel.ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            channel.WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => channel.FlushAsync(cancellationToken);
 
         public override async ValueTask DisposeAsync()
         {
-            await session.DisposeAsync().ConfigureAwait(false);
-            await connection.DisposeAsync().ConfigureAwait(false);
-            await base.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                // End of file first, so that a server which is still listening sees an orderly end.
+                await channel.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+                await connection.DisposeAsync().ConfigureAwait(false);
+                await base.DisposeAsync().ConfigureAwait(false);
+            }
         }
 
-        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException("The stream is asynchronous only.");
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException("The stream is asynchronous only.");
 
         public override void Flush()
         {

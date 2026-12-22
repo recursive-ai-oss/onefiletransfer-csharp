@@ -1,7 +1,7 @@
 namespace RecursiveAI.OneFileTransfer.Sftp;
 
 /// <summary>
-/// How one SFTP channel is served. Sizes are bytes. File sizes, quotas, listing sizes and open transfers are limited by the
+/// How an SFTP channel is served, and with OneSsh how an SFTP server listens. Sizes are bytes. File sizes, quotas, listing sizes and open transfers are limited by the
 /// session's <see cref="Limits.TransferLimits"/>.
 /// </summary>
 public sealed partial record SftpServerSettings

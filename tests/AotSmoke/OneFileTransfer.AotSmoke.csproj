@@ -20,6 +20,14 @@
     <ProjectReference Include="../../src/OneFileTransfer.WebDav/OneFileTransfer.WebDav.csproj" />
   </ItemGroup>
 
+  <!-- SFTP over SSH is there only when the package is built with OneSsh. -->
+  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
+    <DefineConstants>$(DefineConstants);SFTP_SSH</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
+    <Compile Remove="SftpSshSmoke.cs" />
+  </ItemGroup>
+
   <!-- Analyse the whole of every shipped assembly, not only what this program calls. -->
   <ItemGroup>
     <TrimmerRootAssembly Include="$(PackagePrefix)$(LibName)" />
