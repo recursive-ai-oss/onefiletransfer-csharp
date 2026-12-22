@@ -265,7 +265,7 @@ public abstract class ObjectFileStore : IFileStore
     }
 
     /// <summary>Orders keys as their UTF-8 bytes do, which is code point order and not .NET's UTF-16 ordinal order.</summary>
-    protected static IComparer<string> KeyOrder { get; } = Comparer<string>.Create(static (x, y) =>
+    protected internal static IComparer<string> KeyOrder { get; } = Comparer<string>.Create(static (x, y) =>
     {
         StringRuneEnumerator a = x.EnumerateRunes();
         StringRuneEnumerator b = y.EnumerateRunes();

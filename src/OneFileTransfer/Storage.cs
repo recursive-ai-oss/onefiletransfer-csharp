@@ -38,6 +38,34 @@ public sealed class Storage
         return new Storage(_ => store, prefix);
     }
 
+    /// <summary>
+    /// A directory on disk, served by a <see cref="LocalFileStore"/>. <c>Storage.Local("/data/{user}/inbox")</c> gives each user that
+    /// directory; a path without <c>{user}</c> gives each user a directory of their own under it. Links are never followed.
+    /// </summary>
+    /// <param name="directory">The directory or directory template. What precedes <c>{user}</c> is trusted and may hold links.</param>
+    /// <param name="prefix">
+    /// The directory template inside <paramref name="directory"/>. By default it is <c>{user}</c>, or nothing when the directory
+    /// already names the user; an empty string makes all users share the directory.
+    /// </param>
+    /// <exception cref="PermissionDeniedException">A name after <c>{user}</c> is not an allowed path name.</exception>
+    public static Storage Local(string directory, string? prefix = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        string full = Path.GetFullPath(directory);
+        int at = full.IndexOf(StorageTemplate.UserPlaceholder, StringComparison.Ordinal);
+        string below = "";
+        if (at >= 0)
+        {
+            // The store starts above the first name that depends on the user, so that name is checked like any other.
+            int split = full.LastIndexOf(Path.DirectorySeparatorChar, at) + 1;
+            below = full[split..].Replace(Path.DirectorySeparatorChar, '/').Trim('/');
+            full = full[..split];
+        }
+
+        var store = new LocalFileStore(full);
+        return new Storage(_ => store, $"{below}/{prefix ?? (at >= 0 ? "" : StorageTemplate.UserPlaceholder)}".Trim('/'));
+    }
+
     /// <summary>A store of your own. By default each user gets a directory of their own in it.</summary>
     /// <param name="store">The store.</param>
     /// <param name="prefix">The directory template; an empty string makes all users share the root.</param>

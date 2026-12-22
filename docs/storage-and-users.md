@@ -32,6 +32,33 @@ A target stores and streams files; no operation needs a whole file in memory. It
 - take multipart uploads, numbered parts in any order, assembled at completion;
 - set modification times.
 
+## Local disk
+
+A directory on a local or mounted file system. `Storage.Local("/data/{user}/inbox")` gives each user that directory; a path without `{user}` gives each user a directory of their own under it. The part of the path before the first name containing `{user}` is the target's root. It is trusted, may contain links, and is created on first write.
+
+### Confinement
+
+- Below the root, no symbolic link, junction or other reparse point is followed, wherever it points. A path that names one or goes through one is refused with a permission error, for every operation. Links are left out of listings, and a directory holding one is not empty. This includes a user's own directory: point the template at the real directory, or mount it there.
+- A name must be spelled exactly as it is on disk. On a case-insensitive or normalising file system, or with Windows short (8.3) names, another spelling is not found when reading or deleting and is a conflict when writing. Two user names that differ only in case therefore never share a directory: whoever is second sees nothing and cannot write. A rename may change only the spelling of a name.
+- Names starting `.~oft-`, in any case, are reserved and refused. On Windows the characters `< > " | ? *` are refused too.
+
+### What someone with other access to the directory can still do
+
+The target offers no way to create a link, so none of this is open to a transfer peer.
+
+- Hard links and mount points below the root look like ordinary files and directories and are served.
+- A named pipe or device file is taken for a file; opening a pipe can block the request.
+- A directory can be swapped for a link between the check of a path and its use. On Linux a file opened for reading or writing is checked against what the system says was opened, so content is not read from or uploaded to another place. On Windows and macOS the path is only walked again, which a swap undone in time evades. Deleting, renaming, creating a directory, setting a time and listing have a short window of this kind on every system.
+- A file planted under a reserved name is deleted by cleanup if it is shaped like one of the target's own.
+
+### Uploads
+
+An upload is written to a reserved file in the deepest directory of its destination that already exists, and renamed into place on commit. It is held open without sharing until then. With overwriting off, one of any number of competing uploads or renames wins, across processes too; outside Windows the winner's name exists as an empty file for the instant before its content replaces it, and a crash in that instant leaves the empty file. Renaming or removing the directory of an upload in progress makes that upload fail. An existing file's permissions and owner are not carried to its replacement. Files are not flushed to the device before the rename, so a power failure can lose a recent upload. A mount point below the root makes a rename across it a copy and delete.
+
+A suspended upload is a reserved file beside the destination. It survives a restart, moves with its directory, and is removed after 24 hours by default. An unfinished upload left by a process that died is removed once nobody holds it and it has been untouched for an hour. Both are removed when their directory is listed, which a quota count does for the whole of a user's directory. A directory holding only suspended or abandoned uploads can be deleted.
+
+Content types and metadata are not kept. Entry tags are made from the length and modification time. Multipart uploads are not offered. A listing reads and sorts the whole directory for every page.
+
 ## Directories over flat keys
 
 For object stores, a directory exists while some key lies under it. Creating a directory writes an empty object whose key ends in `/`, so it survives being empty; a directory that was never created disappears with its last file. A file takes precedence over a directory of the same name, and the library refuses to create such a pair, but cannot prevent two concurrent writers from doing so. Keys that are not valid paths are left out of listings. Renaming is copy then delete: a failure part way can leave both copies, never neither.
