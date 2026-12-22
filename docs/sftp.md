@@ -180,11 +180,17 @@ incomplete and no upload event is raised. When the input ends in an orderly way,
 first, so a close that was sent counts. A connection lost while a close is still being carried out (the pre-commit hook,
 the commit) discards the upload.
 
-On a target that keeps partial uploads (local, memory) the data is suspended, unless
-`ResumeInterruptedUploads` is off; on other targets it is discarded. While an upload is suspended, `STAT` of that path
-reports the suspended length to a user who may write, even where an older file is still in place; that is what a client
-asks before resuming. Listings and downloads show only committed files. A client resumes by opening without truncation
-and writing from the reported length; closing then commits.
+On a target that keeps partial uploads (local, memory, and the cloud targets, which keep whole parts; see [s3.md](s3.md))
+the data is suspended, unless `ResumeInterruptedUploads` is off; on other targets it is discarded. While an upload is
+suspended, `STAT` of that path, and `FSTAT` of a handle opened on it without truncation, report the suspended length to
+a user who may write, even where an older file is still in place; that is what a client asks before resuming. Listings
+and downloads show only committed files. A client resumes by opening without truncation and writing from the reported
+length; closing then commits.
+
+While an upload is suspended, a write that does not append, from any other position but the start, never fills what comes
+before it from the older file: a position short of the suspended length is refused, and one beyond it (the older file's
+size as a listing shows it, say) fails the upload unless the bytes between arrive. The older file and the suspended
+upload both stay.
 
 If everything arrived and only the close was lost, the two sides have the same length: the package client then closes
 with an empty write and the file is committed, while OpenSSH `sftp` declines to resume (observed with 10.2p1) and the
@@ -261,6 +267,33 @@ also pass the [path rules](paths.md), and a recursive download checks every name
 
 The client sets no timeouts of its own: cancel the call, or dispose the client, to give up on a server that is silent.
 
+## WinSCP and FileZilla
+
+Observed with WinSCP 6.7.2 on Windows (user on local disk) and FileZilla 3.69.6 on Linux (users on local disk and on S3,
+against MinIO): password and Ed25519 key logins (RSA too with WinSCP), an unknown and a changed host key, listing,
+upload, download and overwrite of single files, folders of many files and files of hundreds of megabytes, names with
+spaces and other than ASCII, creating, renaming and deleting, modification times, and resuming after the connection
+drops.
+
+| | WinSCP | FileZilla |
+|---|---|---|
+| SFTP version | 3, because it does not know the server; its setting *Preferred SFTP protocol version* (`SFTPMaxVersion`) gets 4, 5 or 6 | 3 |
+| Key file | its own `.ppk` format (`winscp.com /keygen key /output=key.ppk` converts) | an OpenSSH private key file, with the logon type *Key file* |
+| Upload of a file over 100 kB | under `name.filepart`, then renamed | under its own name |
+| A new file cut part way | carried on | sent again from the start, as a listing does not show the partial upload |
+| A replaced file or a download cut part way | carried on | carried on |
+
+In a WinSCP script, `-hostkey` takes the fingerprint as `ecdsa-sha2-nistp256 256 <digest>` for an ECDSA P-256 key, the
+digest being what follows `SHA256:` elsewhere.
+
+**Applications and WinSCP's temporary names.** With WinSCP's defaults, `onUpload` and the pre-commit hook are given
+`name.filepart`, and the file is renamed to `name` after `onUpload` returns; an existing `name` is deleted just before.
+Do not take a `.filepart` name for the final one, and do not move or delete that file from `onUpload`, or the rename
+fails. Either act when the file gets its name, with `SftpServer.Start` and the `OnRename` event of
+[events](events-and-commits.md#events), or have users turn the temporary name off (Preferences, Transfer, Endurance;
+`put -resumesupport=off` in a script), which gives up resuming. A pre-commit rule about file names has to allow for the
+suffix.
+
 ## Interoperability checks
 
 With `IncludeSftp`, the tests also run OpenSSH against the server and the client against `sshd`, when these are set:
@@ -269,6 +302,8 @@ run unprivileged on loopback with its own keys and configuration) and `ONEFILETR
 OpenSSH 10.2p1: `sftp` logs in by key and by password, uploads, lists, downloads, renames and deletes on the local and S3
 targets; the client pulls a file from `sshd`.
 
+- `tests/Interop/Sftp/winscp.ps1` (Windows) and `tests/Interop/Sftp/filezilla.sh` (Linux) repeat the WinSCP and FileZilla
+  checks against `tests/Interop/SftpHost`, built with `IncludeSftp`.
 - `tests/Interop/openssh-sftp.sh` runs OpenSSH's `sftp -D` against the host in `tests/Interop/SftpHost`.
 - `tools/fetch-sftp-peers.sh` unpacks OpenSSH's `sftp-server`; set `ONEFILETRANSFER_SFTP_SERVER` to run the client tests
   against it.

@@ -158,8 +158,11 @@ internal sealed class WriteHandle : Handle
     /// <summary>A modification time the client set, applied once the file exists.</summary>
     public DateTimeOffset? Modified { get; set; }
 
-    /// <summary>The length the file would have if it were closed now.</summary>
-    public long Length => _upload?.Length ?? _existingLength;
+    /// <summary>
+    /// How much of the file is in place: what a client resuming through this handle has to carry on from. With an interrupted
+    /// upload waiting that is its length, not that of the file it was to replace.
+    /// </summary>
+    public long Length => _upload?.Length ?? _suspendedLength ?? _existingLength;
 
     public static async ValueTask<WriteHandle> OpenAsync(
         TransferSession session,
@@ -359,6 +362,16 @@ internal sealed class WriteHandle : Handle
             _upload = await _session.ResumeUploadAsync(Path, cancellationToken: cancellationToken).ConfigureAwait(false)
                 ?? throw new PathNotFoundException("The interrupted upload is no longer there.");
         }
+        else if (!_append && _suspendedLength is not null && offset != 0)
+        {
+            // Not where the interrupted upload stopped, for example the size of the old file as a listing shows it.
+            // Filling up to here from the old file would mix it with the new one. A write further on may only have
+            // overtaken the one that resumes, and is held for it.
+            if (offset < _suspendedLength)
+            {
+                throw new OperationNotSupportedException("Resume the upload from the length the file's attributes give, or send the whole file.");
+            }
+        }
         else if (count > 0 && (_append || offset <= _existingLength))
         {
             var options = _append ? new UploadOptions { Append = true } : new UploadOptions { RestartAt = offset };
@@ -372,7 +385,7 @@ internal sealed class WriteHandle : Handle
 
     private void Hold(long offset, ReadOnlyMemory<byte> data)
     {
-        long next = _upload?.Length ?? _existingLength;
+        long next = Length;
         if (offset + data.Length - next > _settings.ReorderWindowBytes || _ahead.ContainsKey(offset) || !_budget.TryTake(Cost(data.Length)))
         {
             throw new OperationNotSupportedException("The write skips too far ahead; write the file from start to end.");
