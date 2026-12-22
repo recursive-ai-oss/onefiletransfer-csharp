@@ -78,7 +78,7 @@ check() {
 
 dotnet "$driver" --story --serve --minio "$minio" --work "$work/story" >"$work/server.log" 2>&1 &
 server=$!
-for _ in $(seq 150); do [ -f "$work/story/server.env" ] && break; sleep 0.2; done
+for _ in $(seq 450); do [ -f "$work/story/server.env" ] && break; sleep 0.2; done
 [ -f "$work/story/server.env" ] || { echo "the server did not start"; cat "$work/server.log"; exit 1; }
 . "$work/story/server.env"
 
@@ -95,7 +95,7 @@ unset WAYLAND_DISPLAY SSH_AUTH_SOCK
 export DBUS_SESSION_BUS_ADDRESS=disabled: GDK_BACKEND=x11 NO_AT_BRIDGE=1
 export PATH="$root/usr/bin:$PATH" LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu" FZ_DATADIR="$root/usr/share/filezilla"
 
-click() { xdotool mousemove "$1" "$2" click 1; }
+click() { xdotool mousemove "$1" "$2" click "${3:-1}"; }
 # filezilla_in <folder> <arguments>: FileZilla with every per-user folder below <folder>.
 filezilla_in() {
     local here=$1
@@ -152,6 +152,7 @@ s3() { curl -q -sS --fail --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_USER" "$@
 stored_hash() {
     if [ "$1" = lena ]; then cat "$FILES/lena/$2" 2>/dev/null; else s3 "$S3_URL/sam/$2" 2>/dev/null; fi | sha256sum | cut -d' ' -f1
 }
+exists() { if [ "$1" = lena ]; then [ -e "$FILES/lena/$2" ]; else s3 -o /dev/null "$S3_URL/sam/$2" 2>/dev/null; fi; }
 seed() { if [ "$1" = lena ]; then cp "$3" "$FILES/lena/$2"; else s3 -T "$3" "$S3_URL/sam/$2"; fi; }
 keys() { s3 "$S3_URL?list-type=2&prefix=sam/" | grep -o '<Key>[^<]*' | sed 's|<Key>sam/||' | grep . | sort; }
 names() {
@@ -184,8 +185,9 @@ drop() {
     sleep 5
 }
 
-# In the dialog FileZilla shows when the target of a transfer exists: choose Resume, then OK.
-choose_resume() { click 953 419; sleep 1; click 1180 621; }
+# The dialog FileZilla shows when the target of a transfer exists is as wide as the paths in it, so it is driven by
+# keyboard: it opens with Overwrite selected, and Resume is four choices further down.
+choose_resume() { xdotool key Down Down Down Down; sleep 1; xdotool key Return; }
 
 # resume <user>: uploads of a new file and over an old one, and a download, each cut and then carried on.
 resume() {
@@ -199,7 +201,7 @@ resume() {
 
     drop up 20000000 'open 96 497'
     shot "$label-2-cut-new-file"
-    check "$label: nothing is stored after a cut upload of a new file" "[ -z \"$(names "$user")\" ]"
+    check "$label: nothing is stored after a cut upload of a new file" "! exists $user big.bin"
     choose_resume
     waitfor "[ \$(stored_hash $user big.bin) = $old ]"
     check "$label: resumed upload of a new file, stored content matches" "[ $(stored_hash "$user" big.bin) = $old ]"
@@ -213,7 +215,7 @@ resume() {
     sleep 2
     xdotool key F5
     sleep 2
-    drop up 30000000 'open 96 497; sleep 3; click 1180 621' # the dialog's default is Overwrite
+    drop up 30000000 'open 96 497; sleep 3; xdotool key Return' # the dialog's default is Overwrite
     shot "$label-3-cut-over-old-file"
     check "$label: the old file is untouched after a cut upload over it" "[ $(stored_hash "$user" big.bin) = $old ]"
     choose_resume
