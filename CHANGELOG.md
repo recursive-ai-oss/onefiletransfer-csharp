@@ -20,3 +20,4 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - FTP and FTPS client: explicit and implicit TLS, passive and active mode, listings, resume, recursive transfers, and downloads that land in a storage target only when complete.
 - Multipart uploads on the local disk target, kept across restarts. Paging through a large local directory reads it once.
 - AS2 server (`As2Server.Listen`) and client: received files land in the mapped user's storage, synchronous and delayed receipts, bounded resending under the same Message-ID, and detection of messages received twice.
+- The SFTP client transfers to and from storage targets, local files and streams with the same methods and results as the FTP client; downloads land only when complete.

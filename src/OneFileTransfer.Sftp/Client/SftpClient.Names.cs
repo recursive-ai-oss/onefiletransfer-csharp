@@ -1,3 +1,5 @@
+using RecursiveAI.OneFileTransfer.Clients;
+
 namespace RecursiveAI.OneFileTransfer.Sftp;
 
 // Names, attributes and directories.
@@ -11,8 +13,8 @@ public sealed partial class SftpClient
         return reader.UInt32() == 1 ? reader.Text() : throw new TransferProtocolException("The server sent no name.");
     }
 
-    /// <summary>The entry at a path, or null if there is none. A symbolic link is reported as what it points at.</summary>
-    public async Task<SftpEntry?> GetEntryAsync(string path, CancellationToken cancellationToken = default)
+    /// <summary>One file or directory, or null if there is none at the path. A symbolic link is reported as what it points at.</summary>
+    public async Task<RemoteEntry?> GetEntryAsync(string path, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(path);
         Reply reply = await PathRequestAsync(PacketType.Stat, path, cancellationToken).ConfigureAwait(false);
@@ -26,16 +28,18 @@ public sealed partial class SftpClient
         return Entry(trimmed[(trimmed.LastIndexOf('/') + 1)..], path, attributes);
     }
 
-    /// <summary>The entries of a directory, without <c>.</c> and <c>..</c>, in the server's order.</summary>
-    /// <exception cref="LimitExceededException">There are more than <see cref="SftpClientSettings.MaxListEntries"/>.</exception>
-    /// <exception cref="TransferProtocolException">The server listed something that is not a single name.</exception>
-    public async Task<IReadOnlyList<SftpEntry>> ListAsync(string directory = "", CancellationToken cancellationToken = default)
+    /// <summary>The entries of a directory, the start directory by default, without <c>.</c> and <c>..</c>, in the server's order.</summary>
+    /// <exception cref="PathNotFoundException">There is no such directory.</exception>
+    /// <exception cref="PermissionDeniedException">The server listed a name that is not a single name, such as <c>../x</c>.</exception>
+    /// <exception cref="LimitExceededException">The listing is larger than the settings allow.</exception>
+    public async Task<IReadOnlyList<RemoteEntry>> ListAsync(string directory = "", CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(directory);
         Reply opened = await PathRequestAsync(PacketType.OpenDir, directory, cancellationToken).ConfigureAwait(false);
         byte[] handle = opened.Expect(PacketType.Handle).Bytes().ToArray();
-        string prefix = directory.Length == 0 || directory.EndsWith('/') ? directory : directory + "/";
-        List<SftpEntry> entries = [];
+        List<RemoteEntry> entries = [];
+        long bytes = 0;
+        long names = 0;
         try
         {
             while (true)
@@ -53,58 +57,96 @@ public sealed partial class SftpClient
                     throw new TransferProtocolException("The server sent an empty list of names.");
                 }
 
+                bytes += reader.Remaining;
+                if (bytes > _settings.MaxListingBytes)
+                {
+                    throw new LimitExceededException("The listing is too large.");
+                }
+
                 for (; count > 0; count--)
                 {
                     string name = reader.Text();
                     reader.Bytes(); // the long name is for people
                     var attributes = Attributes.Read(reader, 3);
+
+                    // Room for the two entries that are dropped; a server repeating them must not go on for ever.
+                    if (++names > _settings.MaxListingEntries + 2L)
+                    {
+                        throw new LimitExceededException("The listing has too many entries.");
+                    }
+
                     if (name is "." or "..")
                     {
                         continue;
                     }
 
-                    if (name.Length == 0 || name.Contains('/', StringComparison.Ordinal) || name.Any(char.IsControl))
+                    // U+FFFD stands for bytes that were not UTF-8, so the name would not lead back to the file.
+                    if (name.Length == 0 || name.Contains('/', StringComparison.Ordinal) || name.Contains('\uFFFD', StringComparison.Ordinal)
+                        || name.Any(char.IsControl))
                     {
-                        throw new TransferProtocolException("The server listed an unusable name.");
+                        throw new PermissionDeniedException("The server listed a name that is not a single well-formed name.");
                     }
 
-                    if (entries.Count >= _settings.MaxListEntries)
+                    if (entries.Count >= _settings.MaxListingEntries)
                     {
-                        throw new LimitExceededException("The directory has too many entries.");
+                        throw new LimitExceededException("The listing has too many entries.");
                     }
 
-                    entries.Add(Entry(name, prefix + name, attributes));
+                    entries.Add(Entry(name, Join(directory, name), attributes));
                 }
             }
         }
         finally
         {
-            await CloseQuietlyAsync(handle).ConfigureAwait(false);
+            await CloseQuietlyAsync(handle, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    /// <summary>Creates a directory.</summary>
-    public async Task CreateDirectoryAsync(string path, CancellationToken cancellationToken = default) =>
-        (await RequestAsync(id => Request(PacketType.MkDir, id).String(path).UInt32(0), cancellationToken).ConfigureAwait(false)).EnsureOk();
+    /// <summary>Creates a directory. Its parent must exist.</summary>
+    /// <exception cref="PathConflictException">Something is already there.</exception>
+    public async Task CreateDirectoryAsync(string path, CancellationToken cancellationToken = default)
+    {
+        CheckPath(path);
+        Reply reply = await RequestAsync(id => Request(PacketType.MkDir, id).String(path).UInt32(0), cancellationToken).ConfigureAwait(false);
+        await EnsureCreatedAsync(reply, path, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>Deletes a file.</summary>
-    public async Task DeleteFileAsync(string path, CancellationToken cancellationToken = default) =>
+    /// <exception cref="PathNotFoundException">There is no such file.</exception>
+    public async Task DeleteFileAsync(string path, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
         (await PathRequestAsync(PacketType.Remove, path, cancellationToken).ConfigureAwait(false)).EnsureOk();
+    }
 
     /// <summary>Deletes an empty directory.</summary>
-    public async Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default) =>
+    /// <exception cref="RemoteStorageException">
+    /// The server would not, for example because it is not empty; version 3 has no status that says so.
+    /// </exception>
+    public async Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
         (await PathRequestAsync(PacketType.RmDir, path, cancellationToken).ConfigureAwait(false)).EnsureOk();
+    }
 
-    /// <summary>Renames or moves a file or directory.</summary>
+    /// <summary>Renames or moves a file or directory. An existing target is not replaced.</summary>
+    /// <exception cref="PathConflictException">Something is already at the new path.</exception>
+    public Task RenameAsync(string path, string newPath, CancellationToken cancellationToken = default) =>
+        RenameAsync(path, newPath, overwrite: false, cancellationToken);
+
+    /// <summary>
+    /// Renames or moves a file or directory. Unlike FTP, where replacing is the server's choice, SFTP lets the caller choose.
+    /// </summary>
     /// <param name="path">What to rename.</param>
     /// <param name="newPath">The new path.</param>
     /// <param name="overwrite">Replace a file at the new path. Needs the server's POSIX rename extension.</param>
     /// <param name="cancellationToken">Cancels.</param>
     /// <exception cref="OperationNotSupportedException">Overwriting was asked for and the server cannot.</exception>
-    public async Task RenameAsync(string path, string newPath, bool overwrite = false, CancellationToken cancellationToken = default)
+    /// <exception cref="PathConflictException">Something is at the new path and was not to be replaced.</exception>
+    public async Task RenameAsync(string path, string newPath, bool overwrite, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(path);
-        ArgumentNullException.ThrowIfNull(newPath);
+        CheckPath(path);
+        CheckPath(newPath);
         if (overwrite && !_extensions.ContainsKey(Extensions.PosixRename))
         {
             throw new OperationNotSupportedException("The server cannot rename over an existing file.");
@@ -113,7 +155,14 @@ public sealed partial class SftpClient
         Reply reply = await RequestAsync(
             id => (overwrite ? Extended(id, Extensions.PosixRename) : Request(PacketType.Rename, id)).String(path).String(newPath),
             cancellationToken).ConfigureAwait(false);
-        reply.EnsureOk();
+        if (overwrite)
+        {
+            reply.EnsureOk();
+        }
+        else
+        {
+            await EnsureCreatedAsync(reply, newPath, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Sets the POSIX mode bits, such as <c>0x1A4</c> for 0644. A server may accept this and keep no modes.</summary>
@@ -133,7 +182,8 @@ public sealed partial class SftpClient
             throw new OperationNotSupportedException("The server does not report free space.");
         }
 
-        Reply reply = await RequestAsync(id => Extended(id, Extensions.StatVfs).String(Dot(path)), cancellationToken).ConfigureAwait(false);
+        string remote = Dot(path);
+        Reply reply = await RequestAsync(id => Extended(id, Extensions.StatVfs).String(remote), cancellationToken).ConfigureAwait(false);
         PacketReader reader = reply.Expect(PacketType.ExtendedReply);
         reader.UInt64(); // block size
         ulong unit = reader.UInt64();
@@ -146,15 +196,62 @@ public sealed partial class SftpClient
             unit != 0 && count > long.MaxValue / unit ? long.MaxValue : (long)(count * unit);
     }
 
-    private static string Dot(string path) => path.Length == 0 ? "." : path;
+    private static void CheckPath(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        // A server written in C would read the name only up to the NUL and act on another file.
+        if (path.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new PermissionDeniedException("The path holds a NUL character.");
+        }
+    }
+
+    private static string Dot(string path)
+    {
+        CheckPath(path);
+        return path.Length == 0 ? "." : path;
+    }
+
+    private static string Join(string directory, string name) =>
+        directory.Length == 0 ? name : directory[^1] == '/' ? directory + name : $"{directory}/{name}";
+
+    // Version 3 answers "already exists" with its general failure, so the path is looked at to tell it from other failures.
+    private async Task EnsureCreatedAsync(Reply reply, string path, CancellationToken cancellationToken)
+    {
+        if (reply.Error() is not { } error)
+        {
+            return;
+        }
+
+        if (error is RemoteStorageException { ReplyCode: (int)StatusCode.Failure })
+        {
+            bool exists;
+            try
+            {
+                exists = await GetEntryAsync(path, cancellationToken).ConfigureAwait(false) is not null;
+            }
+            catch (FileTransferException)
+            {
+                exists = false;
+            }
+
+            if (exists)
+            {
+                throw new PathConflictException(error.Message) { ReplyCode = error.ReplyCode };
+            }
+        }
+
+        throw error;
+    }
 
     private async Task SetAttributesAsync(string path, Attributes attributes, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(path);
+        string remote = Dot(path);
         Reply reply = await RequestAsync(
             id =>
             {
-                PacketWriter packet = Request(PacketType.SetStat, id).String(Dot(path));
+                PacketWriter packet = Request(PacketType.SetStat, id).String(remote);
                 attributes.Write(packet, 3);
                 return packet;
             },
@@ -164,32 +261,34 @@ public sealed partial class SftpClient
 
     private ValueTask<Reply> PathRequestAsync(PacketType type, string path, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(path);
-        return RequestAsync(id => Request(type, id).String(Dot(path)), cancellationToken);
+        string remote = Dot(path);
+        return RequestAsync(id => Request(type, id).String(remote), cancellationToken);
     }
 
-    // For tidying up: the outcome of the work already done is what matters.
-    private async ValueTask CloseQuietlyAsync(byte[] handle)
+    // For tidying up: the outcome of the work already done is what matters. The handle is asked to be closed even after a
+    // cancellation, but a server that does not answer is then not waited for.
+    private async ValueTask CloseQuietlyAsync(byte[] handle, CancellationToken cancellationToken)
     {
         try
         {
-            await RequestAsync(id => Request(PacketType.Close, id).Bytes(handle), CancellationToken.None).ConfigureAwait(false);
+            Task<Reply> reply = await SendAsync(id => Request(PacketType.Close, id).Bytes(handle), CancellationToken.None).ConfigureAwait(false);
+            await reply.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is FileTransferException or ObjectDisposedException)
+        catch (Exception e) when (e is FileTransferException or ObjectDisposedException or OperationCanceledException)
         {
         }
     }
 
-    private static SftpEntry Entry(string name, string path, Attributes attributes)
+    private static RemoteEntry Entry(string name, string path, Attributes attributes)
     {
-        SftpEntryKind kind = attributes.Type switch
+        RemoteEntryKind kind = attributes.Type switch
         {
-            FileType.Directory => SftpEntryKind.Directory,
-            FileType.SymLink => SftpEntryKind.Link,
-            FileType.Special => SftpEntryKind.Other,
-            _ => SftpEntryKind.File,
+            FileType.Directory => RemoteEntryKind.Directory,
+            FileType.SymLink => RemoteEntryKind.Link,
+            FileType.Special => RemoteEntryKind.Other,
+            _ => RemoteEntryKind.File,
         };
         long? length = attributes.Size is { } size && size <= long.MaxValue ? (long)size : null;
-        return new SftpEntry(name, path, kind, length, attributes.Modified) { Permissions = (int?)(attributes.Permissions & 0xFFF) };
+        return new RemoteEntry(name, path, kind, length, attributes.Modified) { Permissions = (int?)(attributes.Permissions & 0xFFF) };
     }
 }

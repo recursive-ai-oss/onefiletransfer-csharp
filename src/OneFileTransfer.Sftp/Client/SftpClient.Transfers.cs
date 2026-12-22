@@ -1,182 +1,176 @@
+using RecursiveAI.OneFileTransfer.Clients;
+using RecursiveAI.OneFileTransfer.Stores;
+
 namespace RecursiveAI.OneFileTransfer.Sftp;
 
 // Transfers. Requests are pipelined, and at most a window of blocks is held in memory.
 public sealed partial class SftpClient
 {
-    private const string PartialSuffix = ".partial";
-    private const int MaxDirectoryDepth = 64;
+    /// <summary>Downloads a file into a stream. A failed download leaves what had arrived in the stream.</summary>
+    public Task<TransferResult> DownloadAsync(string remotePath, Stream destination, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToStream(destination), resume: false, cancellationToken);
 
-    /// <summary>Downloads a file into a stream, which stays open. Returns the bytes written.</summary>
-    public Task<long> DownloadAsync(string remotePath, Stream destination, CancellationToken cancellationToken = default)
+    /// <summary>Downloads a file to a local path. The path is replaced only once the whole file has arrived.</summary>
+    public Task<TransferResult> DownloadAsync(string remotePath, string localPath, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToFile(localPath, _settings.KeepPartialDownloads), resume: false, cancellationToken);
+
+    /// <summary>
+    /// Downloads a file into a storage location. It appears there only once it has arrived whole.
+    /// </summary>
+    /// <param name="remotePath">The remote file.</param>
+    /// <param name="target">The store and directory.</param>
+    /// <param name="targetPath">The path under that directory; the remote file's name when null.</param>
+    /// <param name="cancellationToken">Cancels.</param>
+    /// <exception cref="PermissionDeniedException">The name is not safe for a storage target.</exception>
+    public Task<TransferResult> DownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToStorage(target, TargetPath(remotePath, targetPath), _settings.KeepPartialDownloads), resume: false, cancellationToken);
+
+    /// <summary>
+    /// Downloads a file into storage, in the directory the storage gives <see cref="SftpClientSettings.UserName"/> (for
+    /// example <c>Storage.Memory("partners/{user}")</c>). Use <see cref="Storage.Resolve"/> to choose another name.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No user name is set.</exception>
+    public Task<TransferResult> DownloadAsync(string remotePath, Storage target, string? targetPath = null, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, Locate(target), targetPath, cancellationToken);
+
+    /// <summary>Downloads a file into a sink, which this call disposes. The other download methods are shorthands for this one.</summary>
+    /// <param name="remotePath">The remote file.</param>
+    /// <param name="sink">Where it goes.</param>
+    /// <param name="resume">Continue where the sink's earlier partial download stopped. It trusts that the remote file has not changed.</param>
+    /// <param name="cancellationToken">Cancels.</param>
+    /// <exception cref="PathNotFoundException">There is no such file.</exception>
+    /// <exception cref="TransferProtocolException">The file did not arrive whole.</exception>
+    /// <exception cref="LimitExceededException">The file is larger than <see cref="SftpClientSettings.MaxFileBytes"/>.</exception>
+    public async Task<TransferResult> DownloadAsync(string remotePath, TransferSink sink, bool resume = false, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(destination);
-        return ReadFileAsync(remotePath, destination, 0, cancellationToken);
+        ArgumentNullException.ThrowIfNull(sink);
+        await using (sink.ConfigureAwait(false))
+        {
+            return await DownloadCoreAsync(remotePath, sink, resume, cancellationToken).ConfigureAwait(false);
+        }
     }
 
-    /// <summary>
-    /// Continues a download into a seekable stream that already holds the start of the file: what follows its length is
-    /// appended. Returns the bytes written. The bytes already there are not compared.
-    /// </summary>
-    public Task<long> ResumeDownloadAsync(string remotePath, Stream destination, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(destination);
-        long offset = destination.Seek(0, SeekOrigin.End);
-        return ReadFileAsync(remotePath, destination, offset, cancellationToken);
-    }
+    /// <summary>Continues a download into a stream that already holds the start of the file, from its beginning.</summary>
+    public Task<TransferResult> ResumeDownloadAsync(string remotePath, Stream destination, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToStream(destination), resume: true, cancellationToken);
+
+    /// <summary>Continues a download from <c>&lt;localPath&gt;.partial</c>, or starts one that leaves it there if it breaks.</summary>
+    public Task<TransferResult> ResumeDownloadAsync(string remotePath, string localPath, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToFile(localPath, keepPartial: true), resume: true, cancellationToken);
 
     /// <summary>
-    /// Downloads a file. It arrives in <c>&lt;localPath&gt;.partial</c>, which replaces <paramref name="localPath"/> when
-    /// complete and is left behind otherwise, for <see cref="ResumeDownloadAsync(string, string, CancellationToken)"/>.
+    /// Continues a suspended download into a storage location, or starts one that is suspended if it breaks. On a store that
+    /// cannot resume, it downloads the whole file.
     /// </summary>
-    public Task<long> DownloadAsync(string remotePath, string localPath, CancellationToken cancellationToken = default) =>
-        DownloadFileAsync(remotePath, localPath, resume: false, cancellationToken);
+    public Task<TransferResult> ResumeDownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
+        DownloadAsync(remotePath, TransferSink.ToStorage(target, TargetPath(remotePath, targetPath), keepPartial: true), resume: true, cancellationToken);
+
+    /// <summary>Like the storage location form, in the directory the storage gives <see cref="SftpClientSettings.UserName"/>.</summary>
+    public Task<TransferResult> ResumeDownloadAsync(string remotePath, Storage target, string? targetPath = null, CancellationToken cancellationToken = default) =>
+        ResumeDownloadAsync(remotePath, Locate(target), targetPath, cancellationToken);
 
     /// <summary>
-    /// Continues a download from <c>&lt;localPath&gt;.partial</c>, or failing that from a shorter <paramref name="localPath"/>.
-    /// Returns the bytes fetched.
+    /// Uploads a stream from its current position, replacing any file. A broken upload can leave a partial file on the server.
+    /// If the source fails or the call is cancelled, the remote file is deliberately not closed, so that a server which
+    /// publishes on close does not take part of a file for the whole; disconnect to release it.
     /// </summary>
-    public Task<long> ResumeDownloadAsync(string remotePath, string localPath, CancellationToken cancellationToken = default) =>
-        DownloadFileAsync(remotePath, localPath, resume: true, cancellationToken);
+    public Task<TransferResult> UploadAsync(Stream source, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromStream(source), remotePath, resume: false, cancellationToken);
 
-    /// <summary>
-    /// Uploads a stream from its current position, replacing any file there. Returns the bytes sent. If the source fails or the
-    /// call is cancelled, the remote file is deliberately not closed, so that a server which publishes on close does not take
-    /// part of a file for the whole; disconnect to release it.
-    /// </summary>
-    public Task<long> UploadAsync(Stream source, string remotePath, CancellationToken cancellationToken = default)
+    /// <summary>Uploads a local file.</summary>
+    public Task<TransferResult> UploadAsync(string localPath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromFile(localPath), remotePath, resume: false, cancellationToken);
+
+    /// <summary>Uploads a file from a storage location.</summary>
+    public Task<TransferResult> UploadAsync(StorageLocation source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromStorage(source, VirtualPath.ParseRelative(sourcePath)), remotePath, resume: false, cancellationToken);
+
+    /// <summary>Uploads a file from the directory the storage gives <see cref="SftpClientSettings.UserName"/>.</summary>
+    /// <exception cref="InvalidOperationException">No user name is set.</exception>
+    public Task<TransferResult> UploadAsync(Storage source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(Locate(source), sourcePath, remotePath, cancellationToken);
+
+    /// <summary>Uploads from a source, which this call disposes. The other upload methods are shorthands for this one.</summary>
+    /// <param name="source">What to send.</param>
+    /// <param name="remotePath">The remote file.</param>
+    /// <param name="resume">
+    /// Send only what the server's file is short of; if it is longer than the source, send the whole file. It trusts that the
+    /// file there is the start of the source. Where the server already has all of it, an empty write is still made, because
+    /// an SFTP server may be waiting for the close that publishes the file.
+    /// </param>
+    /// <param name="cancellationToken">Cancels.</param>
+    /// <exception cref="TransferProtocolException">The source changed length while it was being sent.</exception>
+    /// <exception cref="PathConflictException">
+    /// A resumed source that cannot seek or tell its length turned out shorter than the server's file.
+    /// </exception>
+    public async Task<TransferResult> UploadAsync(TransferSource source, string remotePath, bool resume = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return WriteFileAsync(source, remotePath, 0, OpenFlags.Write | OpenFlags.Create | OpenFlags.Truncate, cancellationToken);
-    }
-
-    /// <summary>Uploads a local file, replacing any file there. See <see cref="UploadAsync(Stream, string, CancellationToken)"/>.</summary>
-    public async Task<long> UploadAsync(string localPath, string remotePath, CancellationToken cancellationToken = default)
-    {
-        FileStream file = OpenLocal(localPath);
-        await using (file.ConfigureAwait(false))
+        await using (source.ConfigureAwait(false))
         {
-            return await UploadAsync(file, remotePath, cancellationToken).ConfigureAwait(false);
+            return await UploadCoreAsync(source, remotePath, resume, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    /// <summary>
-    /// Continues an upload after what the server says it has of the file. <paramref name="source"/> holds the whole file from
-    /// its current position. The bytes already there are not compared. Returns the bytes sent.
-    /// </summary>
-    /// <exception cref="PathConflictException">The remote file is longer than the source.</exception>
-    public async Task<long> ResumeUploadAsync(Stream source, string remotePath, CancellationToken cancellationToken = default)
+    /// <summary>Completes an upload of a stream whose start the server already has.</summary>
+    public Task<TransferResult> ResumeUploadAsync(Stream source, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromStream(source), remotePath, resume: true, cancellationToken);
+
+    /// <summary>Completes an upload of a local file.</summary>
+    public Task<TransferResult> ResumeUploadAsync(string localPath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromFile(localPath), remotePath, resume: true, cancellationToken);
+
+    /// <summary>Completes an upload of a file from a storage location.</summary>
+    public Task<TransferResult> ResumeUploadAsync(StorageLocation source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
+        UploadAsync(TransferSource.FromStorage(source, VirtualPath.ParseRelative(sourcePath)), remotePath, resume: true, cancellationToken);
+
+    /// <summary>Completes an upload of a file from the directory the storage gives <see cref="SftpClientSettings.UserName"/>.</summary>
+    public Task<TransferResult> ResumeUploadAsync(Storage source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
+        ResumeUploadAsync(Locate(source), sourcePath, remotePath, cancellationToken);
+
+    private static VirtualPath TargetPath(string remotePath, string? targetPath)
     {
-        ArgumentNullException.ThrowIfNull(source);
-        SftpEntry? existing = await GetEntryAsync(remotePath, cancellationToken).ConfigureAwait(false);
-        long offset = existing?.Length ?? 0;
-        await SkipAsync(source, offset, cancellationToken).ConfigureAwait(false);
-        return await WriteFileAsync(source, remotePath, offset, OpenFlags.Write | OpenFlags.Create, cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(remotePath);
+        return targetPath is null
+            ? VirtualPath.Root.Append(remotePath[(remotePath.LastIndexOf('/') + 1)..])
+            : VirtualPath.ParseRelative(targetPath);
     }
 
-    /// <summary>Continues an upload of a local file. See <see cref="ResumeUploadAsync(Stream, string, CancellationToken)"/>.</summary>
-    public async Task<long> ResumeUploadAsync(string localPath, string remotePath, CancellationToken cancellationToken = default)
+    private StorageLocation Locate(Storage storage)
     {
-        FileStream file = OpenLocal(localPath);
-        await using (file.ConfigureAwait(false))
-        {
-            return await ResumeUploadAsync(file, remotePath, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>Uploads a directory and what is below it. Links are not followed.</summary>
-    public async Task<SftpDirectoryResult> UploadDirectoryAsync(string localDirectory, string remoteDirectory, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(localDirectory);
-        ArgumentException.ThrowIfNullOrEmpty(remoteDirectory);
-        var total = new SftpDirectoryResult();
-        return await UploadTreeAsync(new DirectoryInfo(localDirectory), remoteDirectory.TrimEnd('/'), total, 0, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Downloads a directory and what is below it. Links are skipped, and a name that could lead outside the local directory
-    /// is refused.
-    /// </summary>
-    public async Task<SftpDirectoryResult> DownloadDirectoryAsync(string remoteDirectory, string localDirectory, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(remoteDirectory);
-        ArgumentException.ThrowIfNullOrEmpty(localDirectory);
-        var total = new SftpDirectoryResult();
-        return await DownloadTreeAsync(remoteDirectory, localDirectory, total, 0, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static FileStream OpenLocal(string path) =>
-        new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
-
-    private static async Task SkipAsync(Stream source, long count, CancellationToken cancellationToken)
-    {
-        if (source.CanSeek)
-        {
-            if (count > source.Length - source.Position)
-            {
-                throw new PathConflictException("The remote file is longer than the source.");
-            }
-
-            source.Seek(count, SeekOrigin.Current);
-            return;
-        }
-
-        byte[] skipped = new byte[64 * 1024];
-        while (count > 0)
-        {
-            int read = await source.ReadAsync(skipped.AsMemory(0, (int)Math.Min(count, skipped.Length)), cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-            {
-                throw new PathConflictException("The remote file is longer than the source.");
-            }
-
-            count -= read;
-        }
+        ArgumentNullException.ThrowIfNull(storage);
+        return storage.Resolve(_settings.UserName
+            ?? throw new InvalidOperationException("Set SftpClientSettings.UserName, or pass storage.Resolve(name)."));
     }
 
     private async Task<byte[]> OpenAsync(string path, OpenFlags flags, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
+        CheckPath(path);
         Reply reply = await RequestAsync(
             id => Request(PacketType.Open, id).String(path).UInt32((uint)flags).UInt32(0),
             cancellationToken).ConfigureAwait(false);
         return reply.Expect(PacketType.Handle).Bytes().ToArray();
     }
 
-    private async Task<long> DownloadFileAsync(string remotePath, string localPath, bool resume, CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(localPath);
-        string partial = localPath + PartialSuffix;
-        if (resume && !File.Exists(partial) && File.Exists(localPath))
-        {
-            File.Move(localPath, partial);
-        }
-
-        long fetched;
-        var file = new FileStream(partial, resume ? FileMode.OpenOrCreate : FileMode.Create, FileAccess.Write, FileShare.None, 1, FileOptions.Asynchronous);
-        await using (file.ConfigureAwait(false))
-        {
-            fetched = await ReadFileAsync(remotePath, file, file.Seek(0, SeekOrigin.End), cancellationToken).ConfigureAwait(false);
-        }
-
-        File.Move(partial, localPath, overwrite: true);
-        return fetched;
-    }
-
-    private async Task<long> ReadFileAsync(string remotePath, Stream destination, long offset, CancellationToken cancellationToken)
+    private async Task<TransferResult> DownloadCoreAsync(string remotePath, TransferSink sink, bool resume, CancellationToken cancellationToken)
     {
         byte[] handle = await OpenAsync(remotePath, OpenFlags.Read, cancellationToken).ConfigureAwait(false);
+        long offset;
+        long received;
         try
         {
             Reply stat = await RequestAsync(id => Request(PacketType.FStat, id).Bytes(handle), cancellationToken).ConfigureAwait(false);
-            ulong? size = Attributes.Read(stat.Expect(PacketType.Attrs), 3).Size;
-            if (size < (ulong)offset)
+            long? size = Attributes.Read(stat.Expect(PacketType.Attrs), 3).Size is { } said ? (long)Math.Min(said, long.MaxValue) : null;
+            if (size > _settings.MaxFileBytes)
             {
-                throw new PathConflictException("The local file is longer than the remote one.");
+                throw new LimitExceededException("The file is larger than the client accepts.");
             }
 
+            offset = await sink.BeginAsync(resume, size, cancellationToken).ConfigureAwait(false);
+            received = offset;
             var window = new Queue<(long Offset, Task<Reply> Reply)>();
             long next = offset;
-            long received = offset;
             bool ended = false;
             while (!ended)
             {
@@ -187,7 +181,7 @@ public sealed partial class SftpClient
                     next += _blockBytes;
 
                     // Past the size the server gave, one request at a time is enough to find the end.
-                    if (size is { } known && (ulong)next > known)
+                    if (next > size)
                     {
                         break;
                     }
@@ -212,9 +206,15 @@ public sealed partial class SftpClient
                         throw new TransferProtocolException("The server sent a different amount of data than was asked for.");
                     }
 
-                    await destination.WriteAsync(data, cancellationToken).ConfigureAwait(false);
                     got += data.Length;
                     received += data.Length;
+                    if (received > _settings.MaxFileBytes)
+                    {
+                        throw new LimitExceededException("The file is larger than the client accepts.");
+                    }
+
+                    await sink.WriteAsync(data, cancellationToken).ConfigureAwait(false);
+                    _settings.Progress?.Report(new TransferProgress(remotePath, received, size));
                     if (got == _blockBytes)
                     {
                         break;
@@ -225,33 +225,66 @@ public sealed partial class SftpClient
                 }
             }
 
-            if (size is { } expected && (ulong)received < expected)
+            if (size is { } expected && received != expected)
             {
-                throw new TransferProtocolException("The file ended before the size the server gave.");
+                throw new TransferProtocolException("The file did not arrive whole.");
             }
-
-            await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
-            return received - offset;
         }
         finally
         {
-            await CloseQuietlyAsync(handle).ConfigureAwait(false);
+            await CloseQuietlyAsync(handle, cancellationToken).ConfigureAwait(false);
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        FileEntry? stored = await sink.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new TransferResult(remotePath, received - offset, offset) { Stored = stored };
     }
 
     private ValueTask<Task<Reply>> ReadBlockAsync(byte[] handle, long offset, int length, CancellationToken cancellationToken) =>
         SendAsync(id => Request(PacketType.Read, id).Bytes(handle).UInt64((ulong)offset).UInt32((uint)length), cancellationToken);
 
-    private async Task<long> WriteFileAsync(Stream source, string remotePath, long offset, OpenFlags flags, CancellationToken cancellationToken)
+    private async Task<TransferResult> UploadCoreAsync(TransferSource source, string remotePath, bool resume, CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrEmpty(remotePath);
+        CheckPath(remotePath);
+
+        // The source is looked at before the remote file is touched, so that a missing one truncates nothing.
+        long? length = await source.GetLengthAsync(cancellationToken).ConfigureAwait(false);
+        long offset = 0;
+        if (resume)
+        {
+            long there = (await GetEntryAsync(remotePath, cancellationToken).ConfigureAwait(false))?.Length ?? 0;
+            offset = there > length ? 0 : there;
+        }
+
+        byte[] block = new byte[_blockBytes];
+
+        // A source of unknown length is skipped here, where running out early is noticed.
+        await source.OpenAsync(length is null ? 0 : offset, cancellationToken).ConfigureAwait(false);
+        for (long skip = length is null ? offset : 0; skip > 0;)
+        {
+            int skipped = await source.ReadAsync(block.AsMemory(0, (int)Math.Min(skip, block.Length)), cancellationToken).ConfigureAwait(false);
+            if (skipped == 0)
+            {
+                throw new PathConflictException("The remote file is longer than the source.");
+            }
+
+            skip -= skipped;
+        }
+
+        OpenFlags flags = OpenFlags.Write | OpenFlags.Create | (offset == 0 ? OpenFlags.Truncate : 0);
         byte[] handle = await OpenAsync(remotePath, flags, cancellationToken).ConfigureAwait(false);
         var window = new Queue<Task<Reply>>();
-        byte[] block = new byte[_blockBytes];
         long position = offset;
         bool first = true;
         while (true)
         {
-            int read = await source.ReadAtLeastAsync(block, block.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
+            int read = 0;
+            int more;
+            while (read < block.Length && (more = await source.ReadAsync(block.AsMemory(read), cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                read += more;
+            }
 
             // A resumed upload with nothing left still writes once, empty, so that the server knows it was carried on.
             if (read == 0 && !(first && offset > 0))
@@ -265,6 +298,7 @@ public sealed partial class SftpClient
                 id => new PacketWriter(PacketType.Write, read + 64).UInt32(id).Bytes(handle).UInt64((ulong)at).Bytes(block.AsSpan(0, read)),
                 cancellationToken).ConfigureAwait(false));
             position += read;
+            _settings.Progress?.Report(new TransferProgress(remotePath, position, length));
             while (window.Count >= _settings.MaxPendingRequests || (read == 0 && window.Count > 0))
             {
                 await CheckWriteAsync(handle, window.Dequeue(), cancellationToken).ConfigureAwait(false);
@@ -281,8 +315,14 @@ public sealed partial class SftpClient
             await CheckWriteAsync(handle, window.Dequeue(), cancellationToken).ConfigureAwait(false);
         }
 
+        // Not closed, for the same reason as after a failed read.
+        if (length is { } expected && position != expected)
+        {
+            throw new TransferProtocolException("The source changed while it was being sent.");
+        }
+
         (await RequestAsync(id => Request(PacketType.Close, id).Bytes(handle), cancellationToken).ConfigureAwait(false)).EnsureOk();
-        return position - offset;
+        return new TransferResult(remotePath, position - offset, offset);
     }
 
     // A refused write ends the upload; the handle is closed to free it, and the server decides what becomes of the file.
@@ -291,99 +331,8 @@ public sealed partial class SftpClient
         Reply reply = await write.WaitAsync(cancellationToken).ConfigureAwait(false);
         if (reply.Error() is { } error)
         {
-            await CloseQuietlyAsync(handle).ConfigureAwait(false);
+            await CloseQuietlyAsync(handle, cancellationToken).ConfigureAwait(false);
             throw error;
         }
-    }
-
-    private async Task<SftpDirectoryResult> UploadTreeAsync(
-        DirectoryInfo local,
-        string remote,
-        SftpDirectoryResult total,
-        int depth,
-        CancellationToken cancellationToken)
-    {
-        FileSystemInfo[] children = local.GetFileSystemInfos();
-        try
-        {
-            await CreateDirectoryAsync(remote, cancellationToken).ConfigureAwait(false);
-        }
-        catch (FileTransferException) when (!cancellationToken.IsCancellationRequested)
-        {
-            if (await GetEntryAsync(remote, cancellationToken).ConfigureAwait(false) is not { IsDirectory: true })
-            {
-                throw;
-            }
-        }
-
-        foreach (FileSystemInfo child in children.OrderBy(c => c.Name, StringComparer.Ordinal))
-        {
-            string target = remote + "/" + child.Name;
-            if (child.LinkTarget is not null)
-            {
-                total = total with { Skipped = total.Skipped + 1 };
-            }
-            else if (child is DirectoryInfo directory)
-            {
-                if (depth >= MaxDirectoryDepth)
-                {
-                    throw new LimitExceededException("The directories are nested too deeply.");
-                }
-
-                total = await UploadTreeAsync(directory, target, total with { Directories = total.Directories + 1 }, depth + 1, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            else
-            {
-                long sent = await UploadAsync(child.FullName, target, cancellationToken).ConfigureAwait(false);
-                total = total with { Files = total.Files + 1, BytesTransferred = total.BytesTransferred + sent };
-            }
-        }
-
-        return total;
-    }
-
-    private async Task<SftpDirectoryResult> DownloadTreeAsync(
-        string remote,
-        string local,
-        SftpDirectoryResult total,
-        int depth,
-        CancellationToken cancellationToken)
-    {
-        IReadOnlyList<SftpEntry> entries = await ListAsync(remote, cancellationToken).ConfigureAwait(false);
-        Directory.CreateDirectory(local);
-
-        // Sorted, so that a file is in place before one named like its partial download is written.
-        foreach (SftpEntry entry in entries.OrderBy(e => e.Name, StringComparer.Ordinal))
-        {
-            // The names are the server's. Nothing that could mean another directory here is used.
-            if (entry.Name.Contains('\\', StringComparison.Ordinal) || (OperatingSystem.IsWindows() && !VirtualPath.IsValidName(entry.Name)))
-            {
-                throw new TransferProtocolException("The server listed a name that is not safe to create here.");
-            }
-
-            string target = Path.Join(local, entry.Name);
-            if (entry.Kind is SftpEntryKind.Link or SftpEntryKind.Other)
-            {
-                total = total with { Skipped = total.Skipped + 1 };
-            }
-            else if (entry.IsDirectory)
-            {
-                if (depth >= MaxDirectoryDepth)
-                {
-                    throw new LimitExceededException("The directories are nested too deeply.");
-                }
-
-                total = await DownloadTreeAsync(entry.Path, target, total with { Directories = total.Directories + 1 }, depth + 1, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            else
-            {
-                long fetched = await DownloadAsync(entry.Path, target, cancellationToken).ConfigureAwait(false);
-                total = total with { Files = total.Files + 1, BytesTransferred = total.BytesTransferred + fetched };
-            }
-        }
-
-        return total;
     }
 }

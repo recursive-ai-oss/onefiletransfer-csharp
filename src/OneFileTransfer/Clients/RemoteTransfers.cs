@@ -29,6 +29,11 @@ public enum RemoteEntryKind
 /// <param name="LastModified">Modification time, or null if the server did not say.</param>
 public sealed record RemoteEntry(string Name, string Path, RemoteEntryKind Kind, long? Length, DateTimeOffset? LastModified)
 {
+    /// <summary>
+    /// The POSIX mode bits without the file type, where the protocol and server give them (SFTP); otherwise null.
+    /// </summary>
+    public int? Permissions { get; init; }
+
     /// <summary>True for a directory.</summary>
     public bool IsDirectory => Kind == RemoteEntryKind.Directory;
 }

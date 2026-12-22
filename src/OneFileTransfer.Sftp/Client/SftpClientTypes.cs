@@ -1,8 +1,17 @@
+using RecursiveAI.OneFileTransfer.Clients;
+
 namespace RecursiveAI.OneFileTransfer.Sftp;
 
 /// <summary>How an <see cref="SftpClient"/> behaves. Sizes are bytes.</summary>
 public sealed record SftpClientSettings
 {
+    /// <summary>
+    /// Whose directory the <see cref="Storage"/> overloads of the transfer methods use; null. The client is handed streams
+    /// that are already logged in, so it cannot know the name by itself. Without it those overloads throw
+    /// <see cref="InvalidOperationException"/>.
+    /// </summary>
+    public string? UserName { get; init; }
+
     /// <summary>Reads or writes in flight at once during a transfer; 32.</summary>
     public int MaxPendingRequests { get; init; } = 32;
 
@@ -15,52 +24,33 @@ public sealed record SftpClientSettings
     /// <summary>The largest reply accepted; 1 MiB.</summary>
     public int MaxReplyBytes { get; init; } = 1024 * 1024;
 
-    /// <summary>The most entries one listing may return; 100 000.</summary>
-    public int MaxListEntries { get; init; } = 100_000;
+    /// <summary>The most entries one listing, or one recursive transfer, may hold; 100 000.</summary>
+    public int MaxListingEntries { get; init; } = 100_000;
+
+    /// <summary>The largest directory listing in bytes; 32 MiB.</summary>
+    public int MaxListingBytes { get; init; } = 32 * 1024 * 1024;
+
+    /// <summary>The largest file a download may bring; 16 GiB.</summary>
+    public long MaxFileBytes { get; init; } = 16L * 1024 * 1024 * 1024;
+
+    /// <summary>The deepest a recursive transfer goes; 32 directories.</summary>
+    public int MaxDirectoryDepth { get; init; } = 32;
+
+    /// <summary>
+    /// Keep what arrived of a broken download (in <c>&lt;file&gt;.partial</c>, or suspended in a store that can resume) for
+    /// <c>ResumeDownloadAsync</c>, instead of discarding it. False by default; downloads made by <c>ResumeDownloadAsync</c>
+    /// always keep it.
+    /// </summary>
+    public bool KeepPartialDownloads { get; init; }
+
+    /// <summary>Told the progress of each file, on the thread doing the transfer.</summary>
+    public IProgress<TransferProgress>? Progress { get; init; }
 
     /// <summary>Leave the streams open when the client is disposed (false).</summary>
     public bool LeaveOpen { get; init; }
-}
-
-/// <summary>A file or directory as a server reports it. Everything in it is what the server said and is untrusted.</summary>
-/// <param name="Name">The last name. Listings with names that are not single names are refused.</param>
-/// <param name="Path">The path that was asked about, joined with the name for a listing; pass it back to the client.</param>
-/// <param name="Kind">What it is.</param>
-/// <param name="Length">Size in bytes, or null if the server did not say.</param>
-/// <param name="LastModified">Modification time, or null if the server did not say.</param>
-public sealed record SftpEntry(string Name, string Path, SftpEntryKind Kind, long? Length, DateTimeOffset? LastModified)
-{
-    /// <summary>The POSIX mode bits without the file type, or null if the server did not say.</summary>
-    public int? Permissions { get; init; }
-
-    /// <summary>True for a directory.</summary>
-    public bool IsDirectory => Kind == SftpEntryKind.Directory;
-}
-
-/// <summary>What a remote entry is.</summary>
-public enum SftpEntryKind
-{
-    /// <summary>A file.</summary>
-    File,
-
-    /// <summary>A directory.</summary>
-    Directory,
-
-    /// <summary>A symbolic link. Recursive transfers skip it.</summary>
-    Link,
-
-    /// <summary>Anything else, such as a device or a socket. Recursive transfers skip it.</summary>
-    Other,
 }
 
 /// <summary>Room on the server's storage.</summary>
 /// <param name="TotalBytes">The size of the file system or quota.</param>
 /// <param name="FreeBytes">What this user can still use.</param>
 public readonly record struct SftpSpace(long TotalBytes, long FreeBytes);
-
-/// <summary>A completed directory transfer.</summary>
-/// <param name="Files">Files transferred.</param>
-/// <param name="Directories">Directories below the top one.</param>
-/// <param name="BytesTransferred">Bytes moved.</param>
-/// <param name="Skipped">Links and special files that were left out.</param>
-public readonly record struct SftpDirectoryResult(int Files, int Directories, long BytesTransferred, int Skipped);

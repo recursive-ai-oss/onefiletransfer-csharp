@@ -7,7 +7,9 @@ namespace RecursiveAI.OneFileTransfer.Sftp;
 /// An SFTP version 3 client over a pair of streams connected to a server, such as an SSH subsystem channel or a server
 /// program's standard input and output. Calls may run concurrently. Server failures arrive as
 /// <see cref="FileTransferException"/> types whose <see cref="FileTransferException.ReplyCode"/> is the SFTP status code; a
-/// lost connection or a malformed reply is a <see cref="TransferProtocolException"/>, after which the client is unusable.
+/// lost connection or a malformed reply is a <see cref="TransferProtocolException"/>, after which the client is unusable
+/// (<see cref="IsConnected"/>). Remote paths are strings as the server knows them, relative ones taken from the directory
+/// it starts in; one holding NUL is refused with <see cref="PermissionDeniedException"/> before anything is sent.
 /// </summary>
 public sealed partial class SftpClient : IAsyncDisposable
 {
@@ -33,6 +35,18 @@ public sealed partial class SftpClient : IAsyncDisposable
         _blockBytes = Math.Min(settings.BlockBytes, 32 * 1024);
     }
 
+    /// <summary>False once the connection is lost or the client disposed, after which every call fails.</summary>
+    public bool IsConnected
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _broken is null;
+            }
+        }
+    }
+
     /// <summary>The extensions the server announced, with their versions.</summary>
     public IReadOnlyDictionary<string, string> ServerExtensions => _extensions;
 
@@ -54,6 +68,8 @@ public sealed partial class SftpClient : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxPendingRequests, 1, nameof(settings));
         ArgumentOutOfRangeException.ThrowIfLessThan(settings.BlockBytes, 1, nameof(settings));
         ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxReplyBytes, 34000, nameof(settings));
+        ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxListingEntries, 0, nameof(settings));
+        ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxDirectoryDepth, 0, nameof(settings));
         var client = new SftpClient(input, output, settings);
         try
         {
@@ -314,6 +330,9 @@ public sealed partial class SftpClient : IAsyncDisposable
                 StatusCode.PermissionDenied => new PermissionDeniedException(message) { ReplyCode = (int)code },
                 StatusCode.BadMessage => new TransferProtocolException(message) { ReplyCode = (int)code },
                 StatusCode.OpUnsupported => new OperationNotSupportedException(message) { ReplyCode = (int)code },
+                StatusCode.NoConnection or StatusCode.ConnectionLost => new TransferProtocolException(message) { ReplyCode = (int)code },
+                StatusCode.FileAlreadyExists or StatusCode.DirNotEmpty => new PathConflictException(message) { ReplyCode = (int)code },
+                StatusCode.QuotaExceeded => new QuotaExceededException(message) { ReplyCode = (int)code },
                 _ => new RemoteStorageException(message) { ReplyCode = (int)code },
             };
         }

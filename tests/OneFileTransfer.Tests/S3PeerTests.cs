@@ -33,7 +33,7 @@ public class S3PeerTests
         }
     }
 
-    private static S3ClientSettings Settings(HttpMessageHandler? handler = null) => new()
+    internal static S3ClientSettings Settings(HttpMessageHandler? handler = null) => new()
     {
         Endpoint = Endpoint,
         Region = "us-east-1",
@@ -44,7 +44,7 @@ public class S3PeerTests
 
     private static void Note(string text) => TestContext.Current.TestOutputHelper!.WriteLine(text);
 
-    private static async Task<string> NewBucketAsync()
+    internal static async Task<string> NewBucketAsync()
     {
         string bucket = "test-" + RandomNumberGenerator.GetHexString(12, lowercase: true);
         var scope = new CredentialScope(DateTimeOffset.UtcNow, "us-east-1");

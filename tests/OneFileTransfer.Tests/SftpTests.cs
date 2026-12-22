@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Clients;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -242,15 +243,15 @@ public sealed class SftpTests
 
         Assert.Equal("/", await client.ResolvePathAsync());
         await client.CreateDirectoryAsync("/docs");
-        Assert.Equal(5, await client.UploadAsync(Text("hello"), "docs/a.txt"));
+        Assert.Equal(5, (await client.UploadAsync(Text("hello"), "docs/a.txt")).BytesTransferred);
         Assert.Equal("hello", await GetAsync(client, "/docs/a.txt"));
         await client.SetPermissionsAsync("docs/a.txt", 0x180);
         await client.SetLastModifiedAsync("docs/a.txt", new DateTimeOffset(2001, 2, 3, 4, 5, 6, TimeSpan.Zero));
-        SftpEntry entry = Assert.Single(await client.ListAsync("docs"));
+        RemoteEntry entry = Assert.Single(await client.ListAsync("docs"));
         Assert.Equal(("a.txt", "docs/a.txt", 5L, 2001), (entry.Name, entry.Path, entry.Length, entry.LastModified!.Value.Year));
 
         await client.UploadAsync(Text("other"), "docs/b.txt");
-        await Assert.ThrowsAsync<RemoteStorageException>(() => client.RenameAsync("docs/a.txt", "docs/b.txt"));
+        await Assert.ThrowsAsync<PathConflictException>(() => client.RenameAsync("docs/a.txt", "docs/b.txt"));
         await client.RenameAsync("docs/a.txt", "docs/b.txt", overwrite: true);
         Assert.Equal("hello", await GetAsync(client, "docs/b.txt"));
         Assert.Null(await client.GetEntryAsync("docs/a.txt"));
@@ -281,16 +282,16 @@ public sealed class SftpTests
         byte[] content = RandomNumberGenerator.GetBytes(300_123);
         await pair.Client.UploadAsync(new MemoryStream(content), "big");
         var back = new MemoryStream();
-        Assert.Equal(content.Length, await pair.Client.DownloadAsync("big", back));
+        Assert.Equal(content.Length, (await pair.Client.DownloadAsync("big", back)).BytesTransferred);
         Assert.Equal(content, back.ToArray());
 
         var half = new MemoryStream();
         half.Write(content, 0, 1234);
-        Assert.Equal(content.Length - 1234, await pair.Client.ResumeDownloadAsync("big", half));
+        Assert.Equal(content.Length - 1234, (await pair.Client.ResumeDownloadAsync("big", half)).BytesTransferred);
         Assert.Equal(content, half.ToArray());
 
         await pair.Client.UploadAsync(new MemoryStream(content, 0, 70_000), "part");
-        Assert.Equal(content.Length - 70_000, await pair.Client.ResumeUploadAsync(new MemoryStream(content), "part"));
+        Assert.Equal(content.Length - 70_000, (await pair.Client.ResumeUploadAsync(new MemoryStream(content), "part")).BytesTransferred);
         var resumed = new MemoryStream();
         await pair.Client.DownloadAsync("part", resumed);
         Assert.Equal(content, resumed.ToArray());
@@ -372,7 +373,7 @@ public sealed class SftpTests
         await using SftpPair pair = await SftpPair.StartAsync(rig);
         Assert.Equal(6, (await pair.Client.GetEntryAsync("f"))!.Length);
         Assert.Empty(await pair.Client.ListAsync());
-        Assert.Equal(4, await pair.Client.ResumeUploadAsync(Text("first half"), "f"));
+        Assert.Equal(4, (await pair.Client.ResumeUploadAsync(Text("first half"), "f")).BytesTransferred);
         Assert.Equal("first half", await rig.ReadAsync("f"));
         Assert.Equal(["upload /f"], rig.EventsOf("upload"));
     }
@@ -388,7 +389,7 @@ public sealed class SftpTests
         }
 
         await using SftpPair pair = await SftpPair.StartAsync(rig);
-        Assert.Equal(0, await pair.Client.ResumeUploadAsync(Text("all of it"), "f"));
+        Assert.Equal(0, (await pair.Client.ResumeUploadAsync(Text("all of it"), "f")).BytesTransferred);
         Assert.Equal("all of it", await rig.ReadAsync("f"));
     }
 
@@ -706,9 +707,9 @@ public sealed class SftpTests
                 }
             });
             var source = new PatternStream(bytes);
-            Assert.Equal(bytes, await pair.Client.UploadAsync(source, "large"));
+            Assert.Equal(bytes, (await pair.Client.UploadAsync(source, "large")).BytesTransferred);
             var sink = new PatternStream(bytes);
-            Assert.Equal(bytes, await pair.Client.DownloadAsync("large", sink));
+            Assert.Equal(bytes, (await pair.Client.DownloadAsync("large", sink)).BytesTransferred);
             await stop.CancelAsync();
             await sampling;
             TestContext.Current.TestOutputHelper!.WriteLine(
