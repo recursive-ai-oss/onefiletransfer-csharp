@@ -7,6 +7,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Added
 
 - Sample programs for each common job: servers for FTPS, SFTP, WebDAV, S3 and AS2, per-user S3 storage, refusing an upload, and pulling files over FTPS or SFTP.
+- The HTTP servers close the longest-idle connection of an address at the connection limit, so that the Windows WebDAV client, which opens many, keeps working.
 - A WebDAV server (classes 1 and 2, with locks and quota properties) over any storage target.
 - Core model: users and authentication providers, permissions, quotas, path confinement, the storage contract with an in-memory target, commit-on-completion uploads with a pre-commit hook, events, audit records, limits with login back-off, typed errors and TLS settings.
 - Users from a JSON configuration, code or a password file that is re-read on change, with PBKDF2 password hashes, access keys and a composite provider.

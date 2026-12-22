@@ -24,6 +24,11 @@ All limits are on by default and set in one place, shared by the protocol server
 | Time to log in / idle time | 1 min / 5 min |
 | Memory target capacity | 256 MiB |
 
+A desktop client may open a new connection for most of its requests and leave the old ones open; the Windows WebDAV client
+does. So when an HTTP server reaches a connection limit, it closes the connection from the same address that has waited
+longest for its next request, and takes the new one. A connection in the middle of a request, or one that has not made its
+first, is not closed; if no other can be, the new one is refused.
+
 ## Login back-off
 
 After the free failures, each further one doubles the wait. While waiting, attempts are refused without the credential being checked. Once an address has a failure, attempts still in progress count against the free ones, so parallel connections gain no extra guesses. A successful login does not clear the count. Over SFTP, the public keys a connection offers in vain count together as one failure, and not at all if it then logs in. An IPv6 /64 counts as one address. The per-name figure slows guessing spread over many addresses; its wait is kept short because anyone can trigger it.

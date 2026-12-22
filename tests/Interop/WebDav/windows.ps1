@@ -102,14 +102,29 @@ try {
         Rename-Item -LiteralPath "$drive\$folder" -NewName $moved
         @(Get-ChildItem -LiteralPath (Join-Path $data $moved)).Count -eq $names.Count -and -not (Test-Path -LiteralPath (Join-Path $data $folder))
     }
-    Check 'delete the directory with its files' { Remove-Item -LiteralPath "$drive\$moved" -Recurse -Force; -not (Test-Path -LiteralPath (Join-Path $data $moved)) }
+    # One file at a time and then the empty directory: nothing is ever deleted recursively through the mapped drive.
+    Check 'delete the files and then the empty directory' {
+        foreach ($name in $names) { [IO.File]::Delete("$drive\$moved\$name") }
+        [IO.Directory]::Delete("$drive\$moved")
+        -not (Test-Path -LiteralPath (Join-Path $data $moved))
+    }
 
     # Beyond the client's default FileSizeLimitInBytes of 50,000,000.
     $large = Join-Path $local 'large.bin'
     NewFile $large ($LargeMegabytes * 1000000)
     Check "upload a file of $LargeMegabytes MB" { Copy-Item -LiteralPath $large -Destination "$drive\large.bin"; (Hash (Join-Path $data 'large.bin')) -eq (Hash $large) }
     Copy-Item -LiteralPath $large -Destination (Join-Path $data 'served.bin') -Force
-    Check "download a file of $LargeMegabytes MB" { $back = Join-Path $local 'back.bin'; Copy-Item -LiteralPath "$drive\served.bin" -Destination $back; (Hash $back) -eq (Hash $large) }
+    # The client refuses to download more than FileSizeLimitInBytes, going by the size in the listing.
+    $limit = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters').FileSizeLimitInBytes
+    $back = Join-Path $local 'back.bin'
+    if ($LargeMegabytes * 1000000 -le $limit) {
+        Check "download a file of $LargeMegabytes MB" { Copy-Item -LiteralPath "$drive\served.bin" -Destination $back; (Hash $back) -eq (Hash $large) }
+    } else {
+        Check "the client refuses to download $LargeMegabytes MB, over its limit of $limit bytes" {
+            try { Copy-Item -LiteralPath "$drive\served.bin" -Destination $back; $false }
+            catch { Write-Host "     $($_.Exception.Message.Trim())"; -not (Test-Path -LiteralPath $back) }
+        }
+    }
 }
 finally {
     if ($drive) {

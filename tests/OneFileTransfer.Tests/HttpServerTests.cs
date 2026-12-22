@@ -334,12 +334,13 @@ public sealed class HttpServerTests
     public async Task ConnectionsOverTheLimitAreClosed()
     {
         await using var rig = new HttpRig(new TransferLimits { MaxConnectionsPerAddress = 1 });
+        // A connection that has made no request yet is not given up for another.
         using RawConnection first = await rig.ConnectAsync();
-        await first.SendAsync(Get);
-        await first.ReadAsync(2000, until: " x");
         using RawConnection second = await rig.ConnectAsync();
 
         Assert.Equal(("", true), await second.ReadAsync(3000));
+        await first.SendAsync(Get);
+        Assert.StartsWith("HTTP/1.1 200 ", (await first.ReadAsync(2000, until: " x")).Reply, StringComparison.Ordinal);
     }
 
     [Fact]
