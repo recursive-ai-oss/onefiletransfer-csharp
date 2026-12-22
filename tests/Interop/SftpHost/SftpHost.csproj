@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Serves SFTP on standard input and output, for clients that can start a server program themselves. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/OneFileTransfer.Sftp/OneFileTransfer.Sftp.csproj" />
+  </ItemGroup>
+
+</Project>
