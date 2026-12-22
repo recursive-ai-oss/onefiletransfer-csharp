@@ -154,7 +154,7 @@ public sealed class ResumeSafetyTests : IAsyncLifetime
             Port = ftp.Server.LocalEndPoint.Port,
             UserName = "alice",
             Password = Rig.Password,
-            CertificateHostName = "test certificate",
+            CertificateHostName = "test.invalid",
             AcceptAnyCertificate = true,
         });
         return await client.ResumeUploadAsync(source, "f");
