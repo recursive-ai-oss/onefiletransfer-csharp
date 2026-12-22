@@ -45,7 +45,10 @@ internal sealed class SegmentBuffer
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    public HttpContent ToContent() => new Content(this);
+    public HttpContent ToContent() => new Content(this, 0, Length);
+
+    /// <summary>Part of the content as a request body.</summary>
+    public HttpContent ToContent(long offset, long count) => new Content(this, offset, count);
 
     /// <summary>The content as a stream; reads see the buffer as it is now.</summary>
     public Stream OpenRead() => new Reader(this);
@@ -64,22 +67,26 @@ internal sealed class SegmentBuffer
     private ReadOnlyMemory<byte> Segment(int index) =>
         _segments[index].AsMemory(0, (int)Math.Min(SegmentBytes, Length - ((long)index * SegmentBytes)));
 
-    private sealed class Content(SegmentBuffer buffer) : HttpContent
+    private sealed class Content(SegmentBuffer buffer, long offset, long count) : HttpContent
     {
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
             SerializeToStreamAsync(stream, context, CancellationToken.None);
 
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
         {
-            for (int i = 0; i < buffer._segments.Count; i++)
+            long end = offset + count;
+            for (long at = offset; at < end;)
             {
-                await stream.WriteAsync(buffer.Segment(i), cancellationToken).ConfigureAwait(false);
+                ReadOnlyMemory<byte> segment = buffer.Segment((int)(at / SegmentBytes))[(int)(at % SegmentBytes)..];
+                int length = (int)Math.Min(segment.Length, end - at);
+                await stream.WriteAsync(segment[..length], cancellationToken).ConfigureAwait(false);
+                at += length;
             }
         }
 
         protected override bool TryComputeLength(out long length)
         {
-            length = buffer.Length;
+            length = count;
             return true;
         }
     }

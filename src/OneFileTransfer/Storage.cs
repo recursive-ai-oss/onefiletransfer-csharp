@@ -130,6 +130,88 @@ public sealed class Storage
 
     #endregion
 
+    #region Azure Blob
+
+    private static readonly System.Buffers.SearchValues<char> ContainerNameCharacters =
+        System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789-");
+
+    /// <summary>
+    /// An Azure Blob Storage container. By default each user gets a name prefix of their own in it; with <c>{user}</c> in the
+    /// container name each user gets a container of their own, which must exist. A user name that does not fit a container name
+    /// (lower-case letters, digits and single hyphens, 3 to 63 characters) is then refused.
+    /// </summary>
+    /// <param name="container">The container name or template.</param>
+    /// <param name="prefix">The name prefix template; by default <c>{user}</c>, or none when the container is already per user.</param>
+    /// <param name="settings">
+    /// Account, endpoint, credentials and sizes; the account and connection string of the environment and the credential chain by
+    /// default.
+    /// </param>
+    /// <exception cref="ArgumentException">No account is configured, or the settings are not usable.</exception>
+    public static Storage AzureBlob(string container, string? prefix = null, AzureBlobClientSettings? settings = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(container);
+        var client = new AzureBlobClient(settings);
+        return PerContainer(
+            container,
+            prefix,
+            name => new AzureBlobFileStore(client, name),
+            static name => name.Length is >= 3 and <= 63 && name[0] != '-' && name[^1] != '-' && !name.Contains("--", StringComparison.Ordinal)
+                && name.AsSpan().IndexOfAnyExcept(ContainerNameCharacters) < 0,
+            "container");
+    }
+
+    #endregion
+
+    #region Google Cloud Storage
+
+    private static readonly System.Buffers.SearchValues<char> GcsBucketNameCharacters =
+        System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789.-_");
+
+    /// <summary>
+    /// A Google Cloud Storage bucket. By default each user gets a name prefix of their own in it; with <c>{user}</c> in the
+    /// bucket name each user gets a bucket of their own, which must exist. A user name that does not fit a bucket name
+    /// (lower-case letters, digits, dots, hyphens and underscores, 3 to 63 characters) is then refused.
+    /// </summary>
+    /// <param name="bucket">The bucket name or template.</param>
+    /// <param name="prefix">The name prefix template; by default <c>{user}</c>, or none when the bucket is already per user.</param>
+    /// <param name="settings">Endpoint, credentials and sizes; Google Cloud with Application Default Credentials by default.</param>
+    public static Storage Gcs(string bucket, string? prefix = null, GcsClientSettings? settings = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(bucket);
+        var client = new GcsClient(settings);
+        return PerContainer(
+            bucket,
+            prefix,
+            name => new GcsFileStore(client, name),
+            static name => name.Length is >= 3 and <= 63 && char.IsAsciiLetterOrDigit(name[0]) && char.IsAsciiLetterOrDigit(name[^1])
+                && name.AsSpan().IndexOfAnyExcept(GcsBucketNameCharacters) < 0,
+            "bucket");
+    }
+
+    #endregion
+
+    // One store for a fixed name; for a name with {user}, one per name, because quota accounting and pending uploads are kept
+    // per store.
+    private static Storage PerContainer(string template, string? prefix, Func<string, IFileStore> create, Func<string, bool> isValid, string kind)
+    {
+        if (!template.Contains(StorageTemplate.UserPlaceholder, StringComparison.Ordinal))
+        {
+            IFileStore store = create(template);
+            return new Storage(_ => store, prefix ?? StorageTemplate.UserPlaceholder);
+        }
+
+        var stores = new System.Collections.Concurrent.ConcurrentDictionary<string, IFileStore>(StringComparer.Ordinal);
+        return Custom(
+            user =>
+            {
+                string name = StorageTemplate.Expand(template, user);
+                return isValid(name)
+                    ? stores.GetOrAdd(name, static (n, c) => c(n), create)
+                    : throw new PermissionDeniedException($"The user name cannot be used in a {kind} name.");
+            },
+            prefix ?? "");
+    }
+
     /// <summary>The store and root for a user.</summary>
     /// <exception cref="PermissionDeniedException">A template needs the name and it is not a safe path name.</exception>
     public StorageLocation Resolve(string userName)
