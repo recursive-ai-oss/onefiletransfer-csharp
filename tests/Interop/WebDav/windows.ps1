@@ -3,14 +3,22 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tests\Interop\WebDav\windows.ps1 -Driver <driver dll> -Work <directory>
 #
-# <driver dll> is the built tests/Interop/WebDav assembly. It changes nothing by itself: the share is served over plain
-# HTTP and logs the client in itself (see DesktopShare.cs), so no certificate is trusted and no password is given. Using
+# <driver dll> is the built tests/Interop/WebDav assembly. The script changes no setting and trusts no certificate. Using
 # the share starts the WebClient service, which the caller has to allow for and stop again. requests.log in the work
 # directory records what the client sent.
+#
+# By default the share is served over plain HTTP and logs the client in itself (see DesktopShare.cs). With -Https it is
+# served over TLS and the client signs in with Basic authentication, first as a user with an ASCII password and then as one
+# whose password is not ASCII. The share prints the thumbprint of its certificate, which is for localhost only, is not an
+# authority and lasts a day, and the script waits until that certificate is among the machine's trusted roots: an
+# administrator adds <work>\share's test-certificate.cer there before, and removes it after. The key stays in the share's
+# memory and is gone when it stops.
 param(
     [Parameter(Mandatory = $true)] [string] $Driver,
     [Parameter(Mandatory = $true)] [string] $Work,
-    [int] $LargeMegabytes = 60
+    [int] $LargeMegabytes = 60,
+    [switch] $Https,
+    [int] $TrustMinutes = 30
 )
 $ErrorActionPreference = 'Stop'
 $script:failures = 0
@@ -36,19 +44,38 @@ $local = Join-Path $Work 'local'
 $data = Join-Path $Work 'data\alice'
 New-Item -ItemType Directory -Force $local, $data | Out-Null
 
-$server = Start-Process dotnet -ArgumentList "`"$Driver`" --desktop --work `"$Work`" --open" -PassThru -WindowStyle Hidden `
+$mode = if ($Https) { '--minutes 60' } else { '--open' }
+$server = Start-Process dotnet -ArgumentList "`"$Driver`" --desktop --work `"$Work`" $mode" -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $Work 'server.out') -RedirectStandardError (Join-Path $Work 'server.err')
 $drive = $null
 try {
     $ready = Join-Path $Work 'share.txt'
     for ($i = 0; $i -lt 100 -and -not (Test-Path $ready); $i++) { Start-Sleep -Milliseconds 200 }
-    $port = ((Get-Content $ready) -match '^port ') -replace '^port ', ''
+    Start-Sleep -Milliseconds 500
+    $share = Get-Content -LiteralPath $ready -Encoding UTF8
+    function Value([string] $name) { ($share -match "^$name ") -replace "^$name ", '' }
+    $port = Value 'port'
     $unc = "\\localhost@$port\DavWWWRoot"
+    $credentials = @()
+    if ($Https) {
+        $unc = "\\localhost@SSL@$port\DavWWWRoot"
+        $credentials = @((Value 'password'), '/user:alice')
+        $thumbprint = Value 'thumbprint'
+        Write-Output "certificate $(Join-Path $Work 'test-certificate.cer')"
+        Write-Output "SHA-1 thumbprint $thumbprint"
+        Write-Output "waiting up to $TrustMinutes minutes for it to be trusted"
+        $until = (Get-Date).AddMinutes($TrustMinutes)
+        while (-not (Test-Path "Cert:\LocalMachine\Root\$thumbprint")) {
+            if ((Get-Date) -gt $until) { throw 'the certificate was not added' }
+            Start-Sleep -Seconds 5
+        }
+        Write-Output 'the certificate is trusted'
+    }
 
     # A free letter, mapped for this run only.
     $drive = [char[]](90..71) | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
     $drive = "${drive}:"
-    $mapped = & net.exe use $drive $unc /persistent:no 2>&1
+    $mapped = & net.exe use $drive $unc @credentials /persistent:no 2>&1
     Check "map $drive to $unc" { $LASTEXITCODE -eq 0 }
     Write-Output "     $mapped"
 
@@ -107,6 +134,22 @@ try {
         foreach ($name in $names) { [IO.File]::Delete("$drive\$moved\$name") }
         [IO.Directory]::Delete("$drive\$moved")
         -not (Test-Path -LiteralPath (Join-Path $data $moved))
+    }
+
+    Check 'save in place' {
+        [IO.File]::WriteAllText("$drive\saved.txt", 'first')
+        [IO.File]::WriteAllText("$drive\saved.txt", 'first and second')
+        [IO.File]::ReadAllText((Join-Path $data 'saved.txt')) -ceq 'first and second' -and [IO.File]::ReadAllText("$drive\saved.txt") -ceq 'first and second'
+    }
+
+    if ($Https) {
+        Check 'the client signed in as alice' { (Get-Content (Join-Path $Work 'requests.log')) -match 'Basic \(user alice,' }
+        & net.exe use $drive /delete /y 2>&1 | Out-Null
+        $mapped = & net.exe use $drive $unc (Value 'carol') /user:carol /persistent:no 2>&1
+        Check 'sign in with a password that is not ASCII' { $LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath "$drive\saved.txt") }
+        Write-Output "     $mapped"
+        Write-Output "     carol was sent as: $((Get-Content (Join-Path $Work 'requests.log') | Select-String -Pattern 'Basic \(user carol, [^)]*\)' -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique) -join ', ')"
+        Check 'no password was saved' { -not ((& cmdkey.exe /list) -match 'localhost') }
     }
 
     # Beyond the client's default FileSizeLimitInBytes of 50,000,000.
