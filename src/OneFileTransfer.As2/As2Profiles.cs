@@ -7,6 +7,11 @@ namespace RecursiveAI.OneFileTransfer.As2;
 /// <summary>
 /// One of our certificates with its RSA or ECDSA private key, used to sign what we send and to open what is encrypted to us.
 /// The certificate and key stay the caller's: dispose them after the profile is no longer in use.
+/// <para>
+/// Opening what is encrypted to an elliptic-curve certificate needs key agreement. Windows binds a certificate that may sign to
+/// signing only, so there the key is exported and imported again for agreement, which its export policy has to allow: load a
+/// PKCS#12 file with <see cref="X509KeyStorageFlags.Exportable"/>. RSA certificates and other systems need nothing.
+/// </para>
 /// </summary>
 public sealed class As2KeyPair
 {
@@ -14,7 +19,9 @@ public sealed class As2KeyPair
 
     /// <summary>Wraps a certificate that has its private key.</summary>
     /// <param name="certificate">An RSA or ECDSA certificate with a private key.</param>
-    /// <exception cref="ArgumentException">There is no private key, or it is of another kind.</exception>
+    /// <exception cref="ArgumentException">
+    /// There is no private key, it is of another kind, or it is an elliptic-curve key that cannot be used for key agreement.
+    /// </exception>
     public As2KeyPair(X509Certificate2 certificate)
     {
         ArgumentNullException.ThrowIfNull(certificate);
@@ -28,6 +35,19 @@ public sealed class As2KeyPair
         if (rsa is null && ec is null)
         {
             throw new ArgumentException("AS2 needs an RSA or ECDSA key.", nameof(certificate));
+        }
+
+        // Found out here and not at the first message a partner encrypts to us.
+        if (rsa is null)
+        {
+            using ECDiffieHellman? agreement = KeyAgreement(certificate);
+            if (agreement is null)
+            {
+                throw new ArgumentException(
+                    "The elliptic-curve key cannot be used to decrypt: Windows needs it to be exportable. "
+                    + "Load the certificate with X509KeyStorageFlags.Exportable, or use an RSA certificate.",
+                    nameof(certificate));
+            }
         }
 
         _certificate = certificate;
@@ -67,10 +87,40 @@ public sealed class As2KeyPair
             return CmsDecryptionKey.FromRsa(rsa, Parsed);
         }
 
-        ECDiffieHellman ec = _certificate.GetECDiffieHellmanPrivateKey()
+        ECDiffieHellman ec = KeyAgreement(_certificate)
             ?? throw new InvalidOperationException("The EC key cannot be used for key agreement.");
         key = ec;
         return CmsDecryptionKey.FromECDiffieHellman(ec, Parsed);
+    }
+
+    // Null when the certificate's elliptic-curve key cannot do key agreement.
+    private static ECDiffieHellman? KeyAgreement(X509Certificate2 certificate)
+    {
+        if (certificate.GetECDiffieHellmanPrivateKey() is { } own)
+        {
+            return own;
+        }
+
+        using ECDsa? signing = certificate.GetECDsaPrivateKey();
+        if (signing is null)
+        {
+            return null;
+        }
+
+        ECParameters parameters = default;
+        try
+        {
+            parameters = signing.ExportParameters(includePrivateParameters: true);
+            return ECDiffieHellman.Create(parameters);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(parameters.D);
+        }
     }
 }
 

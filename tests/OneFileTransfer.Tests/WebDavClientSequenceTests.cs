@@ -125,8 +125,8 @@ public sealed class WebDavClientSequenceTests
     public async Task AMappedClientCertificateLogsInWithoutAPassword()
     {
         using X509Certificate2 server = HttpRig.SelfSigned("server");
-        using X509Certificate2 client = HttpRig.SelfSigned("alice");
-        using X509Certificate2 stranger = HttpRig.SelfSigned("mallory");
+        using X509Certificate2 client = Stored(HttpRig.SelfSigned("alice"));
+        using X509Certificate2 stranger = Stored(HttpRig.SelfSigned("mallory"));
         using var tls = new TlsSettings(server)
         {
             ClientCertificates = ClientCertificateMode.Request,
@@ -161,6 +161,15 @@ public sealed class WebDavClientSequenceTests
             request.Headers.Add("Depth", "0");
             using var reply = await http.SendAsync(request);
             Assert.Equal(expected, reply.StatusCode);
+        }
+    }
+
+    // A client signs with its own key, and Windows cannot sign with one that only exists in memory.
+    private static X509Certificate2 Stored(X509Certificate2 made)
+    {
+        using (made)
+        {
+            return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null);
         }
     }
 

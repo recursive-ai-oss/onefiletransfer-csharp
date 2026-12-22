@@ -8,6 +8,8 @@
     <PublishAot>true</PublishAot>
     <IsAotCompatible>true</IsAotCompatible>
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <!-- On macOS dsymutil reports module files missing from the .NET runtime pack, which fails a build with warnings as errors. -->
+    <StripSymbols Condition="$(RuntimeIdentifier.StartsWith('osx'))">false</StripSymbols>
   </PropertyGroup>
 
   <ItemGroup>

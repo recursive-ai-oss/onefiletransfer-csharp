@@ -279,7 +279,7 @@ public class FtpClientTests
 
             await s.SendAsync("226 done");
         };
-        Assert.SkipWhen(OperatingSystem.IsMacOS(), "Only 127.0.0.1 is configured on the loopback interface.");
+        Assert.SkipUnless(Loopback.HasSecondAddress, "Only 127.0.0.1 is configured on the loopback interface.");
         await using FtpClient client = await FtpClient.ConnectAsync(server.Settings with { DataConnectionMode = FtpDataConnectionMode.Active });
         var into = new MemoryStream();
         await client.DownloadAsync("f", into);

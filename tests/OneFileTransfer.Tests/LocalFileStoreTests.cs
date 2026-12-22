@@ -580,12 +580,49 @@ public sealed partial class LocalFileStoreTests : IDisposable
     public async Task LongPathsWork()
     {
         string path = string.Concat(Enumerable.Repeat("/" + new string('n', 200), 8)) + "/file";
+        if (!FileSystemHoldsPathsAsLongAs(path + "3"))
+        {
+            // The file system's own limit (1024 bytes on macOS): a typed refusal, and nothing stored under any name.
+            await Assert.ThrowsAsync<PermissionDeniedException>(() => PutAsync(path, "deep"));
+            await Assert.ThrowsAsync<PermissionDeniedException>(async () => await _store.StatAsync(P(path)));
+            Assert.Empty(Directory.GetFiles(_root, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }));
+            return;
+        }
+
         await PutAsync(path, "deep");
         Assert.Equal("deep", await ReadAsync(path));
         await _store.CopyFileAsync(P(path), P(path + "2"), overwrite: false);
         await _store.MoveAsync(P(path + "2"), P(path + "3"), overwrite: false);
         Assert.Equal(10, (await ListAsync(_store, "/", recursive: true)).Count);
         await _store.DeleteFileAsync(P(path + "3"));
+    }
+
+    [Fact]
+    public async Task ANameLongerThanTheFileSystemAllowsIsRefusedAndNothingIsStored()
+    {
+        // Every common file system stops a name at 255.
+        string name = "/" + new string('n', 300);
+        await Assert.ThrowsAsync<PermissionDeniedException>(() => PutAsync(name, "x"));
+        await Assert.ThrowsAsync<PermissionDeniedException>(() => PutAsync(name + "/file", "x"));
+        await Assert.ThrowsAsync<PermissionDeniedException>(async () => await _store.CreateDirectoryAsync(P(name)));
+        await PutAsync("/kept", "kept");
+        await Assert.ThrowsAsync<PermissionDeniedException>(async () => await _store.MoveAsync(P("/kept"), P(name), overwrite: false));
+        await Assert.ThrowsAsync<PermissionDeniedException>(async () => await _store.CopyFileAsync(P("/kept"), P(name), overwrite: false));
+        Assert.Equal(["kept"], Directory.GetFileSystemEntries(_root).Select(Path.GetFileName));
+    }
+
+    private bool FileSystemHoldsPathsAsLongAs(string virtualPath)
+    {
+        string probe = Path.Join(_base, "probe", virtualPath);
+        try
+        {
+            Directory.CreateDirectory(probe);
+            return true;
+        }
+        catch (PathTooLongException)
+        {
+            return false;
+        }
     }
 
     [Fact]

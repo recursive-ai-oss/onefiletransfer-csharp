@@ -164,6 +164,7 @@ public class FtpServerTests
     [Fact]
     public async Task APassiveConnectionFromAnotherAddressIsClosedWithoutData()
     {
+        Assert.SkipUnless(Loopback.HasSecondAddress, "Only 127.0.0.1 is configured on the loopback interface.");
         await using var server = new FtpRig(configure: s => s with { DataConnectionTimeout = TimeSpan.FromSeconds(2) });
         await server.Rig.SeedAsync("alice/secret.txt", "secret");
         using FtpProbe ftp = await server.LoginAsync();

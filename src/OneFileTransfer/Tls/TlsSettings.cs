@@ -1,5 +1,7 @@
 using System.Net.Security;
+using System.Runtime.Versioning;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace RecursiveAI.OneFileTransfer.Tls;
@@ -26,19 +28,32 @@ public sealed class TlsSettings : IDisposable
     private readonly Lock _lock = new();
     private SslStreamCertificateContext? _context;
 
+    // The certificate as handed over, where a reloaded copy is used in its place. The caller gave it up, so it is ours to dispose.
+    private readonly X509Certificate2? _given;
+
     /// <summary>
-    /// Uses a certificate that has its private key. On Windows the key must not be an in-memory one (as
-    /// <c>CreateFromPem</c> and <c>CreateSelfSigned</c> make); <see cref="FromPem"/> handles that itself.
+    /// Uses a certificate that has its private key. Windows cannot serve TLS with a key that exists only in memory (as
+    /// <c>CreateFromPem</c> and <c>CreateSelfSigned</c> make), so there such a certificate is reloaded through PKCS#12, which
+    /// keeps the key in the user's key storage until this object is disposed; <see cref="Certificate"/> is then the reloaded
+    /// copy.
     /// </summary>
     /// <param name="certificate">The server certificate. This object takes it over.</param>
     /// <param name="intermediates">Intermediate certificates to send with it.</param>
-    /// <exception cref="ArgumentException">The certificate has no private key.</exception>
+    /// <exception cref="ArgumentException">
+    /// The certificate has no private key, or on Windows its key is only in memory and cannot be exported.
+    /// </exception>
     public TlsSettings(X509Certificate2 certificate, X509Certificate2Collection? intermediates = null)
     {
         ArgumentNullException.ThrowIfNull(certificate);
         if (!certificate.HasPrivateKey)
         {
             throw new ArgumentException("The certificate has no private key.", nameof(certificate));
+        }
+
+        if (OperatingSystem.IsWindows() && HasMemoryOnlyKey(certificate))
+        {
+            _given = certificate;
+            certificate = WithStoredKey(certificate);
         }
 
         Certificate = certificate;
@@ -87,13 +102,6 @@ public sealed class TlsSettings : IDisposable
         var chain = new X509Certificate2Collection();
         chain.ImportFromPem(certificatePem);
         var certificate = X509Certificate2.CreateFromPem(certificatePem, keyPem);
-        if (OperatingSystem.IsWindows())
-        {
-            // SChannel cannot use a key that exists only in memory, so it goes through a PKCS#12 round trip.
-            using X509Certificate2 ephemeral = certificate;
-            certificate = X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pkcs12), null);
-        }
-
         // The first certificate in the file is the server's own.
         if (chain.Count > 0)
         {
@@ -147,12 +155,44 @@ public sealed class TlsSettings : IDisposable
     public void Dispose()
     {
         Certificate.Dispose();
+        _given?.Dispose();
         if (Intermediates is not null)
         {
             foreach (X509Certificate2 intermediate in Intermediates)
             {
                 intermediate.Dispose();
             }
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool HasMemoryOnlyKey(X509Certificate2 certificate)
+    {
+        using RSA? rsa = certificate.GetRSAPrivateKey();
+        using ECDsa? ec = certificate.GetECDsaPrivateKey();
+        return rsa is RSACng { Key.IsEphemeral: true } || ec is ECDsaCng { Key.IsEphemeral: true };
+    }
+
+    private static X509Certificate2 WithStoredKey(X509Certificate2 certificate)
+    {
+        try
+        {
+            byte[] pkcs12 = certificate.Export(X509ContentType.Pkcs12);
+            try
+            {
+                return X509CertificateLoader.LoadPkcs12(pkcs12, null);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs12);
+            }
+        }
+        catch (CryptographicException e)
+        {
+            throw new ArgumentException(
+                "Windows cannot serve TLS with a private key that is only in memory, and this one cannot be exported to be stored.",
+                nameof(certificate),
+                e);
         }
     }
 

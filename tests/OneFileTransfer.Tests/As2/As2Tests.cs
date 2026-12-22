@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.As2;
 using static OneFileTransfer.Tests.As2.As2TestPartners;
@@ -107,6 +109,67 @@ public sealed class As2RoundTripTests
         MessageDispositionNotification mdn = await MessageDispositionNotification.ReadAsync(
             aliceIdentity, bob, sent.Sent, receipt.Headers, new MemoryStream(As2Exchange.Bytes(receipt.Content)));
         Assert.Null(mdn.Failure);
+    }
+
+    // How users come by an elliptic-curve certificate and its key. Windows gives each a different kind of key handle.
+    [Theory]
+    [InlineData("made", null)]
+    [InlineData("made", X509KeyUsageFlags.DigitalSignature)]
+    [InlineData("pkcs12", X509KeyUsageFlags.DigitalSignature)]
+    [InlineData("pkcs12-exportable", null)]
+    [InlineData("pkcs12-exportable", X509KeyUsageFlags.DigitalSignature)]
+    [InlineData("pem", null)]
+    [InlineData("pem", X509KeyUsageFlags.DigitalSignature)]
+    public async Task AnEllipticCurveKeyOpensWhatIsEncryptedToIt(string source, X509KeyUsageFlags? usage)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=bob-ec test certificate", key, HashAlgorithmName.SHA256);
+        if (usage is { } flags)
+        {
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(flags, true));
+        }
+
+        using X509Certificate2 made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using X509Certificate2 bobCertificate = source switch
+        {
+            "pkcs12" => X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null),
+            "pkcs12-exportable" => X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable),
+            "pem" => X509Certificate2.CreateFromPem(made.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem()),
+            _ => X509CertificateLoader.LoadCertificate(made.RawData).CopyWithPrivateKey(key),
+        };
+
+        As2Identity bobIdentity;
+        try
+        {
+            bobIdentity = Identity(Bob, bobCertificate);
+        }
+        catch (ArgumentException refusal) when (source == "pkcs12" && !KeyCanBeExported(bobCertificate))
+        {
+            // Only a key that may not leave its store can be refused, and the refusal says what to do about it.
+            Assert.Contains("X509KeyStorageFlags.Exportable", refusal.Message);
+            return;
+        }
+
+        As2Partner bob = BobPartner with { SigningCertificates = [bobCertificate] };
+        using As2OutgoingMessage sent = await As2MessageBuilder.BuildAsync(AliceIdentity, bob, [As2Exchange.File(As2Exchange.Edi)]);
+        using As2IncomingMessage received = await As2Exchange.Receive(
+            sent.Headers, As2Exchange.Bytes(sent.Content), AlicePartner, bob: bobIdentity);
+        Assert.Null(received.Failure);
+        Assert.Equal(As2Exchange.Edi, As2Exchange.Bytes(received.Attachments[0].Content));
+    }
+
+    private static bool KeyCanBeExported(X509Certificate2 certificate)
+    {
+        using ECDsa key = certificate.GetECDsaPrivateKey()!;
+        try
+        {
+            CryptographicOperations.ZeroMemory(key.ExportParameters(includePrivateParameters: true).D);
+            return true;
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
     }
 
     [Fact]
