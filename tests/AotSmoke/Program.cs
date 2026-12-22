@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -97,6 +98,16 @@ await store.UploadAsync(VirtualPath.Parse("client-side"), new MemoryStream(conte
 
 Require(uploaded.SequenceEqual(["/in/data.bin", "/parts"]), "events");
 Require(audited > 0, "audit");
+
+// The S3 client: signing and reading a listing, answered without a network.
+var s3 = new S3Client(new S3ClientSettings
+{
+    Credentials = AwsCredentialProviders.Static("test-access-key", "test-secret-key"),
+    Region = "us-east-1",
+    HttpHandler = new CannedListing(),
+});
+Require((await s3.ListObjectsAsync("bucket")).Items.Single().Key == "a b", "s3 listing");
+Require((await s3.PresignAsync(HttpMethod.Get, "bucket", "a b", TimeSpan.FromMinutes(1))).Query.Contains("X-Amz-Signature="), "s3 presign");
 Console.WriteLine("ok");
 return 0;
 
@@ -123,4 +134,15 @@ static void Require(bool condition, string what)
     {
         throw new InvalidOperationException("smoke check failed: " + what);
     }
+}
+
+internal sealed class CannedListing : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "<ListBucketResult><IsTruncated>false</IsTruncated><EncodingType>url</EncodingType>"
+                + "<Contents><Key>a+b</Key><Size>1</Size></Contents></ListBucketResult>"),
+        });
 }

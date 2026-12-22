@@ -63,6 +63,45 @@ public sealed class Storage
             prefix);
     }
 
+    #region S3
+
+    private static readonly System.Buffers.SearchValues<char> BucketNameCharacters =
+        System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789.-");
+
+    /// <summary>
+    /// An S3 or S3-compatible bucket. By default each user gets a key prefix of their own in it; with <c>{user}</c> in the bucket
+    /// name each user gets a bucket of their own, which must exist. A user name that does not fit a bucket name (lower-case
+    /// letters, digits, dots and hyphens, 3 to 63 characters) is then refused.
+    /// </summary>
+    /// <param name="bucket">The bucket name or template.</param>
+    /// <param name="prefix">The key prefix template; by default <c>{user}</c>, or none when the bucket is already per user.</param>
+    /// <param name="settings">Endpoint, region, credentials and sizes; AWS with the standard credential chain by default.</param>
+    public static Storage S3(string bucket, string? prefix = null, S3ClientSettings? settings = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(bucket);
+        var client = new S3Client(settings);
+        if (!bucket.Contains(StorageTemplate.UserPlaceholder, StringComparison.Ordinal))
+        {
+            var store = new S3FileStore(client, bucket);
+            return new Storage(_ => store, prefix ?? StorageTemplate.UserPlaceholder);
+        }
+
+        // One store per bucket, because quota accounting and pending uploads are kept per store.
+        var stores = new System.Collections.Concurrent.ConcurrentDictionary<string, S3FileStore>(StringComparer.Ordinal);
+        return Custom(
+            user =>
+            {
+                string name = StorageTemplate.Expand(bucket, user);
+                return name.Length is >= 3 and <= 63 && char.IsAsciiLetterOrDigit(name[0]) && char.IsAsciiLetterOrDigit(name[^1])
+                    && name.AsSpan().IndexOfAnyExcept(BucketNameCharacters) < 0
+                    ? stores.GetOrAdd(name, static (n, c) => new S3FileStore(c, n), client)
+                    : throw new PermissionDeniedException("The user name cannot be used in a bucket name.");
+            },
+            prefix ?? "");
+    }
+
+    #endregion
+
     /// <summary>The store and root for a user.</summary>
     /// <exception cref="PermissionDeniedException">A template needs the name and it is not a safe path name.</exception>
     public StorageLocation Resolve(string userName)
