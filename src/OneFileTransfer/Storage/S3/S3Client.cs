@@ -35,13 +35,16 @@ public sealed class S3Client
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Settings.PartSize, 1024 * 1024 * 1024, nameof(settings));
         ArgumentOutOfRangeException.ThrowIfLessThan(Settings.UploadConcurrency, 1, nameof(settings));
         ArgumentOutOfRangeException.ThrowIfLessThan(Settings.CopyPartSize, 5 * 1024 * 1024, nameof(settings));
-        Region = Settings.Region ?? FromEnvironment("AWS_REGION") ?? FromEnvironment("AWS_DEFAULT_REGION") ?? "us-east-1";
+        AwsCredentialChainSettings configuration = Settings.SharedConfiguration ?? new AwsCredentialChainSettings();
+        Region = Settings.Region ?? Variable("AWS_REGION") ?? Variable("AWS_DEFAULT_REGION")
+            ?? AwsEndpoints.ProfileRegion(configuration) ?? "us-east-1";
+
+        string? Variable(string name) => configuration.EnvironmentVariables(name) is { Length: > 0 } value ? value : null;
         if (!Region.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
         {
             throw new ArgumentException("The region is not a region name.", nameof(settings));
         }
 
-        AwsCredentialChainSettings configuration = Settings.SharedConfiguration ?? new AwsCredentialChainSettings();
         Uri? endpoint = Settings.Endpoint ?? AwsEndpoints.Configured(configuration, "s3");
         _isAws = endpoint is null;
         _endpoint = endpoint
@@ -792,8 +795,6 @@ public sealed class S3Client
 
     // Sends exactly the bytes that were signed, without .NET rewriting escapes or dot segments.
     private static Uri Exact(string url) => new(url, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
-
-    private static string? FromEnvironment(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
 
     internal static string RequireBucket(string bucket)
     {

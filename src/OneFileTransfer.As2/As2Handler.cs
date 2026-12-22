@@ -441,7 +441,7 @@ public sealed class As2Handler : IAsyncDisposable
                 await StoreAttachmentsAsync(session, directory, message.Attachments, names, cancellationToken).ConfigureAwait(false);
                 return;
             }
-            catch (PathConflictException) when (!_settings.OverwriteExisting && attempt < 3)
+            catch (PathConflictException) when (!Replaces(session) && attempt < 3)
             {
             }
         }
@@ -479,6 +479,10 @@ public sealed class As2Handler : IAsyncDisposable
         }
     }
 
+    // A user who may not replace files keeps both, as when the server is not set to replace.
+    private bool Replaces(TransferSession session) =>
+        _settings.OverwriteExisting && (session.User.Permissions & Permissions.Overwrite) != 0;
+
     private async Task<FileUpload> OpenAsync(
         TransferSession session,
         VirtualPath directory,
@@ -489,7 +493,7 @@ public sealed class As2Handler : IAsyncDisposable
     {
         var options = new UploadOptions
         {
-            Overwrite = _settings.OverwriteExisting,
+            Overwrite = Replaces(session),
             CreateParents = true,
             ExpectedLength = attachment.Content.Length,
             ContentType = attachment.ContentType,
@@ -508,7 +512,7 @@ public sealed class As2Handler : IAsyncDisposable
             {
                 return await session.OpenUploadAsync(directory.Combine(session.ResolveName(candidate)), options, cancellationToken).ConfigureAwait(false);
             }
-            catch (PathConflictException) when (!_settings.OverwriteExisting)
+            catch (PathConflictException) when (!options.Overwrite)
             {
             }
         }

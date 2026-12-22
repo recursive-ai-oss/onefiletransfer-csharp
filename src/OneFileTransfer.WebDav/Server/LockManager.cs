@@ -149,6 +149,10 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
         }
     }
 
+    /// <summary>Whether the user sent the token of a lock of their own that covers the resource.</summary>
+    public bool Holds(string principal, IReadOnlySet<string> tokens, IFileStore store, VirtualPath path) =>
+        Covering(store, path).Exists(l => l.Principal == principal && tokens.Contains(l.Token));
+
     /// <summary>Content has been written, so the name no longer depends on its locks to exist.</summary>
     public void Written(IFileStore store, VirtualPath path)
     {

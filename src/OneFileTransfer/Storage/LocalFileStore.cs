@@ -21,6 +21,9 @@ namespace RecursiveAI.OneFileTransfer.Stores;
 /// </remarks>
 public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFileStore
 {
+    /// <inheritdoc/>
+    public bool KeepsSuspendedUploads => true;
+
     /// <summary>How long a suspended upload is kept by default: 24 hours.</summary>
     public static readonly TimeSpan DefaultSuspendedLifetime = TimeSpan.FromHours(24);
 

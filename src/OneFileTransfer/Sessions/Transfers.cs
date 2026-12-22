@@ -8,8 +8,17 @@ namespace RecursiveAI.OneFileTransfer.Sessions;
 /// <summary>How a peer wants to upload.</summary>
 public sealed record UploadOptions
 {
-    /// <summary>Replace an existing file (the default). <see cref="Permissions.Write"/> covers overwriting.</summary>
+    /// <summary>
+    /// Replace an existing file (the default), which the user also needs <see cref="Permissions.Overwrite"/> for. When false,
+    /// an existing file is a <see cref="PathConflictException"/>.
+    /// </summary>
     public bool Overwrite { get; init; } = true;
+
+    /// <summary>
+    /// Replacing a file that has no content needs no <see cref="Permissions.Overwrite"/>, since nothing is lost. For protocols
+    /// whose clients create a file empty and then fill it. False by default.
+    /// </summary>
+    public bool ReplaceEmpty { get; init; }
 
     /// <summary>
     /// Create missing parent directories, as key-based protocols expect. When false (the default) the parent must exist.
@@ -65,6 +74,11 @@ public sealed class FileUpload : IAsyncDisposable
     public long Length => _upload.Length;
 
     internal long? ExpectedLength { get; set; }
+
+    // What the upload was opened with, for the check made when it is published.
+    internal bool Exclusive { get; init; }
+
+    internal bool ReplacesEmpty { get; init; }
 
     // Whether a file was there when the upload was opened.
     internal bool Replaces { get; init; }
@@ -179,7 +193,7 @@ public sealed class FileUpload : IAsyncDisposable
             FileEntry entry;
             try
             {
-                entry = await _session.CommitAsync(_upload, Path, cancellationToken, _checked).ConfigureAwait(false);
+                entry = await _session.CommitAsync(_upload, Path, cancellationToken, _checked, Exclusive, ReplacesEmpty).ConfigureAwait(false);
             }
             catch (Exception e)
             {
@@ -413,13 +427,26 @@ public sealed class FileDownload : IAsyncDisposable
     public async ValueTask<Stream> OpenReadAsync(ByteRange range = default, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _ended) != 0, this);
-        Stream content = await _session.StoreCallAsync(
-            () => _session.User.Store.OpenReadAsync(_session.User.Root.Combine(Entry.Path), range, cancellationToken),
-            AuditAction.Download,
-            Entry.Path).ConfigureAwait(false);
+        Stream content = await OpenContentAsync(range, cancellationToken).ConfigureAwait(false);
         _sent.Opened(range.Offset);
         return new CountingStream(content, this, range.Offset);
     }
+
+    /// <summary>
+    /// Opens content the server reads for its own use, such as to copy it into another file. It is not counted as sent: it
+    /// appears in neither <see cref="DownloadEvent.BytesRead"/> nor <see cref="DownloadEvent.Range"/>. Dispose the stream.
+    /// </summary>
+    public async ValueTask<Stream> OpenUncountedReadAsync(ByteRange range = default, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _ended) != 0, this);
+        Stream content = await OpenContentAsync(range, cancellationToken).ConfigureAwait(false);
+        return new CountingStream(content, null, range.Offset);
+    }
+
+    private ValueTask<Stream> OpenContentAsync(ByteRange range, CancellationToken cancellationToken) => _session.StoreCallAsync(
+        () => _session.User.Store.OpenReadAsync(_session.User.Root.Combine(Entry.Path), range, cancellationToken),
+        AuditAction.Download,
+        Entry.Path);
 
     /// <summary>Records the download as delivered and raises the download event.</summary>
     public async ValueTask CompleteAsync()
@@ -449,7 +476,7 @@ public sealed class FileDownload : IAsyncDisposable
         return default;
     }
 
-    private sealed class CountingStream(Stream inner, FileDownload download, long offset) : Stream
+    private sealed class CountingStream(Stream inner, FileDownload? download, long offset) : Stream
     {
         // Where in the file the next read starts.
         private long _at = offset;
@@ -536,8 +563,12 @@ public sealed class FileDownload : IAsyncDisposable
 
         private int Count(int read)
         {
-            Interlocked.Add(ref download._bytes, read);
-            download._sent.Add(_at, read);
+            if (download is not null)
+            {
+                Interlocked.Add(ref download._bytes, read);
+                download._sent.Add(_at, read);
+            }
+
             _at += read;
             return read;
         }

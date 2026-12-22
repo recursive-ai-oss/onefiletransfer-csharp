@@ -15,7 +15,10 @@ public enum Permissions
     /// <summary>Download files and read their details.</summary>
     Read = 1,
 
-    /// <summary>Upload files, overwrite and append to existing ones, and set modification times.</summary>
+    /// <summary>
+    /// Upload new files, resume an unfinished upload, and set modification times. Changing a file that is there also needs
+    /// <see cref="Overwrite"/>.
+    /// </summary>
     Write = 2,
 
     /// <summary>Delete files and directories.</summary>
@@ -27,11 +30,18 @@ public enum Permissions
     /// <summary>Create directories.</summary>
     CreateDirectory = 16,
 
+    /// <summary>
+    /// Replace, truncate or append to an existing file, or put another in its place by renaming, moving or copying onto it.
+    /// It grants nothing without the permission for the operation itself. Without it, a refusal tells the user that the name
+    /// is taken, even a user who may neither list nor read.
+    /// </summary>
+    Overwrite = 32,
+
     /// <summary>Download and list.</summary>
     ReadOnly = Read | List,
 
     /// <summary>Everything.</summary>
-    All = Read | Write | Delete | List | CreateDirectory,
+    All = Read | Write | Delete | List | CreateDirectory | Overwrite,
 }
 
 /// <summary>

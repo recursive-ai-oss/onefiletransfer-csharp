@@ -68,7 +68,7 @@ A composite provider goes on to the next provider after a refusal. To disable a 
 | `accessKeys` | `key=ID:SECRET`, repeatable | Access key pairs. Visible ASCII, up to 256 characters; an id has no `/ , : =` | none |
 | `storage` | `storage=NAME` | A storage target's name | `default` |
 | `directory` | `directory=PATH` | A directory inside the one the target gives the user; `{user}` stands for the name | none |
-| `permissions` | `permissions=a,b` | `read`, `write`, `delete`, `list`, `mkdir`, `all`, `none` | all |
+| `permissions` | `permissions=a,b` | `read`, `write`, `overwrite`, `delete`, `list`, `mkdir`, `all`, `none` | all |
 | `quotaBytes` | `quota=BYTES` | Quota | none |
 | `enabled` | `enabled=false` | `false` refuses every login, by any credential | `true` |
 

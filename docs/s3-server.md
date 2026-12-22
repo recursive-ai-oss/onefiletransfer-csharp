@@ -42,6 +42,9 @@ over TLS in path style.
 | HeadObject | `read` or `list` |
 | PutObject, CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, ListMultipartUploads | `write` |
 | CopyObject, UploadPartCopy | `read` and `write` |
+
+PutObject, CopyObject and the multipart operations also need `overwrite` when the key already holds an object, checked when
+the upload is created and again when it is published.
 | DeleteObject, DeleteObjects | `delete` |
 
 Ranges and the conditional fields `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` and `If-Range`

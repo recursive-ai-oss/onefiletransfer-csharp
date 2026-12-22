@@ -7,7 +7,8 @@ internal static class HandlerEvents
 {
     public static TransferEvents Create(
         Func<User, VirtualPath, Stream, Task> onUpload,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit)
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit,
+        Action<Exception>? onError)
     {
         ArgumentNullException.ThrowIfNull(onUpload);
         return Create(
@@ -19,12 +20,14 @@ internal static class HandlerEvents
                     await onUpload(upload.User, upload.Path, content).ConfigureAwait(false);
                 }
             },
-            preCommit);
+            preCommit,
+            onError);
     }
 
     public static TransferEvents Create(
         Action<User, VirtualPath, Stream> onUpload,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit)
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit,
+        Action<Exception>? onError)
     {
         ArgumentNullException.ThrowIfNull(onUpload);
         return Create(
@@ -33,14 +36,17 @@ internal static class HandlerEvents
                 onUpload(user, path, content);
                 return Task.CompletedTask;
             },
-            preCommit);
+            preCommit,
+            onError);
     }
 
     public static TransferEvents Create(
         Func<UploadEvent, CancellationToken, ValueTask>? onUpload,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit) => new()
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit,
+        Action<Exception>? onError) => new()
         {
             OnUpload = onUpload,
+            OnHandlerError = onError,
             PreCommit = preCommit is null
                 ? null
                 : async (upload, cancellationToken) =>

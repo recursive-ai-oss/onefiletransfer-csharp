@@ -11,12 +11,15 @@ Permissions:
 | Permission | Allows |
 |---|---|
 | Read | downloading; reading file details |
-| Write | uploading, overwriting, appending, multipart uploads, setting modification times |
+| Write | uploading new files, resuming unfinished uploads, multipart uploads, setting modification times |
+| Overwrite | with the permission for the operation: replacing, truncating or appending to an existing file, or renaming, moving or copying onto one |
 | Delete | deleting files and directories |
 | List | listing directories; reading file details |
 | CreateDirectory | creating directories |
 
-Rename needs Write and Delete. Copy needs Read and Write, plus CreateDirectory for a directory. Any permission at all allows entering a directory and asking for the space used. A permission is checked before the storage is touched, so a refusal does not reveal whether a name exists. A user created without saying otherwise has all permissions inside the root.
+Rename needs Write and Delete. Copy needs Read and Write, plus CreateDirectory for a directory. Any permission at all allows entering a directory and asking for the space used. A permission is checked before the storage is touched, so such a refusal does not reveal whether a name exists. A user created without saying otherwise has all permissions inside the root.
+
+**A drop box** is a user without Overwrite (in configuration, for instance `read,write,list,mkdir`, or `write` alone): files can be added and never replaced. The check is made again when an upload is published, so a file that arrives meanwhile is kept too. Refusing to replace tells the user that the name is taken, even one who may neither list nor read; the reply says no more than "permission denied". Carrying on an unfinished upload of a new file is not an overwrite. Kept uploads are not tied to a user, so users who share a root can carry on, or drop, each other's.
 
 ## Authentication
 

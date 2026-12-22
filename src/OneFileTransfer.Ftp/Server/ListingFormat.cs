@@ -77,11 +77,12 @@ internal static class ListingFormat
         }
         else
         {
-            _ = write ? perm.Append('a') : perm;
+            bool replace = write && permissions.HasFlag(Permissions.Overwrite);
+            _ = replace ? perm.Append('a') : perm;
             _ = delete ? perm.Append('d') : perm;
             _ = movable ? perm.Append('f') : perm;
             _ = permissions.HasFlag(Permissions.Read) ? perm.Append('r') : perm;
-            _ = write ? perm.Append('w') : perm;
+            _ = replace ? perm.Append('w') : perm;
         }
 
         return perm.ToString();

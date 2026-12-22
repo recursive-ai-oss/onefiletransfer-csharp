@@ -136,7 +136,7 @@ public class SessionTests
     {
         { "download", Permissions.Read },
         { "upload", Permissions.Write },
-        { "append", Permissions.Write },
+        { "append", Permissions.Write | Permissions.Overwrite },
         { "delete", Permissions.Delete },
         { "rmdir", Permissions.Delete },
         { "list", Permissions.List },

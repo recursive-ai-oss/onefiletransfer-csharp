@@ -104,7 +104,7 @@ text mode, the server announces that its line ending is line feed, so that clien
 | `STAT`, `LSTAT`, `FSTAT` | the same answer: there are no links |
 | `SETSTAT`, `FSETSTAT` | see Attributes below |
 | `REMOVE`, `MKDIR`, `RMDIR` | files, and empty directories |
-| `RENAME` | never replaces, except with the version 5 and 6 overwrite or atomic flag |
+| `RENAME` | never replaces, except with the version 5 and 6 overwrite or atomic flag; replacing needs Overwrite, here and in `posix-rename@openssh.com` |
 | `REALPATH` | the normalised path; the start directory is the user's root, `/` |
 | `READLINK`, `SYMLINK` | refused, `SSH_FX_OP_UNSUPPORTED` |
 
@@ -174,7 +174,7 @@ included, fails too, so a client that ignores the error cannot publish a damaged
 them through the server.
 
 A user who may write but neither read nor list can create a file or replace it by truncating, but cannot carry on an
-existing one.
+existing one. Opening an existing file for writing, truncating or not, needs Overwrite and is refused at `OPEN`.
 
 ### Interrupted uploads and resume
 

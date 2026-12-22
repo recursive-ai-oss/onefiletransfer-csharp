@@ -18,11 +18,7 @@ internal static class AwsEndpoints
         string? Variable(string name) => settings.EnvironmentVariables(name) is { Length: > 0 } value ? value : null;
 
         // Only the config file holds these settings, not the credentials file.
-        string home = settings.HomeDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string? path = Variable("AWS_CONFIG_FILE") ?? (home.Length > 0 ? Path.Combine(home, ".aws", "config") : null);
-        string[] lines = path is null ? [] : AwsProfileFile.ReadLines(path, MaxFileBytes);
-        Dictionary<string, string> profile = new(StringComparer.OrdinalIgnoreCase);
-        AwsProfileFile.Parse(lines, settings.Profile ?? Variable("AWS_PROFILE") ?? "default", isConfig: true, profile);
+        (string[] lines, Dictionary<string, string> profile) = ReadConfig(settings);
 
         string? ignore = Variable("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS") ?? profile.GetValueOrDefault("ignore_configured_endpoint_urls");
         if (string.Equals(ignore, "true", StringComparison.OrdinalIgnoreCase))
@@ -37,6 +33,26 @@ internal static class AwsEndpoints
                 : null)
             ?? profile.GetValueOrDefault("endpoint_url");
         return url is null ? null : Parse(url, nameof(settings));
+    }
+
+    /// <summary>The <c>region</c> of the profile in the shared config file, or null.</summary>
+    public static string? ProfileRegion(AwsCredentialChainSettings settings)
+    {
+        (_, Dictionary<string, string> profile) = ReadConfig(settings);
+        return profile.GetValueOrDefault("region") is { Length: > 0 } region ? region : null;
+    }
+
+    // The config file's lines and the settings of the profile in use.
+    private static (string[] Lines, Dictionary<string, string> Profile) ReadConfig(AwsCredentialChainSettings settings)
+    {
+        string? Variable(string name) => settings.EnvironmentVariables(name) is { Length: > 0 } value ? value : null;
+
+        string home = settings.HomeDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string? path = Variable("AWS_CONFIG_FILE") ?? (home.Length > 0 ? Path.Combine(home, ".aws", "config") : null);
+        string[] lines = path is null ? [] : AwsProfileFile.ReadLines(path, MaxFileBytes);
+        Dictionary<string, string> profile = new(StringComparer.OrdinalIgnoreCase);
+        AwsProfileFile.Parse(lines, settings.Profile ?? Variable("AWS_PROFILE") ?? "default", isConfig: true, profile);
+        return (lines, profile);
     }
 
     // The value is not repeated in the message: a URL can carry a password.

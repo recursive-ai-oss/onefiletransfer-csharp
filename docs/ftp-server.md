@@ -37,7 +37,7 @@ Sources: RFC 959, 2228, 2389, 2428, 2577, 2640, 3659, 4217, 7151 and, for `MFMT`
 
 - Names are UTF-8 (RFC 2640) and decoded strictly; invalid UTF-8 gets 501. Telnet commands before `ABOR` are skipped.
 - **ASCII type changes nothing.** Files are stored and sent byte for byte, so `SIZE` and `REST` always count stored bytes.
-- `RNTO` replaces an existing file, as a POSIX rename does. Rename needs the Write and Delete permissions. `RMD` removes empty directories only.
+- `RNTO` replaces an existing file, as a POSIX rename does. Rename needs the Write and Delete permissions, and Overwrite to replace. So do `STOR` and `APPE` of an existing file (550), and `perm` leaves out `a` and `w` without it. `RMD` removes empty directories only.
 - `LIST` answers in the shape of `ls -l` with placeholder owner and mode and UTC times; leading options such as `-a` are ignored. Wildcards are not expanded.
 - `MLSD` and `MLST` give the facts `type`, `size`, `modify` and `perm`; `perm` follows the user's permissions.
 - A command sent during a transfer is run after it, except `ABOR` and `STAT`.
@@ -81,7 +81,8 @@ An upload that is cut off is kept for resume where the storage target can, and d
   - The cost: a downloading client also asks for the size, and curl stops at that many bytes and reports success. So after `SIZE` has given a length shorter than the file, `RETR` of it on the same connection gets 450 until the kept upload is finished or dropped (lftp, which would have coped, is refused too: the server cannot tell them apart).
 - `APPE` continues a kept upload; so does `REST n` then `STOR` when `n` is its length.
 - Any other `STOR` to the same name, or deleting the file, drops the kept upload. `REST n` then `STOR` with any other `n` above 0 gets 550 and changes nothing: restarting from the committed file then would join its bytes to the rest of the file that was being sent.
-- Without a kept upload, `APPE` appends to the file and `REST n` then `STOR` keeps its first `n` bytes. `REST n` then `RETR` sends from byte `n`.
+- S3, Azure Blob and GCS lose kept uploads when the server restarts, and the file a kept upload was going to replace stays. A position the client learned before then would join the old file to the new one, so on these targets, and on a custom store that does not set `KeepsSuspendedUploads`, `REST n` then `STOR` with `n` above 0 and no kept upload gets 550: the client has to send the whole file. `APPE` names no position and cannot be checked: it appends to the file that is there.
+- On the local disk and memory targets, without a kept upload, `APPE` appends to the file and `REST n` then `STOR` keeps its first `n` bytes. `REST n` then `RETR` sends from byte `n`.
 
 ## Limits and stopping
 

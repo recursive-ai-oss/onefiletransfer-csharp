@@ -8,6 +8,9 @@ namespace RecursiveAI.OneFileTransfer.Stores;
 /// </summary>
 public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMultipartFileStore
 {
+    /// <inheritdoc/>
+    public bool KeepsSuspendedUploads => true;
+
     /// <summary>The default capacity, 256 MiB.</summary>
     public const long DefaultCapacityBytes = 256L * 1024 * 1024;
 

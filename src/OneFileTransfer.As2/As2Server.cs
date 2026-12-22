@@ -38,6 +38,8 @@ public sealed class As2Server : IAsyncDisposable
     /// taking an <see cref="UploadEvent"/> opens nothing.</param>
     /// <param name="preCommit">Asked once the whole file has arrived and before anyone can see it, with the user, the path
     /// and the staged content. False refuses the upload and nothing is stored. When null, every upload is accepted.</param>
+    /// <param name="onError">Told of an exception thrown by <paramref name="onUpload"/>, <paramref name="preCommit"/>, and of storage failures. When null, each one's type and stack trace, without its message, is
+    /// written to standard error.</param>
     /// <param name="tls">The server's certificate for HTTPS; plain HTTP when null.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
     /// <exception cref="SocketException">The port cannot be listened on.</exception>
@@ -49,10 +51,11 @@ public sealed class As2Server : IAsyncDisposable
         Func<User, VirtualPath, Stream, Task> onUpload,
         TlsSettings? tls = null,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError);
 
-    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, Storage, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}})"/>
+    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, Storage, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception})"/>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -61,10 +64,11 @@ public sealed class As2Server : IAsyncDisposable
         Action<User, VirtualPath, Stream> onUpload,
         TlsSettings? tls = null,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError);
 
-    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, Storage, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}})"/>
+    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, Storage, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception})"/>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -73,8 +77,9 @@ public sealed class As2Server : IAsyncDisposable
         Func<UploadEvent, CancellationToken, ValueTask>? onUpload = null,
         TlsSettings? tls = null,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError);
 
     /// <summary>
     /// Starts a server that takes signed and encrypted messages from the partners given, as their profiles say, at any
@@ -92,6 +97,9 @@ public sealed class As2Server : IAsyncDisposable
     /// taking an <see cref="UploadEvent"/> opens nothing.</param>
     /// <param name="preCommit">Asked once the whole file has arrived and before anyone can see it, with the user, the path
     /// and the staged content. False refuses the upload and nothing is stored. When null, every upload is accepted.</param>
+    /// <param name="onError">Told of an exception thrown by <paramref name="onUpload"/>, <paramref name="preCommit"/> or
+    /// <paramref name="auth"/>, and of storage failures. When null, each one's type and stack trace, without its message, is
+    /// written to standard error.</param>
     /// <param name="tls">The server's certificate for HTTPS; plain HTTP when null.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
     /// <exception cref="SocketException">The port cannot be listened on.</exception>
@@ -103,10 +111,11 @@ public sealed class As2Server : IAsyncDisposable
         Func<User, VirtualPath, Stream, Task> onUpload,
         TlsSettings? tls = null,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit), tls, address);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address);
 
-    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}})"/>
+    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception})"/>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -115,8 +124,9 @@ public sealed class As2Server : IAsyncDisposable
         Action<User, VirtualPath, Stream> onUpload,
         TlsSettings? tls = null,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit), tls, address);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address);
 
     /// <summary>
     /// The same server, told of each upload as an <see cref="UploadEvent"/>, which carries the file's details and the connection.
@@ -128,6 +138,9 @@ public sealed class As2Server : IAsyncDisposable
     /// <param name="onUpload">Called once for each upload, after the file is committed; none when null.</param>
     /// <param name="preCommit">Asked once the whole file has arrived and before anyone can see it, with the user, the path
     /// and the staged content. False refuses the upload and nothing is stored. When null, every upload is accepted.</param>
+    /// <param name="onError">Told of an exception thrown by <paramref name="onUpload"/>, <paramref name="preCommit"/> or
+    /// <paramref name="auth"/>, and of storage failures. When null, each one's type and stack trace, without its message, is
+    /// written to standard error.</param>
     /// <param name="tls">The server's certificate for HTTPS; plain HTTP when null.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
     public static As2Server Listen(
@@ -138,8 +151,9 @@ public sealed class As2Server : IAsyncDisposable
         Func<UploadEvent, CancellationToken, ValueTask>? onUpload = null,
         TlsSettings? tls = null,
         IPAddress? address = null,
-        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null) =>
-        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit), tls, address);
+        Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
+        Action<Exception>? onError = null) =>
+        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address);
 
     private static As2Server StartWith(
         int port, As2Identity identity, IReadOnlyList<As2Partner> partners, IUserAuthenticator auth, TransferEvents events, TlsSettings? tls, IPAddress? address) =>
@@ -150,6 +164,7 @@ public sealed class As2Server : IAsyncDisposable
             Partners = partners,
             EndPoint = new IPEndPoint(address ?? (Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any), port),
             Tls = tls,
+            OnError = events.OnHandlerError ?? ErrorReport.ToStandardError,
         });
 
     /// <summary>Starts a server.</summary>

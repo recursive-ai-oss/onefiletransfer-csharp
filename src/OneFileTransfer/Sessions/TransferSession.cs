@@ -180,10 +180,16 @@ public sealed partial class TransferSession : IAsyncDisposable
         VirtualPath storePath = StorePath(path);
         await DiscardSuspendedAsync(storePath, cancellationToken).ConfigureAwait(false);
         IFileUpload inner = await StoreCallAsync(
-            () => Store.BeginWriteAsync(storePath, WriteOptions(options), cancellationToken),
+            () => Store.BeginWriteAsync(storePath, WriteOptions(Permitted(options, existing)), cancellationToken),
             AuditAction.Upload,
             path).ConfigureAwait(false);
-        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, 0) { ExpectedLength = options.ExpectedLength, Replaces = existing is not null };
+        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, 0) 
+        {
+            ExpectedLength = options.ExpectedLength,
+            Replaces = existing is not null,
+            Exclusive = !options.Overwrite,
+            ReplacesEmpty = options.ReplaceEmpty,
+        };
         await TrackAsync(upload).ConfigureAwait(false);
         Audit(AuditAction.Upload, AuditOutcome.Started, path);
         if (keep > 0)
@@ -201,6 +207,12 @@ public sealed partial class TransferSession : IAsyncDisposable
 
         return upload;
     }
+
+    /// <summary>
+    /// False when the storage target can lose a suspended upload and keep the file it was going to replace
+    /// (<see cref="IResumableFileStore.KeepsSuspendedUploads"/>).
+    /// </summary>
+    public bool KeepsSuspendedUploads => Store is not IResumableFileStore store || store.KeepsSuspendedUploads;
 
     /// <summary>The length of the suspended upload for a path, or null. Needs <see cref="Permissions.Write"/>.</summary>
     public async ValueTask<long?> GetResumeLengthAsync(VirtualPath path, CancellationToken cancellationToken = default)
@@ -276,6 +288,13 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
 
         FileEntry? existing = await FindAsync(path, AuditAction.Upload, path, cancellationToken).ConfigureAwait(false);
+
+        // Carrying on an upload of a new file replaces nothing; finishing one over a file does.
+        if (existing is { IsDirectory: false } && !CanOverwrite)
+        {
+            Deny(AuditAction.Upload, path);
+        }
+
         if (User.QuotaBytes is not null)
         {
             await CountUsageAsync(cancellationToken).ConfigureAwait(false);
@@ -413,7 +432,7 @@ public sealed partial class TransferSession : IAsyncDisposable
 
                 isDirectory = from.IsDirectory;
                 await StoreAsync(
-                    () => Store.MoveAsync(StorePath(source), StorePath(destination), overwrite, cancellationToken),
+                    () => Store.MoveAsync(StorePath(source), StorePath(destination), overwrite && CanOverwrite, cancellationToken),
                     AuditAction.Rename,
                     source).ConfigureAwait(false);
                 moved = true;
@@ -477,7 +496,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                     if (!entry.IsDirectory)
                     {
                         await StoreAsync(
-                            () => Store.CopyFileAsync(StorePath(entry.Path), StorePath(target), overwrite, cancellationToken),
+                            () => Store.CopyFileAsync(StorePath(entry.Path), StorePath(target), overwrite && CanOverwrite, cancellationToken),
                             AuditAction.Copy,
                             entry.Path).ConfigureAwait(false);
                     }
@@ -537,6 +556,11 @@ public sealed partial class TransferSession : IAsyncDisposable
                     throw new PathConflictException("The destination exists.");
                 }
 
+                if (to is not null && !CanOverwrite)
+                {
+                    Deny(AuditAction.Copy, destination);
+                }
+
                 long growth = from.Length - (to?.Length ?? 0);
                 if (User.QuotaBytes is { } quota && growth > 0 && growth > quota - Ledger.Used)
                 {
@@ -547,13 +571,13 @@ public sealed partial class TransferSession : IAsyncDisposable
                 if (replaceProperties is null)
                 {
                     await StoreAsync(
-                        () => Store.CopyFileAsync(StorePath(source), StorePath(destination), overwrite, cancellationToken),
+                        () => Store.CopyFileAsync(StorePath(source), StorePath(destination), overwrite && CanOverwrite, cancellationToken),
                         AuditAction.Copy,
                         source).ConfigureAwait(false);
                 }
                 else
                 {
-                    await RewriteAsync(from, destination, overwrite, replaceProperties, cancellationToken).ConfigureAwait(false);
+                    await RewriteAsync(from, destination, overwrite && CanOverwrite, replaceProperties, cancellationToken).ConfigureAwait(false);
                 }
 
                 result = await FindAsync(destination, AuditAction.Copy, destination, cancellationToken).ConfigureAwait(false)
@@ -664,8 +688,11 @@ public sealed partial class TransferSession : IAsyncDisposable
             {
                 accepted = await hook(pending, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception e) when (e is not (UploadRejectedException or OperationCanceledException))
+            catch (Exception e) when (e is not UploadRejectedException
+                && !(e is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
+                Host.ReportHandlerError(e);
+
                 // Fail closed: an upload the hook could not check is not stored.
                 throw new UploadRejectedException("The upload could not be checked.", e);
             }
@@ -679,7 +706,7 @@ public sealed partial class TransferSession : IAsyncDisposable
 
     // isChecked: the caller has already had CheckCommitAsync pass for this upload.
     internal async ValueTask<FileEntry> CommitAsync(
-        IFileUpload upload, VirtualPath path, CancellationToken cancellationToken, bool isChecked = false)
+        IFileUpload upload, VirtualPath path, CancellationToken cancellationToken, bool isChecked = false, bool exclusive = false, bool replacesEmpty = false)
     {
         if (!isChecked)
         {
@@ -692,6 +719,20 @@ public sealed partial class TransferSession : IAsyncDisposable
             async () =>
             {
                 long old = 0;
+
+                // Again here: a file may have arrived since the upload began, and a store need not have been told to refuse.
+                if (!CanOverwrite
+                    && await FindAsync(path, AuditAction.Upload, path, cancellationToken).ConfigureAwait(false) is { IsDirectory: false } there
+                    && !(replacesEmpty && there.Length == 0))
+                {
+                    if (exclusive)
+                    {
+                        throw new PathConflictException("The file already exists.");
+                    }
+
+                    Deny(AuditAction.Upload, path);
+                }
+
                 if (User.QuotaBytes is { } quota)
                 {
                     // Authoritative: the reservations made while writing were only early warnings about concurrent changes.
@@ -886,8 +927,29 @@ public sealed partial class TransferSession : IAsyncDisposable
             throw new PathConflictException("A directory has that name.");
         }
 
-        return existing is not null && !options.Overwrite ? throw new PathConflictException("The file already exists.") : existing;
+        if (existing is null)
+        {
+            return null;
+        }
+
+        if (!options.Overwrite)
+        {
+            throw new PathConflictException("The file already exists.");
+        }
+
+        if (!CanOverwrite && !(options.ReplaceEmpty && existing.Length == 0))
+        {
+            Deny(AuditAction.Upload, path);
+        }
+
+        return existing;
     }
+
+    private bool CanOverwrite => (User.Permissions & Permissions.Overwrite) != 0;
+
+    // What a store is told: without the permission it refuses to replace, so that a file appearing meanwhile is safe too.
+    private UploadOptions Permitted(UploadOptions options, FileEntry? existing) =>
+        options with { Overwrite = options.Overwrite && (CanOverwrite || (options.ReplaceEmpty && existing is not null)) };
 
     private async ValueTask<(FileEntry Source, FileEntry? Destination)> CheckPairAsync(
         VirtualPath source,
@@ -914,9 +976,17 @@ public sealed partial class TransferSession : IAsyncDisposable
 
         await RequireDirectoryAsync(destination.Parent, action, cancellationToken).ConfigureAwait(false);
         FileEntry? to = await FindAsync(destination, action, destination, cancellationToken).ConfigureAwait(false);
-        return to is not null && (!overwrite || to.IsDirectory || from.IsDirectory)
-            ? throw new PathConflictException("The destination exists.")
-            : (from, to);
+        if (to is not null && (!overwrite || to.IsDirectory || from.IsDirectory))
+        {
+            throw new PathConflictException("The destination exists.");
+        }
+
+        if (to is not null && !CanOverwrite)
+        {
+            Deny(action, destination);
+        }
+
+        return (from, to);
     }
 
     private async ValueTask RewriteAsync(FileEntry source, VirtualPath destination, bool overwrite, UploadOptions properties, CancellationToken cancellationToken)
