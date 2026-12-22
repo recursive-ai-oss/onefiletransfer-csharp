@@ -87,5 +87,6 @@ Observed by running the clients against this server on Linux; `tests/Interop/Ftp
 |---|---|
 | curl 8.18.0 (OpenSSL 3.5.5) | Tries `AUTH SSL` (504), then `AUTH TLS`. Sends `close_notify` after uploads. Resumes the TLS session on data connections (TLS 1.2 and 1.3). `-C -` uploads use `SIZE` then `APPE`. |
 | lftp 4.9.3 (GnuTLS 3.8.12) | Sends `HOST` and `FEAT`. Sends `close_notify` after uploads. Resumes the TLS session on data connections (TLS 1.2 and 1.3). `put -c` uses `SIZE`, `REST` and `STOR`. Sets times with `MFMT` after uploads. |
+| FileZilla 3.69.6 | Connects with `AUTH TLS` or implicit TLS and uses `PASV` and `MLSD`. Sends `close_notify` after uploads, so they are accepted. Upload, list and download only were checked. |
 
-Both did upload, list, download, resume in both directions, rename and delete over explicit and implicit FTPS, in passive and active mode.
+curl and lftp did upload, list, download, resume in both directions, rename and delete over explicit and implicit FTPS, in passive and active mode. `tests/Interop/Ftp/filezilla.sh` repeats the FileZilla checks.

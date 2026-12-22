@@ -221,7 +221,7 @@ internal sealed partial class FtpServerConnection
             throw new PathNotFoundException();
         }
 
-        await ReplyAsync(213, modified.ToUniversalTime().ToString(ListingFormat.TimeFormat, CultureInfo.InvariantCulture)).ConfigureAwait(false);
+        await ReplyAsync(213, modified.ToUniversalTime().ToString(FtpWire.TimeFormat, CultureInfo.InvariantCulture)).ConfigureAwait(false);
     }
 
     // draft-somers-ftp-mfxx section 3.
@@ -230,7 +230,7 @@ internal sealed partial class FtpServerConnection
         int space = argument.IndexOf(' ', StringComparison.Ordinal);
         if (space < 0 || !DateTimeOffset.TryParseExact(
             argument[..space],
-            [ListingFormat.TimeFormat, ListingFormat.TimeFormat + ".FFFFFFF"],
+            [FtpWire.TimeFormat, FtpWire.TimeFormat + ".FFFFFFF"],
             CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
             out DateTimeOffset time))
@@ -241,7 +241,7 @@ internal sealed partial class FtpServerConnection
 
         VirtualPath path = Resolve(session, argument[(space + 1)..]);
         await session.SetLastModifiedAsync(path, time, _abort).ConfigureAwait(false);
-        await ReplyAsync(213, $"Modify={time.ToString(ListingFormat.TimeFormat, CultureInfo.InvariantCulture)}; {path}").ConfigureAwait(false);
+        await ReplyAsync(213, $"Modify={time.ToString(FtpWire.TimeFormat, CultureInfo.InvariantCulture)}; {path}").ConfigureAwait(false);
     }
 
     private async Task MachineStatAsync(TransferSession session, string argument)
@@ -404,7 +404,7 @@ internal sealed partial class FtpServerConnection
         {
             await ReplyAsync(501, "Not an address and port.").ConfigureAwait(false);
         }
-        else if (!DataChannel.Normalize(target.Address).Equals(_peerAddress) || target.Port < 1024)
+        else if (!FtpWire.Unmap(target.Address).Equals(_peerAddress) || target.Port < 1024)
         {
             // RFC 2577 section 3: never connect to a third party or to a service port.
             await ReplyAsync(504, "Refused: the data connection must go to your own address and a port of 1024 or above.").ConfigureAwait(false);

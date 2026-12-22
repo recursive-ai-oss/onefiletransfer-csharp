@@ -23,8 +23,6 @@ internal sealed class CommandReader(Stream stream, int maxCommandBytes)
     private const byte Will = 0xFB;
     private const byte Dont = 0xFE;
 
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
     private readonly byte[] _buffer = new byte[maxCommandBytes + 2];
     private Stream _stream = stream;
     private int _start;
@@ -101,7 +99,7 @@ internal sealed class CommandReader(Stream stream, int maxCommandBytes)
         string text;
         try
         {
-            text = StrictUtf8.GetString(line[..length]);
+            text = FtpWire.StrictUtf8.GetString(line[..length]);
         }
         catch (DecoderFallbackException)
         {

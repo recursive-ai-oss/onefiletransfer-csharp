@@ -23,3 +23,4 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - AS2 server (`As2Server.Listen`) and client: received files land in the mapped user's storage, synchronous and delayed receipts, bounded resending under the same Message-ID, and detection of messages received twice.
 - The SFTP client transfers to and from storage targets, local files and streams with the same methods and results as the FTP client; downloads land only when complete.
 - SFTP over SSH on OneSsh: `SftpServer.Listen` with password and public-key logins and nothing but SFTP on offer, and `SftpClient.ConnectAsync` with host-key checking.
+- S3-compatible server (`S3Server.Listen`): objects, multipart, copy, listings, ranges and conditional requests over any storage target, with Signature Version 4 headers, presigned URLs, chunked payloads and checksums.
