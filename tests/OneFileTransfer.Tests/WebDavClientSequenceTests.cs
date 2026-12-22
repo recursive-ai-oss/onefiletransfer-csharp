@@ -11,8 +11,10 @@ using RecursiveAI.OneFileTransfer.WebDav;
 namespace OneFileTransfer.Tests;
 
 /// <summary>
-/// The requests desktop clients are publicly described as making to save a file, replayed: each ends with the new content and
-/// no lock or temporary file left. The clients themselves are a separate check on their own systems.
+/// The requests desktop clients make to save and manage files, replayed: each ends with the new content and no lock or
+/// temporary file left. The Windows sequences (Explorer, Notepad, a copy within a share) are as recorded from Windows 11
+/// build 26300 (Microsoft-WebDAV-MiniRedir/10.0.26300); the bodies are stand-ins. The Finder and Office ones are
+/// reconstructed from public descriptions and have not been checked against those programs.
 /// </summary>
 public sealed class WebDavClientSequenceTests
 {
@@ -41,23 +43,86 @@ public sealed class WebDavClientSequenceTests
         Assert.Empty(rig.Errors);
     }
 
-    // Windows Explorer copying a file onto a mapped drive: an empty PUT, a lock, the content, then the file times.
+    private const string LockInfo = "<?xml version=\"1.0\" encoding=\"utf-8\" ?><D:lockinfo xmlns:D=\"DAV:\"><D:lockscope><D:exclusive/></D:lockscope>"
+        + "<D:locktype><D:write/></D:locktype></D:lockinfo>";
+
+    // The Windows client sends no Depth with LOCK.
+    private static async Task<string> WindowsLock(WebDavRig rig, string path)
+    {
+        var reply = await rig.Send("LOCK", path, LockInfo, headers: [("Timeout", "Second-3600"), ("Translate", "f")]);
+        Assert.True(reply.Status is 200, $"LOCK {path}: {reply.Status} {reply.Body}");
+        return reply.Headers["Lock-Token"];
+    }
+
+    // What follows the lock, both for a new file and for one saved over: the content is sent after a HEAD.
+    private static async Task WindowsWrites(WebDavRig rig, string path, string content, string token)
+    {
+        await Ok(rig, "HEAD", path);
+        await Ok(rig, "PUT", path, content, ("If", $"({token})"), ("Translate", "f"));
+        await Ok(rig, "PROPPATCH", path, Times, ("If", $"({token})"), ("Translate", "f"));
+        await Ok(rig, "UNLOCK", path, null, ("Lock-Token", token));
+    }
+
+    private static async Task WindowsCreates(WebDavRig rig, string path, string content)
+    {
+        Assert.Equal(404, await rig.Status("PROPFIND", path, headers: ("Depth", "0")));
+        await Ok(rig, "PROPFIND", "/", null, ("Depth", "0"), ("Translate", "f"));
+        await Ok(rig, "PUT", path, Array.Empty<byte>(), ("Translate", "f"));
+        string token = await WindowsLock(rig, path);
+        await Ok(rig, "PROPPATCH", path, Times, ("If", $"({token})"), ("Translate", "f"));
+        await WindowsWrites(rig, path, content, token);
+    }
+
+    // Explorer pasting a file into a mapped drive.
     [Fact]
     public async Task ExplorerCopiesAFileIn()
     {
         await using var rig = new WebDavRig();
-        await Ok(rig, "OPTIONS", "/");
+        await Ok(rig, "OPTIONS", "/", null, ("Translate", "f"));
         await Ok(rig, "PROPFIND", "/", null, ("Depth", "0"), ("Translate", "f"));
-        Assert.Equal(404, await rig.Status("PROPFIND", "/report.txt", headers: ("Depth", "0")));
-        await Ok(rig, "PUT", "/report.txt", Array.Empty<byte>(), ("Translate", "f"));
-        await Ok(rig, "PROPFIND", "/report.txt", null, ("Depth", "0"));
-        string token = await rig.Lock("/report.txt", depth: "0", timeout: "Second-3600");
-        await Ok(rig, "PROPPATCH", "/report.txt", Times, If(rig, "/report.txt", token));
-        await Ok(rig, "PUT", "/report.txt", "the report", ("If", $"({token})"), ("Translate", "f"));
-        await Ok(rig, "PROPPATCH", "/report.txt", Times, ("If", $"({token})"));
-        await Ok(rig, "UNLOCK", "/report.txt", null, ("Lock-Token", token));
+        Assert.Equal(404, await rig.Status("PROPFIND", "/Desktop.ini", headers: ("Depth", "0")));
         await Ok(rig, "PROPFIND", "/", null, ("Depth", "1"));
-        await AssertEnds(rig, "/report.txt", "the report", "report.txt");
+        await WindowsCreates(rig, "/pasted%20%23%20%25%20%2B%20.txt", "pasted");
+        await AssertEnds(rig, "/pasted%20%23%20%25%20%2B%20.txt", "pasted", "pasted # % + .txt");
+    }
+
+    // Explorer making a folder, naming it, renaming a file and deleting one.
+    [Fact]
+    public async Task ExplorerManagesFilesAndFolders()
+    {
+        await using var rig = new WebDavRig();
+        await WindowsCreates(rig, "/old.txt", "content");
+        await WindowsCreates(rig, "/gone.txt", "content");
+        await Ok(rig, "MKCOL", "/New%20folder");
+        await Ok(rig, "PROPPATCH", "/New%20folder", Times, ("Translate", "f"));
+        await Ok(rig, "MOVE", "/New%20folder", null, ("Destination", rig.Url("/%2B%20%C3%A9")), ("Overwrite", "F"), ("Translate", "f"));
+        await Ok(rig, "MOVE", "/old.txt", null, ("Destination", rig.Url("/new%20%23.txt")), ("Overwrite", "F"), ("Translate", "f"));
+        await Ok(rig, "DELETE", "/gone.txt");
+        await Ok(rig, "PROPFIND", "/%2B%20%C3%A9", null, ("Depth", "0"));
+        await AssertEnds(rig, "/new%20%23.txt", "content", "+ \u00E9", "new #.txt");
+    }
+
+    // Notepad saving a file it opened from a mapped drive writes it in place: no empty PUT, temporary file or rename.
+    [Fact]
+    public async Task NotepadSavesInPlace()
+    {
+        await using var rig = new WebDavRig();
+        await WindowsCreates(rig, "/note.txt", "first line");
+        await Ok(rig, "GET", "/note.txt", null, ("Translate", "f"));
+        string token = await WindowsLock(rig, "/note.txt");
+        await WindowsWrites(rig, "/note.txt", "first line, second line", token);
+        await AssertEnds(rig, "/note.txt", "first line, second line", "note.txt");
+    }
+
+    // Copying within the share does not use COPY: the client reads the file and writes it again.
+    [Fact]
+    public async Task WindowsCopiesWithinAShare()
+    {
+        await using var rig = new WebDavRig();
+        await WindowsCreates(rig, "/a.txt", "content");
+        await Ok(rig, "GET", "/a.txt", null, ("Translate", "f"));
+        await WindowsCreates(rig, "/b.txt", "content");
+        await AssertEnds(rig, "/b.txt", "content", "a.txt", "b.txt");
     }
 
     // macOS Finder: an empty file first, a lock, then a chunked body whose length is in X-Expected-Entity-Length, and

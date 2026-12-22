@@ -18,7 +18,7 @@ internal sealed class Http1Connection
     private readonly IDisposable _lease;
     private readonly Lock _idleLock = new();
     private long _idleSince;
-    private bool _closedIdle;
+    private CancellationTokenSource? _idleWait;
     private readonly CancellationTokenSource _aborted;
     private CancellationTokenSource? _writeTimer;
     private Stream _stream = Stream.Null;
@@ -62,21 +62,13 @@ internal sealed class Http1Connection
                 return false;
             }
 
+            // Cancelling ends the pending read on every platform; shutting the socket down does not promise to. Under
+            // the lock, so that the wait cannot end and dispose of the source meanwhile.
             Interlocked.Exchange(ref _idleSince, 0);
-            _closedIdle = true;
+            _idleWait!.Cancel();
         }
 
         _lease.Dispose();
-        try
-        {
-            // Ends the pending read.
-            _socket.Shutdown(SocketShutdown.Both);
-        }
-        catch (Exception e) when (e is SocketException or ObjectDisposedException)
-        {
-            // Already gone.
-        }
-
         return true;
     }
 
@@ -195,17 +187,33 @@ internal sealed class Http1Connection
                     // A new connection is not given up: only one that has had its turn.
                     if (!first && Input.Buffered == 0)
                     {
-                        Interlocked.Exchange(ref _idleSince, Server.NextIdleStamp());
+                        lock (_idleLock)
+                        {
+                            _idleWait = idle;
+                            Interlocked.Exchange(ref _idleSince, Server.NextIdleStamp());
+                        }
                     }
 
-                    bool more = await Input.WaitForDataAsync(idle.Token).ConfigureAwait(false);
-                    lock (_idleLock)
+                    try
                     {
-                        Interlocked.Exchange(ref _idleSince, 0);
-                        if (_closedIdle || !more)
+                        if (!await Input.WaitForDataAsync(idle.Token).ConfigureAwait(false))
                         {
                             return false;
                         }
+                    }
+                    finally
+                    {
+                        lock (_idleLock)
+                        {
+                            Interlocked.Exchange(ref _idleSince, 0);
+                            _idleWait = null;
+                        }
+                    }
+
+                    // Given up just as the next request arrived: its place is gone.
+                    if (idle.IsCancellationRequested)
+                    {
+                        return false;
                     }
                 }
 

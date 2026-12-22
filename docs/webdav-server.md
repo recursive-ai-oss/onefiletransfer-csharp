@@ -110,19 +110,31 @@ in proportion to its entries, and time in proportion to entries times pages.
 
 ## Desktop clients
 
-The tests replay the save sequences these clients are publicly described as making: Explorer (empty `PUT`, `LOCK`,
-`PROPPATCH`, `PUT`, `UNLOCK`), Finder (the same with chunked bodies and `X-Expected-Entity-Length`, plus `._` files), Office
-by URL (`LOCK`, `GET`, refresh, `PUT`, `UNLOCK`) and Word on a mapped drive (temporary file and renames). They are
-reconstructions, not captures. Still to be driven on the real systems, over HTTPS with a trusted certificate:
+### Windows (the WebClient service)
 
-For the Windows client, `tests/Interop/WebDav/windows.ps1` runs the file operations against a loopback share that records
-each request (`--desktop`). It has not yet been run through the Windows client: that starts the WebClient service, which
-an account without administrator rights can cause to start but cannot stop again.
+Recorded with Windows 11 build 26300 over plain HTTP on loopback, with the server logging the client in. TLS and Basic
+authentication have not been tried with it. `tests/Interop/WebDav/windows.ps1` repeats the file operations, and
+`WebDavClientSequenceTests` replays the request sequences.
 
-- **Windows Explorer** (the WebClient service): map a drive; browse a folder of several thousand files; copy in small,
-  empty and over-50 MB files (`FileSizeLimitInBytes` defaults to 50 MB, `FileAttributesLimitInBytes` bounds a listing);
-  rename, move, delete, make folders; check file times; sign in with a password holding non-ASCII characters, including
-  the euro sign, and record which bytes are sent.
+- Listing, upload, open, overwrite, rename, move, copy and delete worked for files and a directory, with spaces, letters
+  outside ASCII, `#`, `%` and `+` in names. In Explorer: listing, paste, rename and delete; Notepad saved in place.
+- A new file is an empty `PUT`, `LOCK`, `PROPPATCH`, `HEAD`, `PUT`, `PROPPATCH`, `UNLOCK`, so `onUpload` runs twice.
+  Saving over a file has no empty `PUT`. A copy within the share is a `GET` and a new upload, never `COPY`.
+- `LOCK` is sent without `Depth`, and `If` without a resource tag.
+- A file of 60 MB uploaded. Downloading it failed in the client, which sent no `GET`: "The file size exceeds the limit
+  allowed and cannot be saved". `FileSizeLimitInBytes` is 50,000,000 unless an administrator raises it.
+- The client opens a new connection for most requests and keeps the old ones open. The HTTP server closes the longest-idle
+  one at its connection limit; see [limits](limits.md). A proxy or another host in front of `WebDavHandler` has to allow
+  for this too.
+- Not yet tried: a folder of several thousand files (`FileAttributesLimitInBytes` bounds a listing), and signing in with
+  a password holding non-ASCII characters.
+
+### Still to be driven
+
+The Finder and Office tests replay sequences these clients are publicly described as making: Finder (an empty `PUT`,
+`LOCK`, chunked bodies with `X-Expected-Entity-Length`, plus `._` files), Office by URL (`LOCK`, `GET`, refresh, `PUT`,
+`UNLOCK`) and Word on a mapped drive (temporary file and renames). They are reconstructions, not captures.
+
 - **macOS Finder**: connect with Cmd-K; copy files and folders in and out; save from TextEdit and Preview; eject.
 - **Microsoft Office**, Windows and macOS: open by URL and from the mapped drive; save twice, leave open past a lock
   refresh, close; open the same document as a second user and expect read-only.
