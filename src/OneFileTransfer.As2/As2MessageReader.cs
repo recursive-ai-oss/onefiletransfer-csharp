@@ -164,6 +164,12 @@ public sealed class As2IncomingMessage : IDisposable
 
     internal bool IsSignatureVerified { get; set; }
 
+    internal bool IsCbc { get; set; }
+
+    internal bool IsSignedEntityWhole { get; set; }
+
+    internal bool IsUnvouchedCbc => IsCbc && !IsSignatureVerified;
+
     /// <summary>Whether it arrived encrypted.</summary>
     public bool WasEncrypted { get; internal set; }
 
@@ -247,23 +253,33 @@ public static class As2MessageReader
             {
                 await OpenAsync(message, identity, new MimeEntity(headers, received, 0, 0, received.Length), spools, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception e) when (e is Refusal or TransferProtocolException or LimitExceededException or FormatException)
+            // Under unvouched CBC nothing may escape: a server's error response would tell bad padding from good as well as a receipt.
+            catch (Exception e) when (e is not OperationCanceledException
+                && (message.IsUnvouchedCbc || e is Refusal or TransferProtocolException or LimitExceededException or FormatException))
             {
                 Refusal refusal = e switch
                 {
                     Refusal r => r,
                     LimitExceededException limit => new Refusal(As2Disposition.UnexpectedProcessingError, limit),
                     TransferProtocolException protocol => new Refusal(As2Disposition.UnexpectedProcessingError, protocol),
+                    IOException or UnauthorizedAccessException =>
+                        new Refusal(As2Disposition.UnexpectedProcessingError, new RemoteStorageException("Temporary storage failed.", e)),
                     _ => Refusal.Malformed("The message is malformed.", e),
                 };
                 message.Disposition = refusal.Disposition;
 
                 // CBC has no integrity of its own. Until a signature has vouched for the plaintext, a receipt must not tell bad
-                // padding from a plaintext that fails to parse, or it would decrypt captured messages one probe at a time.
-                if (message.WasEncrypted && !message.IsSignatureVerified
-                    && (refusal.Disposition == As2Disposition.UnexpectedProcessingError || refusal.Disposition == As2Disposition.DecompressionFailed))
+                // padding from anything that can go wrong once the padding was good, or it would decrypt captured messages one
+                // probe at a time. Failure keeps the true reason.
+                if (message.IsUnvouchedCbc)
                 {
-                    message.Disposition = As2Disposition.DecryptionFailed;
+                    message.Mic = null;
+                    bool aboutSignature = refusal.Disposition == As2Disposition.IntegrityCheckFailed
+                        || refusal.Disposition == As2Disposition.AuthenticationFailed;
+                    if (!(aboutSignature && message.IsSignedEntityWhole))
+                    {
+                        message.Disposition = As2Disposition.DecryptionFailed;
+                    }
                 }
 
                 message.Failure = refusal.Failure;
@@ -296,6 +312,9 @@ public static class As2MessageReader
                 message.WasSigned = true;
                 (entity, message.Mic, Refusal? signature) =
                     await As2Signatures.VerifyDetachedAsync(entity, partner, spools, cancellationToken).ConfigureAwait(false);
+                // The closing boundary of this entity is the last thing in the decrypted data, so no choice of padding leaves it
+                // whole by accident. A CMS wrapper in between states its own length, which whoever forged it chose.
+                message.IsSignedEntityWhole = !message.WasCompressed;
                 Verified(message, signature);
             }
             else if (type is "application/pkcs7-mime" or "application/x-pkcs7-mime")
@@ -312,7 +331,7 @@ public static class As2MessageReader
                         }
 
                         message.WasEncrypted = true;
-                        await DecryptAsync(cms, content, identity, partner, settings, cancellationToken).ConfigureAwait(false);
+                        await DecryptAsync(message, cms, content, identity, settings, cancellationToken).ConfigureAwait(false);
                         break;
                     case CmsOids.CompressedData:
                         Once(message.WasCompressed);
@@ -373,12 +392,12 @@ public static class As2MessageReader
     private static void Verified(As2IncomingMessage message, Refusal? signature)
     {
         // Nothing more of a message is read once its signature has been refused.
+        // A digest the profile does not allow is only reported for a signature that did verify.
+        message.IsSignatureVerified = signature is null || signature.Disposition == As2Disposition.InsufficientMessageSecurity;
         if (signature is not null)
         {
             throw signature;
         }
-
-        message.IsSignatureVerified = true;
     }
 
     private static void Once(bool already)
@@ -404,8 +423,9 @@ public static class As2MessageReader
     }
 
     private static async Task DecryptAsync(
-        Stream cms, Stream output, As2Identity identity, As2Partner partner, As2Settings settings, CancellationToken cancellationToken)
+        As2IncomingMessage message, Stream cms, Stream output, As2Identity identity, As2Settings settings, CancellationToken cancellationToken)
     {
+        As2Partner partner = message.Partner;
         bool authenticated = CmsLayers.ContentType(cms) == CmsOids.AuthEnvelopedData;
         if (As2Algorithms.CipherFromOid(CmsLayers.ContentCipher(cms)) is not { } cipher || !partner.AllowedCiphers.Contains(cipher))
         {
@@ -417,6 +437,9 @@ public static class As2MessageReader
             AllowLegacyCiphers = partner.AllowedCiphers.Contains(As2ContentCipher.TripleDesCbc),
             Limits = authenticated ? new CmsLimits { MaxContentBytes = settings.Limits.MaxAuthenticatedEncryptionBytes } : CmsLimits.Default,
         };
+        // From here a key is used on the data. This is set before decrypting, not after: the size limit on the output is
+        // applied once the padding has been removed, so even that failure depends on the padding.
+        message.IsCbc = !As2Algorithms.IsAuthenticated(cipher);
         foreach (As2KeyPair pair in identity.Keys)
         {
             cms.Position = 0;
@@ -449,6 +472,8 @@ public static class As2MessageReader
                 }
                 catch (OneCrypto.Policy.PolicyViolationException e)
                 {
+                    // The policy is applied before any key is.
+                    message.IsCbc = false;
                     throw new Refusal(As2Disposition.InsufficientMessageSecurity, new PermissionDeniedException("The encryption is too weak to accept.", e));
                 }
             }

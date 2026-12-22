@@ -83,16 +83,14 @@ internal static class As2Signatures
             {
                 return Refusal.Authentication("The partner's signing certificate is expired or not yet valid.");
             }
-
-            if (As2Algorithms.FromOid(signer.Signer.DigestAlgorithm.Oid) is not { } digest || !partner.AllowedDigests.Contains(digest))
-            {
-                return Refusal.Insufficient("The signature uses a digest the partner profile does not allow.");
-            }
         }
 
         if (report.IsValid)
         {
-            return null;
+            // Judged last, so that this refusal means the signature itself was good.
+            return report.Signers.All(s => As2Algorithms.FromOid(s.Signer.DigestAlgorithm.Oid) is { } d && partner.AllowedDigests.Contains(d))
+                ? null
+                : Refusal.Insufficient("The signature uses a digest the partner profile does not allow.");
         }
 
         bool altered = report.Signers.Any(static s => s.Checks.Any(static c => c.Status == CmsCheckStatus.Failed && c.Rule is "signature" or "message-digest"));

@@ -268,9 +268,11 @@ public sealed class As2RefusalTests
     [InlineData(true, false)]
     public async Task MissingSignatureOrEncryption(bool sign, bool encrypt)
     {
+        // Unsigned under CBC is reported as a decryption failure; see As2PaddingOracleTests.
+        As2Disposition expected = encrypt ? As2Disposition.DecryptionFailed : As2Disposition.InsufficientMessageSecurity;
         using As2OutgoingMessage sent = await As2Exchange.Build(BobPartner with { Sign = sign, Encrypt = encrypt });
         using As2IncomingMessage received = await Refused(
-            sent.Headers, As2Exchange.Bytes(sent.Content), As2Disposition.InsufficientMessageSecurity);
+            sent.Headers, As2Exchange.Bytes(sent.Content), expected);
         Assert.IsType<PermissionDeniedException>(received.Failure);
     }
 
@@ -446,6 +448,9 @@ public sealed class As2RefusalTests
         var settings = new As2Settings { Limits = new As2Limits { MaxContentBytes = 1000 } };
         using As2IncomingMessage received = await As2Exchange.Receive(sent.Headers, As2Exchange.Bytes(sent.Content), settings: settings);
         Assert.False(received.IsAccepted);
+        // The limit applies after the padding is removed, so under CBC it must not show.
+        Assert.Equal(As2Disposition.DecryptionFailed, received.Disposition);
+        Assert.IsType<LimitExceededException>(received.Failure);
         Assert.Empty(received.Attachments);
     }
 

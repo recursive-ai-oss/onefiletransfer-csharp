@@ -61,7 +61,16 @@ A message that can be attributed to a partner is returned whether or not it is a
 | malformed MIME or CMS, or over another limit | `unexpected-processing-error` |
 | a required MIC algorithm or receipt protocol is not supported | `failed/failure: unsupported MIC-algorithms` or `unsupported format` |
 
-One exception, for safety: CBC encryption has no integrity of its own. For an encrypted message whose signature has not yet been verified, a plaintext that fails to parse or decompress is reported as `decryption-failed`, the same as bad padding, so receipts cannot be used to decrypt a captured message. A partner profile that does not require signatures gives up this protection: success and failure remain distinguishable.
+### Encrypted with CBC and no good signature
+
+CBC encryption has no integrity of its own: anyone holding a captured message can alter it, send it again and read what the receipt says about the padding. So once a CBC message has been decrypted, and until a signature has verified, every refusal is reported as `decryption-failed`, without a Received-content-MIC, exactly like bad padding.
+
+- A partner that sends an encrypted but unsigned message to a profile that requires signatures therefore sees `decryption-failed`, not `insufficient-message-security`. The same goes for an unreadable signature, an unsupported digest, a damaged or oversized plaintext and an unsupported receipt request. The local `Failure` has the true reason.
+- `integrity-check-failed` and `authentication-failed` are still reported, without a MIC, when the decrypted data is itself the `multipart/signed` entity, whose closing boundary has to end it. In the opaque form, or with compression around the signature, they too become `decryption-failed`.
+- A cipher the profile does not allow is refused before any key is used and keeps `insufficient-message-security`.
+- AES-GCM authenticates the ciphertext, so none of this applies to it.
+
+Success cannot be hidden. A profile that does not require signatures gives up this protection, since an altered message that still parses is accepted. Timing is not equalised.
 
 File names are the sender's text and may hold separators or `..`. Resolve them through the user's session before using them. The delivery URL of a delayed receipt also comes from the sender; check it against the profile before connecting.
 
