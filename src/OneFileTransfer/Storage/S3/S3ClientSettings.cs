@@ -32,7 +32,10 @@ public sealed record S3ClientSettings
     /// </summary>
     public AwsCredentialChainSettings? SharedConfiguration { get; init; }
 
-    /// <summary>The signing region; <c>AWS_REGION</c>, else <c>AWS_DEFAULT_REGION</c>, else <c>us-east-1</c>.</summary>
+    /// <summary>
+    /// The signing region; else <c>AWS_REGION</c>, else <c>AWS_DEFAULT_REGION</c>, else the <c>region</c> of the profile in
+    /// the shared config file (see <see cref="SharedConfiguration"/>), else <c>us-east-1</c>.
+    /// </summary>
     public string? Region { get; init; }
 
     /// <summary>Path or virtual-host style.</summary>
