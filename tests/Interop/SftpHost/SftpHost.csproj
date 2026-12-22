@@ -6,6 +6,17 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <!-- Listening for SSH connections needs OneSsh. -->
+  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
+    <DefineConstants>$(DefineConstants);SFTP_SSH</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
+    <Compile Remove="Listen.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IncludeSftp)' == 'true'">
+    <Compile Include="../Ftp/CuttingRelay.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../../src/OneFileTransfer.Sftp/OneFileTransfer.Sftp.csproj" />
   </ItemGroup>
