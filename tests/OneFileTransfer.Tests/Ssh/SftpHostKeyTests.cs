@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Users;
@@ -41,6 +43,16 @@ public sealed class SftpHostKeyTests : IDisposable
         if (!OperatingSystem.IsWindows())
         {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(KeyPath));
+        }
+        else
+        {
+            // Nothing inherited from the directory, and one rule: the current user's.
+            FileSecurity security = new FileInfo(KeyPath).GetAccessControl();
+            Assert.True(security.AreAccessRulesProtected);
+            using var me = WindowsIdentity.GetCurrent();
+            FileSystemAccessRule rule = Assert.Single(
+                security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>());
+            Assert.Equal((me.User!, AccessControlType.Allow), (rule.IdentityReference, rule.AccessControlType));
         }
     }
 

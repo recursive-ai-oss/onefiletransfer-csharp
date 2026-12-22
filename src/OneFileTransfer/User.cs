@@ -99,6 +99,12 @@ public sealed class TransferConnection
     public bool IsEncrypted { get; }
 
     /// <summary>
+    /// The name the transport gave this connection, carried into its audit records; null where it gives none. SFTP over SSH
+    /// sets the id that the SSH layer's own records have.
+    /// </summary>
+    public string? ConnectionId { get; init; }
+
+    /// <summary>
     /// True when the protocol authenticates every request (HTTP). A successful login then raises no login event or audit entry;
     /// failures are still audited and backed off.
     /// </summary>

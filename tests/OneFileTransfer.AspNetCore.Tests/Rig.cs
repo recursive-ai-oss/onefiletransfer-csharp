@@ -20,6 +20,7 @@ using RecursiveAI.OneFileTransfer.AspNetCore;
 using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Stores;
+using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 
 namespace OneFileTransfer.AspNetCore.Tests;
@@ -103,7 +104,7 @@ internal sealed class Rig : IAsyncDisposable
     };
 
     /// <summary>The one server certificate of the tests, the only one their clients accept.</summary>
-    public static X509Certificate2 Certificate { get; } = ServerCertificate();
+    public static X509Certificate2 Certificate { get; } = new TlsSettings(ServerCertificate()).Certificate;
 
     public static bool IsTrusted(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors) =>
         certificate is not null && certificate.GetRawCertData().AsSpan().SequenceEqual(Certificate.RawData);

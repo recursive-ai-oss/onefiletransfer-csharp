@@ -104,4 +104,7 @@ public sealed record AuditEvent
     /// A short explanation or the kind of failure. For a failed handshake it includes the platform's error text.
     /// </summary>
     public string? Detail { get; init; }
+
+    /// <summary>The connection it happened on, as <see cref="TransferConnection.ConnectionId"/>.</summary>
+    public string? ConnectionId { get; init; }
 }

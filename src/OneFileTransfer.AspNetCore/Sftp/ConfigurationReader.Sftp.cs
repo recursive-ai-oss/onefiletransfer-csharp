@@ -3,11 +3,10 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Net;
-using System.Security.Cryptography;
 using System.Threading;
 using RecursiveAI.OneCrypto.Keys;
+using RecursiveAI.OneCrypto.Pkcs;
 using RecursiveAI.OneFileTransfer.Sftp;
-using RecursiveAI.OneSsh.Client;
 using RecursiveAI.OneSsh.Server;
 
 namespace RecursiveAI.OneFileTransfer.AspNetCore.Configuration;
@@ -16,13 +15,6 @@ namespace RecursiveAI.OneFileTransfer.AspNetCore.Configuration;
 internal sealed partial class ConfigurationReader
 {
     internal const string HostKeyHint = "create a host key with: ssh-keygen -t ed25519 -N \"\" -f ssh_host_ed25519_key";
-
-    // An RSA key of 16384 bits is under 13 KiB.
-    private const int MaxHostKeyFileBytes = 64 * 1024;
-
-    private const UnixFileMode Others =
-        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
-        | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
     public Func<SftpServerSettings, SftpServerSettings>? Sftp { get; private set; }
 
@@ -98,51 +90,30 @@ internal sealed partial class ConfigurationReader
         };
     }
 
-    // Nothing here may repeat the file's name, its contents or the passphrase, and no inner exception goes along: an
-    // exception from the file system names the file.
+    // What the loader throws names the file, so none of it goes along: errors name the setting only.
     private ISigningKey ReadHostKey(SettingsObject entry)
     {
         string path = entry.Required("path");
         string? passphrase = entry.String("passphrase");
         entry.Done();
-
-        byte[]? contents = null;
         try
         {
-            path = FullPath(path);
-            if (!File.Exists(path))
-            {
-                throw entry.Problem("path", "there is no file there, or it cannot be reached; " + HostKeyHint);
-            }
-
-            using (FileStream file = File.OpenRead(path))
-            {
-                // Windows has no such bits; there the file's access list is the operator's to set.
-                if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(file.SafeFileHandle) & Others) != 0)
-                {
-                    throw entry.Problem("path", "the host key file is accessible to others than its owner; remove their permissions (chmod 600)");
-                }
-
-                if (file.Length > MaxHostKeyFileBytes)
-                {
-                    throw entry.Problem("path", "not an OpenSSH private key file");
-                }
-
-                contents = new byte[file.Length];
-                file.ReadExactly(contents);
-            }
-
-            return SshCredential.ReadPrivateKey(contents, passphrase);
+            return SftpHostKey.Load(FullPath(path), passphrase);
         }
-        catch (FileTransferConfigurationException)
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw;
+            throw entry.Problem("path", "there is no file there, or it cannot be reached; " + HostKeyHint);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (UnauthorizedAccessException)
+        {
+            throw entry.Problem(
+                "path", "the host key file cannot be read, or others than its owner have permissions on it (chmod 600)");
+        }
+        catch (IOException)
         {
             throw entry.Problem("path", "the host key file cannot be read");
         }
-        catch (RecursiveAI.OneCrypto.Pkcs.PkcsPasswordException)
+        catch (PkcsPasswordException)
         {
             throw passphrase is null
                 ? entry.Problem("passphrase", "the host key is encrypted and needs its passphrase")
@@ -151,10 +122,6 @@ internal sealed partial class ConfigurationReader
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             throw entry.Problem("path", "not an OpenSSH private key file holding an Ed25519, ECDSA or RSA key");
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(contents);
         }
     }
 }

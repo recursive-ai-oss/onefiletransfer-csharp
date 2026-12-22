@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Buffers;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -327,6 +328,12 @@ internal sealed partial class ServerChannel
             Forget(name);
             await handle.AbandonAsync().ConfigureAwait(false);
             throw;
+        }
+
+        if (handle is WriteHandle)
+        {
+            // Before the handle is forgotten, so that the channel is never seen quiet without the time.
+            Volatile.Write(ref _uploadClosed, Stopwatch.GetTimestamp());
         }
 
         Forget(name);

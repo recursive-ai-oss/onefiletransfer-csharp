@@ -82,9 +82,9 @@ internal static partial class FileTransferLog
     private readonly struct AuditState(string action, AuditEvent audit) : IReadOnlyList<KeyValuePair<string, object?>>
     {
         private const string Template =
-            "{Action} {Outcome} over {Protocol} from {RemoteAddress}: user {UserName}, path {Path}, target {TargetPath}, {Bytes} bytes, {Detail}";
+            "{Action} {Outcome} over {Protocol} from {RemoteAddress}: user {UserName}, path {Path}, target {TargetPath}, {Bytes} bytes, {Detail} (connection {ConnectionId})";
 
-        public int Count => 10;
+        public int Count => 11;
 
         public KeyValuePair<string, object?> this[int index] => index switch
         {
@@ -97,7 +97,8 @@ internal static partial class FileTransferLog
             6 => new("TargetPath", audit.TargetPath),
             7 => new("Bytes", audit.Bytes),
             8 => new("Detail", audit.Detail),
-            9 => new("{OriginalFormat}", Template),
+            9 => new("ConnectionId", audit.ConnectionId),
+            10 => new("{OriginalFormat}", Template),
             _ => throw new ArgumentOutOfRangeException(nameof(index)),
         };
 
@@ -113,6 +114,6 @@ internal static partial class FileTransferLog
 
         public override string ToString() => string.Create(
             CultureInfo.InvariantCulture,
-            $"{action} {audit.Outcome} over {audit.Protocol} from {audit.RemoteEndPoint?.Address}: user {audit.UserName}, path {audit.Path}, target {audit.TargetPath}, {audit.Bytes} bytes, {audit.Detail}");
+            $"{action} {audit.Outcome} over {audit.Protocol} from {audit.RemoteEndPoint?.Address}: user {audit.UserName}, path {audit.Path}, target {audit.TargetPath}, {audit.Bytes} bytes, {audit.Detail} (connection {audit.ConnectionId})");
     }
 }

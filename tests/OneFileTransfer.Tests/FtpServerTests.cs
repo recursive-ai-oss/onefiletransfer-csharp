@@ -721,7 +721,9 @@ public class FtpServerTests
         }
         while (reply.StartsWith("200", StringComparison.Ordinal) && clock.Elapsed < TimeSpan.FromSeconds(10));
 
-        Assert.StartsWith("421", reply, StringComparison.Ordinal);
+        // A question sent into the closing connection resets it, which on Windows discards the 421 not yet read.
+        Assert.True(reply.Length == 0 || reply.StartsWith("421", StringComparison.Ordinal), reply);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), "The server was still answering.");
         await stopped.WaitAsync(TimeSpan.FromSeconds(20));
     }
 

@@ -118,6 +118,11 @@ share one address's connection limit. Never clear the known proxy lists to trust
 its own address and claim TLS. A proxy must pass the path through unchanged; one that removes or rewrites a prefix breaks
 S3 signatures.
 
+On Windows the web server cannot serve a certificate whose key exists only in memory, as
+`CertificateRequest.CreateSelfSigned` and `X509Certificate2.CreateFromPem` make. Certificates loaded by Kestrel's own
+configuration, as in the sample, are fine; for one made in code, `new TlsSettings(certificate).Certificate` is a copy
+that can be served.
+
 ## Limits
 
 The mappings remove Kestrel's request body limit (30 MB) for their requests; storage limits file sizes (`maxFileBytes`) and
@@ -150,7 +155,8 @@ receipts still being delivered have until the same timeout; those left are given
 ## Logging
 
 Category `RecursiveAI.OneFileTransfer.Audit` has one entry per audit event, with the fields `Action`, `Outcome`,
-`Protocol`, `RemoteAddress`, `UserName`, `Path`, `TargetPath`, `Bytes` and `Detail`. Denied, failed and aborted are
+`Protocol`, `RemoteAddress`, `UserName`, `Path`, `TargetPath`, `Bytes`, `Detail` and
+`ConnectionId` (SFTP only; the same value as in the SSH records below). Denied, failed and aborted are
 warnings, started is debug, the rest information.
 
 | Event id | Name |

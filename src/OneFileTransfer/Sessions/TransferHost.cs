@@ -422,6 +422,7 @@ public sealed class TransferHost
             TargetPath = Clean(targetPath),
             Bytes = bytes,
             Detail = detail,
+            ConnectionId = connection.ConnectionId,
         };
         try
         {

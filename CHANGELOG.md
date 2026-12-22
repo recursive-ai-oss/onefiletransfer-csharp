@@ -37,3 +37,4 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Hosted SFTP in ASP.NET Core applications, in builds with SFTP. Stopping an application now gives FTP, SFTP and AS2 receipts its whole shutdown timeout, a stopping FTP server still answers about a file just sent, and `FEAT` lists `MFMT` only where times can be set.
 - Download events say which part of the file was sent and whether that was all of it.
 - The S3 server verifies the whole-object checksum of a multipart upload, full-object or composite.
+- Audit records of SFTP connections carry the SSH connection id, and a stopping SFTP server waits a moment after an upload so that it can still be renamed.
