@@ -47,7 +47,7 @@ public sealed partial class S3RequestHandler
         (string? contentType, Dictionary<string, string>? metadata) = ReadProperties(request);
         var options = new UploadOptions { CreateParents = true, ContentType = contentType, Metadata = metadata };
         string id = await request.Session.CreateMultipartUploadAsync(path, options, request.Aborted).ConfigureAwait(false);
-        if (metadata is not null && metadata.TryGetValue("mtime", out string? time))
+        if (metadata is not null && metadata.TryGetValue("mtime", out string? time) && time.Length <= MaxModificationTimeLength)
         {
             lock (_uploadTimes)
             {

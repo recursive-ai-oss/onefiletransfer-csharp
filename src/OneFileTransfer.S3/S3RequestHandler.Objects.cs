@@ -12,6 +12,7 @@ public sealed partial class S3RequestHandler
 {
     private const string MetadataPrefix = "x-amz-meta-";
     private const int MaxMetadataBytes = 2 * 1024;
+    private const int MaxModificationTimeLength = 32;
     private const int DownloadBufferBytes = 128 * 1024;
     private const string EmptyMd5 = "d41d8cd98f00b204e9800998ecf8427e";
 
@@ -248,7 +249,7 @@ public sealed partial class S3RequestHandler
 
     // The modification time rclone sends with a file, in seconds since 1970 (its S3 documentation, "Modification times").
     private static DateTimeOffset? ClientModificationTime(Dictionary<string, string>? metadata) =>
-        metadata is not null && metadata.TryGetValue("mtime", out string? text)
+        metadata is not null && metadata.TryGetValue("mtime", out string? text) && text.Length <= MaxModificationTimeLength
         && decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal seconds)
         && seconds is > 0 and < 100_000_000_000m
             ? DateTimeOffset.UnixEpoch.AddTicks((long)(seconds * TimeSpan.TicksPerSecond))
