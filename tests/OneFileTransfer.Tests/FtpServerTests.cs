@@ -499,6 +499,27 @@ public class FtpServerTests
         await ftp.ExpectAsync("NOOP", 200);
     }
 
+    // The client can be through the handshake, and send ABOR, before the server is: with the handshake not yet begun, this
+    // is that case every time.
+    [Theory]
+    [InlineData("STOR stopped")]
+    [InlineData("RETR a.txt")]
+    public async Task AbortDuringTheDataHandshakeIsAnAbortedTransfer(string command)
+    {
+        await using var server = new FtpRig();
+        await server.Rig.SeedAsync("alice/a.txt", "content");
+        using FtpProbe ftp = await server.LoginAsync();
+        using TcpClient data = await ftp.OpenDataAsync();
+        await ftp.ExpectAsync(command, 150);
+
+        await ftp.ExpectAsync("ABOR", 426);
+        await ftp.ExpectAsync(null, 226);
+
+        Assert.False(await server.Rig.ExistsAsync("alice/stopped"));
+        Assert.DoesNotContain(server.Rig.Audit, a => a.Action == AuditAction.Handshake);
+        await ftp.ExpectAsync("NOOP", 200);
+    }
+
     [Fact]
     public async Task ACommandSentDuringATransferRunsAfterIt()
     {

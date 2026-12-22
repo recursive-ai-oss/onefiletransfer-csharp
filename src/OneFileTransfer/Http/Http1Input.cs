@@ -11,9 +11,24 @@ internal sealed class Http1Input(Stream stream)
 
     public int Buffered => _end - _start;
 
+    // A read started while nobody needed one. Every other read of the stream takes its result first.
+    private Task<bool>? _ahead;
+
+    /// <summary>Starts a read if nothing is buffered; <paramref name="ended"/> is called if the stream ends or fails.</summary>
+    public void ReadAhead(Action ended, CancellationToken cancellationToken)
+    {
+        if (_ahead is null && Buffered == 0)
+        {
+            _ahead = ReadAheadAsync(ended, cancellationToken);
+        }
+    }
+
     /// <summary>Waits for bytes. False at the end of the stream.</summary>
-    public async ValueTask<bool> WaitForDataAsync(CancellationToken cancellationToken) =>
-        Buffered > 0 || await FillAsync(cancellationToken).ConfigureAwait(false);
+    public async ValueTask<bool> WaitForDataAsync(CancellationToken cancellationToken)
+    {
+        await SettleAsync(cancellationToken).ConfigureAwait(false);
+        return Buffered > 0 || await FillAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// The next line without its CRLF, valid until the next read. Null when the stream ended before any of it. A line ended by
@@ -24,6 +39,7 @@ internal sealed class Http1Input(Stream stream)
     /// <param name="cancellationToken">Ends the wait.</param>
     public async ValueTask<ReadOnlyMemory<byte>?> ReadLineAsync(int maxBytes, int tooLongStatus, CancellationToken cancellationToken)
     {
+        await SettleAsync(cancellationToken).ConfigureAwait(false);
         int scanned = 0;
         while (true)
         {
@@ -62,6 +78,7 @@ internal sealed class Http1Input(Stream stream)
     /// <summary>Reads body bytes, from the buffer first. 0 at the end of the stream.</summary>
     public async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken)
     {
+        await SettleAsync(cancellationToken).ConfigureAwait(false);
         if (Buffered == 0)
         {
             // Large reads go straight to the caller's buffer.
@@ -83,6 +100,32 @@ internal sealed class Http1Input(Stream stream)
     }
 
     public static TransferProtocolException Malformed(string message, int status = 400) => new(message) { ReplyCode = status };
+
+    private async ValueTask SettleAsync(CancellationToken cancellationToken)
+    {
+        if (_ahead is { } ahead)
+        {
+            await ahead.WaitAsync(cancellationToken).ConfigureAwait(false);
+            _ahead = null;
+        }
+    }
+
+    private async Task<bool> ReadAheadAsync(Action ended, CancellationToken cancellationToken)
+    {
+        bool more = false;
+        try
+        {
+            more = await FillAsync(cancellationToken).ConfigureAwait(false);
+            return more;
+        }
+        finally
+        {
+            if (!more)
+            {
+                ended();
+            }
+        }
+    }
 
     private async ValueTask<bool> FillAsync(CancellationToken cancellationToken)
     {

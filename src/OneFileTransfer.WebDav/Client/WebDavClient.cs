@@ -6,6 +6,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Xml.Linq;
+using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Clients;
 using RecursiveAI.OneFileTransfer.WebDav.Client;
 
@@ -291,7 +292,7 @@ public sealed partial class WebDavClient : IAsyncDisposable
         var tls = new SslClientAuthenticationOptions
         {
             EnabledSslProtocols = settings.TlsProtocols,
-            ClientCertificates = settings.ClientCertificates,
+            ClientCertificates = TlsCertificates.ForClient(settings.ClientCertificates),
             CertificateRevocationCheckMode = settings.CertificateRevocationCheck, // A custom chain policy carries its own.
         };
         if (settings.TrustedRoots is { } roots)

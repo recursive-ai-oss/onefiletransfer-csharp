@@ -105,4 +105,24 @@ public sealed record TransferLimits
     /// connection is closed. Enforced by the protocol server.
     /// </summary>
     public long MaxUnreadBodyBytes { get; init; } = 1024 * 1024;
+
+    /// <summary>
+    /// The slowest rate, in bytes per second, at which a peer may take an HTTP response once <see cref="ResponseGracePeriod"/> is
+    /// used up; 240, the same as for request bodies. Only time spent waiting for the peer counts, so a slow handler costs the
+    /// client nothing. Bytes the operating system has buffered count as taken. A connection that falls behind is reset. Zero turns
+    /// the check off, leaving <see cref="IdleTimeout"/> for each write. Enforced by the HTTP server.
+    /// </summary>
+    public int MinResponseBytesPerSecond { get; init; } = 240;
+
+    /// <summary>
+    /// How long a connection may keep the server waiting to send before <see cref="MinResponseBytesPerSecond"/> applies; 30
+    /// seconds. Counted over all the responses of one connection. Enforced by the HTTP server.
+    /// </summary>
+    public TimeSpan ResponseGracePeriod { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The most failed TLS handshakes reported as audit events in one minute, over all peers, and never more than one a minute for
+    /// one address (an IPv6 /64 counts as one); 20. Those left out are counted in the next report. Zero reports none.
+    /// </summary>
+    public int MaxHandshakeReportsPerMinute { get; init; } = 20;
 }

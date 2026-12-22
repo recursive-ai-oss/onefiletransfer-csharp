@@ -174,7 +174,16 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
 
         // Before the handshake: anything already buffered was sent in clear text.
         _reader.Reset(_tls);
-        await _tls.AuthenticateAsServerAsync(_settings.Tls!.CreateServerOptions(), cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _tls.AuthenticateAsServerAsync(_settings.Tls!.CreateServerOptions(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is AuthenticationException or IOException or OperationCanceledException
+            && !_stopping.IsCancellationRequested && !_abort.IsCancellationRequested)
+        {
+            _host.ReportHandshakeFailure(new TransferConnection(Protocol, _remote, isEncrypted: false), e);
+            throw;
+        }
     }
 
     private ValueTask ReplyAsync(Reply reply) => ReplyAsync(reply.Code, reply.Text);

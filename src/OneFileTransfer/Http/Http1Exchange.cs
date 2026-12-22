@@ -95,6 +95,8 @@ internal sealed class Http1Exchange : HttpExchange, IDisposable
 
     public TransferProtocolException? BodyFailure => _requestBody.Failure;
 
+    public bool HasWholeRequest => _requestBody.IsComplete;
+
     private bool IsHead => _head.Method == "HEAD";
 
     private bool IsBodyless => _statusCode is 204 or 304;

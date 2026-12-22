@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
+using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Stores;
 
@@ -444,6 +445,13 @@ internal sealed partial class FtpServerConnection
         else if (!FtpWire.Unmap(target.Address).Equals(_peerAddress) || target.Port < 1024)
         {
             // RFC 2577 section 3: never connect to a third party or to a service port.
+            _host.ReportRefusal(
+                new TransferConnection(Protocol, _remote, _tls is not null),
+                AuditAction.Connect,
+                _session?.User.Name,
+                FtpWire.Unmap(target.Address).Equals(_peerAddress)
+                    ? "active mode to a privileged port refused"
+                    : "active mode to another address refused");
             await ReplyAsync(504, "Refused: the data connection must go to your own address and a port of 1024 or above.").ConfigureAwait(false);
         }
         else
@@ -541,11 +549,12 @@ internal sealed partial class FtpServerConnection
         DataConnection data;
         try
         {
-            data = new DataConnection(await channel.ConnectAsync(limit.Token).ConfigureAwait(false), IdleTimeout, cancellationToken);
+            Socket socket = await channel.ConnectAsync(ReportForeignPeer, limit.Token).ConfigureAwait(false);
+            data = new DataConnection(socket, IdleTimeout, cancellationToken);
         }
         catch (Exception e) when (e is SocketException or OperationCanceledException or ObjectDisposedException)
         {
-            return (null, new Reply(425, "The data connection could not be opened."));
+            return (null, cancellationToken.IsCancellationRequested ? Aborted : new Reply(425, "The data connection could not be opened."));
         }
         finally
         {
@@ -575,9 +584,23 @@ internal sealed partial class FtpServerConnection
         {
             data.Abort();
             await data.DisposeAsync().ConfigureAwait(false);
+
+            // An ABOR can arrive before this end has finished a handshake that the client already has (TLS 1.3): that is not
+            // the handshake failing.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return (null, Aborted);
+            }
+
+            _host.ReportHandshakeFailure(new TransferConnection(Protocol, _remote, isEncrypted: false), e);
             return (null, new Reply(522, "The TLS handshake on the data connection failed."));
         }
     }
+
+    private void ReportForeignPeer(IPEndPoint? peer) => _host.ReportRefusal(
+        new TransferConnection(Protocol, peer, _tls is not null), AuditAction.Connect, _session?.User.Name, "data connection from another address refused");
+
+    private static Reply Aborted => new(426, "Connection closed; transfer aborted.");
 
     private static Reply TransferFailure(Exception e) => e switch
     {

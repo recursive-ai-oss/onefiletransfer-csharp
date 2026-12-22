@@ -104,18 +104,18 @@ internal sealed class FtpProbe : IDisposable
         return probe;
     }
 
-    public async Task SecureAsync(X509Certificate2? identity = null)
+    public async Task SecureAsync(X509Certificate2? identity = null, TlsSettings? server = null)
     {
-        _stream = await TlsAsync(_stream, identity);
+        _stream = await TlsAsync(_stream, identity, server);
         _buffer.Clear();
         _tls = true;
     }
 
-    public static async Task<SslStream> TlsAsync(Stream inner, X509Certificate2? identity = null)
+    public static async Task<SslStream> TlsAsync(Stream inner, X509Certificate2? identity = null, TlsSettings? server = null)
     {
-        var tls = new SslStream(inner, false, (_, presented, _, _) => presented?.GetCertHashString() == FtpRig.Tls.Certificate.GetCertHashString());
+        var tls = new SslStream(inner, false, (_, presented, _, _) => presented?.GetCertHashString() == (server ?? FtpRig.Tls).Certificate.GetCertHashString());
         using var limit = new CancellationTokenSource(Patience);
-        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "test.invalid", ClientCertificates = identity is null ? null : [identity] }, limit.Token);
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = server is null ? "test.invalid" : "localhost", ClientCertificates = identity is null ? null : [identity] }, limit.Token);
         return tls;
     }
 

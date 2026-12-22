@@ -242,7 +242,8 @@ internal sealed class DataChannel : IDisposable
     /// The data connection's socket. In passive mode connections from any address but the control connection's are closed
     /// without a byte and the wait goes on (RFC 2577 section 8).
     /// </summary>
-    public async Task<Socket> ConnectAsync(CancellationToken cancellationToken)
+    /// <summary>Opens or accepts the connection. <paramref name="refused"/> is told of the first peer turned away, once.</summary>
+    public async Task<Socket> ConnectAsync(Action<IPEndPoint?> refused, CancellationToken cancellationToken)
     {
         if (_listener is null)
         {
@@ -260,12 +261,20 @@ internal sealed class DataChannel : IDisposable
             }
         }
 
+        bool reported = false;
         while (true)
         {
             Socket socket = await _listener.AcceptAsync(cancellationToken).ConfigureAwait(false);
             if (socket.RemoteEndPoint is IPEndPoint remote && FtpWire.Unmap(remote.Address).Equals(_peer))
             {
                 return socket;
+            }
+
+            // One record for each listener, however many connections are thrown at it.
+            if (!reported)
+            {
+                reported = true;
+                refused(socket.RemoteEndPoint as IPEndPoint);
             }
 
             socket.LingerState = new LingerOption(true, 0);

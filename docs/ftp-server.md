@@ -50,6 +50,7 @@ Reply texts are fixed; they do not repeat what the storage said.
 
 - A passive listener is bound to the address the client reached, on a port from the configured range (or any), takes one connection and is closed. A connection from any address other than the control connection's is reset without a byte, and the server keeps waiting for the right one.
 - `PORT` and `EPRT` must name the control connection's own address and a port of 1024 or above, else 504 (RFC 2577). Active mode can be turned off.
+- Both refusals, and failed TLS handshakes, are in the [audit events](events-and-commits.md#audit). An `ABOR` that arrives while a data connection is still being set up gets 426.
 - Behind NAT, set the public IPv4 address for `PASV` replies and forward the passive port range. `EPSV` replies carry no address.
 
 ### TLS sessions on data connections

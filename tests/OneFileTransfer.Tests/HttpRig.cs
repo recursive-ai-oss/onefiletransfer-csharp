@@ -18,7 +18,8 @@ internal sealed class HttpRig : IAsyncDisposable
     public HttpRig(
         TransferLimits? limits = null, TlsSettings? tls = null, HttpHandler? handler = null, IReadOnlyCollection<string>? allowedHosts = null)
     {
-        Host = new Rig(limits).Host;
+        Rig = new Rig(limits);
+        Host = Rig.Host;
         Server = HttpServer.Listen(new HttpServerSettings
         {
             Host = Host,
@@ -29,6 +30,8 @@ internal sealed class HttpRig : IAsyncDisposable
             OnError = Errors.Add,
         });
     }
+
+    public Rig Rig { get; }
 
     public TransferHost Host { get; }
 

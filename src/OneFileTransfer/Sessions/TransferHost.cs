@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -51,6 +52,9 @@ public sealed class TransferHost
     private readonly Dictionary<string, int> _addresses = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<IFileStore, ConcurrentDictionary<VirtualPath, UsageLedger>> _ledgers = [];
     private int _connections;
+    private readonly HashSet<string> _handshakePeers = new(StringComparer.Ordinal);
+    private DateTimeOffset _handshakeWindow;
+    private long _handshakesLeftOut;
 
     /// <summary>Creates a host.</summary>
     public TransferHost(TransferHostSettings settings)
@@ -232,6 +236,81 @@ public sealed class TransferHost
         }
 
         Audit(connection, isAuthenticationFailure ? AuditAction.Login : AuditAction.Upload, AuditOutcome.Denied, userName, detail: detail);
+    }
+
+    /// <summary>
+    /// Records something a protocol server refused that is not a login or an upload, such as a data connection to or from the
+    /// wrong address: a <see cref="AuditOutcome.Denied"/> audit event. It does not count towards login back-off.
+    /// </summary>
+    /// <param name="connection">The peer that was refused.</param>
+    /// <param name="action">What it attempted.</param>
+    /// <param name="userName">The user it was logged in as, or null.</param>
+    /// <param name="detail">A short explanation without secrets or content.</param>
+    public void ReportRefusal(TransferConnection connection, AuditAction action, string? userName, string detail)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(detail);
+        Audit(connection, action, AuditOutcome.Denied, userName, detail: detail);
+    }
+
+    /// <summary>
+    /// Records a TLS handshake that a protocol server could not complete, as an <see cref="AuditAction.Handshake"/> audit event.
+    /// Anyone who can connect can cause these, so only
+    /// <see cref="TransferLimits.MaxHandshakeReportsPerMinute"/> a minute are recorded, one for an address; the rest are counted
+    /// and the count is added to the next one recorded.
+    /// </summary>
+    /// <param name="connection">The peer.</param>
+    /// <param name="error">
+    /// What the handshake threw. An <see cref="OperationCanceledException"/> is recorded as running out of time, so do not call
+    /// this for a handshake cut off because the server is stopping.
+    /// </param>
+    public void ReportHandshakeFailure(TransferConnection connection, Exception error)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(error);
+        if (_settings.Audit is null || Limits.MaxHandshakeReportsPerMinute <= 0)
+        {
+            return;
+        }
+
+        string address = connection.RemoteEndPoint is { } remote ? LoginThrottle.AddressKey(remote.Address) : string.Empty;
+        long leftOut;
+        lock (_lock)
+        {
+            DateTimeOffset now = Time.GetUtcNow();
+            if (now - _handshakeWindow >= TimeSpan.FromMinutes(1) || now < _handshakeWindow)
+            {
+                _handshakePeers.Clear();
+                _handshakeWindow = now;
+            }
+
+            // The set never holds more than the limit, whatever arrives.
+            if (_handshakePeers.Count >= Limits.MaxHandshakeReportsPerMinute || !_handshakePeers.Add(address))
+            {
+                _handshakesLeftOut++;
+                return;
+            }
+
+            leftOut = _handshakesLeftOut;
+            _handshakesLeftOut = 0;
+        }
+
+        string why = error.Message;
+        if (error is OperationCanceledException)
+        {
+            why = "timed out";
+        }
+        else if (error.GetBaseException() is var cause && cause != error)
+        {
+            why = $"{why} {cause.Message}";
+        }
+
+        if (leftOut > 0)
+        {
+            why = $"{why} ({leftOut.ToString(CultureInfo.InvariantCulture)} other failed handshakes were not recorded)";
+        }
+
+        Audit(connection, AuditAction.Handshake, AuditOutcome.Failed, null, detail: Clean(why));
     }
 
     internal AuthenticationFailedException Refuse(LoginThrottle.Attempt attempt, TransferConnection connection, string? userName)
