@@ -22,7 +22,7 @@ using RecursiveAI.OneFileTransfer.Users;
 namespace RecursiveAI.OneFileTransfer.AspNetCore;
 
 /// <summary>What one application's protocols share, built once from the configuration and the builder.</summary>
-internal sealed class FileTransferRuntime : IDisposable, IAsyncDisposable
+internal sealed partial class FileTransferRuntime : IDisposable, IAsyncDisposable
 {
     private readonly List<As2Handler> _as2 = [];
 
@@ -93,6 +93,7 @@ internal sealed class FileTransferRuntime : IDisposable, IAsyncDisposable
         });
 
         Ftp = BuildFtp(services, builder);
+        BuildOptional(services, builder);
 
         KestrelServerOptions? kestrel = services.GetService<IOptions<KestrelServerOptions>>()?.Value;
         RequestHeaderEncoding = name => kestrel?.RequestHeaderEncodingSelector(name);
@@ -124,11 +125,8 @@ internal sealed class FileTransferRuntime : IDisposable, IAsyncDisposable
 
     public async Task DrainAsync(CancellationToken cancellationToken)
     {
-        try
-        {
-            await DisposeAsync().AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
+        int[] abandoned = await Task.WhenAll(TakeAs2().Select(h => h.StopAsync(cancellationToken))).ConfigureAwait(false);
+        if (abandoned.Sum() > 0)
         {
             FileTransferLog.ReceiptsAbandoned(Logger);
         }
@@ -138,15 +136,24 @@ internal sealed class FileTransferRuntime : IDisposable, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        As2Handler[] handlers;
+        await Task.WhenAll(TakeAs2().Select(static h => h.DisposeAsync().AsTask())).ConfigureAwait(false);
+        DisposeOptional();
+    }
+
+    private As2Handler[] TakeAs2()
+    {
         lock (_as2)
         {
-            handlers = [.. _as2];
+            As2Handler[] handlers = [.. _as2];
             _as2.Clear();
+            return handlers;
         }
-
-        await Task.WhenAll(handlers.Select(static h => h.DisposeAsync().AsTask())).ConfigureAwait(false);
     }
+
+    // What an optional protocol package adds.
+    partial void BuildOptional(IServiceProvider services, OneFileTransferBuilder builder);
+
+    partial void DisposeOptional();
 
     private FtpServerSettings? BuildFtp(IServiceProvider services, OneFileTransferBuilder builder)
     {

@@ -15,7 +15,7 @@ using RecursiveAI.OneFileTransfer.Stores;
 
 namespace OneFileTransfer.AspNetCore.Tests;
 
-public class SampleTests
+public partial class SampleTests
 {
     private const string Password = "sample-password-change-me";
 
@@ -25,9 +25,7 @@ public class SampleTests
         string root = Directory.CreateTempSubdirectory("sample").FullName;
         try
         {
-            File.Copy(SourceFile("samples/AspNetCoreHost/appsettings.json"), System.IO.Path.Combine(root, "appsettings.json"));
-            await using WebApplication app = SampleHost.Build(
-                ["--contentRoot", root, "--Kestrel:Endpoints:Https:Url=https://127.0.0.1:0", "--FileTransfer:ftp:port=0"]);
+            await using WebApplication app = Build(root);
             await app.StartAsync();
             var url = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single());
             int ftpPort = app.Services.GetRequiredService<FtpServerService>().LocalEndPoint!.Port;
@@ -117,6 +115,16 @@ public class SampleTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    private static WebApplication Build(string root)
+    {
+        File.Copy(SourceFile("samples/AspNetCoreHost/appsettings.json"), System.IO.Path.Combine(root, "appsettings.json"));
+        List<string> arguments = ["--contentRoot", root, "--Kestrel:Endpoints:Https:Url=https://127.0.0.1:0", "--FileTransfer:ftp:port=0"];
+        PrepareSftp(SourceFile("samples/AspNetCoreHost"), root, arguments);
+        return SampleHost.Build([.. arguments]);
+    }
+
+    static partial void PrepareSftp(string sample, string root, List<string> arguments);
 
     private static string SourceFile(string relative, [System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
         System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(here)!, "..", "..", relative));

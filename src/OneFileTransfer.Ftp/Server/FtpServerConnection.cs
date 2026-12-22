@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Security;
@@ -18,6 +19,9 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
     private const int MaxLoginFailures = 3;
 
     private const string Protocol = "ftp";
+
+    // How long after a transfer a stopping server still answers questions about it.
+    private static readonly TimeSpan Farewell = TimeSpan.FromSeconds(2);
 
     private readonly FtpServerSettings _settings;
     private readonly TransferHost _host;
@@ -51,6 +55,9 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
     private MlsdFacts _facts = MlsdFacts.All;
     private Task<CommandLine>? _pending;
     private bool _closing;
+
+    // When the last data transfer got its final reply, as a Stopwatch timestamp.
+    private long? _transferEnded;
 
     public FtpServerConnection(FtpServer server, Socket socket, CancellationToken stopping, CancellationToken abort)
     {
@@ -108,9 +115,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
                 CommandLine line;
                 try
                 {
-                    _pending ??= _reader.ReadAsync(_abort).AsTask();
-                    line = await _pending.WaitAsync(_session is null ? Timeout.InfiniteTimeSpan : IdleTimeout, _waiting.Token).ConfigureAwait(false);
-                    _pending = null;
+                    line = await NextCommandAsync().ConfigureAwait(false);
                 }
                 catch (Exception e) when (e is TimeoutException or OperationCanceledException)
                 {
@@ -123,16 +128,57 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
                     break;
                 }
 
-                await ExecuteAsync(line).ConfigureAwait(false);
-                if (_stopping.IsCancellationRequested && !_closing)
+                // RFC 959: 421 may answer any command once the server knows it must shut down. Section 5.4 makes the dialogue
+                // alternate, so it is not sent unasked while a client that has just transferred a file is about to ask after it.
+                if (_stopping.IsCancellationRequested && !IsFollowUp(line))
                 {
                     await ReplyAsync(421, "The server is shutting down.").ConfigureAwait(false);
                     break;
                 }
+
+                await ExecuteAsync(line).ConfigureAwait(false);
             }
 
             await CloseAsync().ConfigureAwait(false);
         }
+    }
+
+    // What a client asks about a file it has just sent, and leaving.
+    private static bool IsFollowUp(CommandLine line) =>
+        line.Status == CommandLineStatus.Line && line.Verb is "SIZE" or "MDTM" or "MFMT" or "MLST" or "NOOP" or "QUIT";
+
+    /// <summary>
+    /// Reads the next command. Throws <see cref="TimeoutException"/> or <see cref="OperationCanceledException"/> when the
+    /// connection is to end with 421: idle too long, or the server stopping.
+    /// </summary>
+    private async Task<CommandLine> NextCommandAsync()
+    {
+        Task<CommandLine> pending = _pending ??= _reader.ReadAsync(_abort).AsTask();
+        if (!_stopping.IsCancellationRequested)
+        {
+            try
+            {
+                CommandLine next = await pending.WaitAsync(_session is null ? Timeout.InfiniteTimeSpan : IdleTimeout, _waiting.Token).ConfigureAwait(false);
+                _pending = null;
+                return next;
+            }
+            catch (OperationCanceledException) when (_stopping.IsCancellationRequested && !_abort.IsCancellationRequested)
+            {
+                // Stopping is handled below.
+            }
+        }
+
+        // A client that has just finished a transfer may still check on it, until a fixed time after the transfer so that it
+        // cannot keep the connection open. Any other is told at once.
+        TimeSpan left = _transferEnded is { } ended ? Farewell - Stopwatch.GetElapsedTime(ended) : TimeSpan.Zero;
+        if (left <= TimeSpan.Zero)
+        {
+            throw new TimeoutException();
+        }
+
+        CommandLine line = await pending.WaitAsync(left, _abort).ConfigureAwait(false);
+        _pending = null;
+        return line;
     }
 
     public async ValueTask DisposeAsync()
@@ -474,7 +520,14 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
 
     private ValueTask FeaturesAsync()
     {
-        List<string> features = ["EPRT", "EPSV", "HOST", "MDTM", "MFMT", "MLST type*;size*;modify*;perm*;", "REST STREAM", "SIZE", "TVFS", "UTF8"];
+        List<string> features = ["EPRT", "EPSV", "HOST", "MDTM", "MLST type*;size*;modify*;perm*;", "REST STREAM", "SIZE", "TVFS", "UTF8"];
+
+        // Whether times can be set depends on the user's storage, which is known only after login.
+        if (_session is { CanSetLastModified: true })
+        {
+            features.Insert(features.IndexOf("MDTM") + 1, "MFMT");
+        }
+
         if (_settings.Tls is not null)
         {
             features.InsertRange(0, _settings.ImplicitTls ? ["PBSZ", "PROT"] : ["AUTH TLS", "PBSZ", "PROT"]);

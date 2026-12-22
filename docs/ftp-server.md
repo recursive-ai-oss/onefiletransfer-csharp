@@ -26,6 +26,8 @@ This document describes behaviour, not an API. Users, permissions, quotas, paths
 
 Sources: RFC 959, 2228, 2389, 2428, 2577, 2640, 3659, 4217, 7151 and, for `MFMT`, draft-somers-ftp-mfxx-04. Anything else gets 502, a line that is not a command 500.
 
+`FEAT` lists `MFMT` only after login, and only where the user's storage can set modification times: local disk, memory and custom stores that say so ([storage-and-users.md](storage-and-users.md)). Sent elsewhere it gets 504.
+
 - Names are UTF-8 (RFC 2640) and decoded strictly; invalid UTF-8 gets 501. Telnet commands before `ABOR` are skipped.
 - **ASCII type changes nothing.** Files are stored and sent byte for byte, so `SIZE` and `REST` always count stored bytes.
 - `RNTO` replaces an existing file, as a POSIX rename does. Rename needs the Write and Delete permissions. `RMD` removes empty directories only.
@@ -77,7 +79,7 @@ An upload that is cut off is kept for resume where the storage target can, and d
 
 The host's limits apply: connections overall and per address (421), command length (8 KiB; 500 and close), time to log in including the TLS handshake (1 minute), idle time for the control connection and for each read or write on a data connection (5 minutes), and file size. Establishing a data connection, handshake included, has its own timeout (30 seconds). Transfers use a fixed buffer, and listings are sent as they are read.
 
-A graceful stop closes idle connections with 421 and lets transfers finish until the caller's patience runs out, then cuts them off (keeping uploads as above).
+A graceful stop closes idle connections with 421 and lets transfers finish until the caller's patience runs out, then cuts them off (keeping uploads as above). A client that has just transferred a file may still ask after it: until 2 seconds after the transfer's final reply, `SIZE`, `MDTM`, `MFMT`, `MLST`, `NOOP` and `QUIT` are answered. Any other command gets 421, and then the connection is closed. RFC 959 allows 421 as the answer to any command once the server knows it must shut down, and its alternating dialogue (section 5.4) is why the reply does not arrive unasked right behind a 226.
 
 ## Clients
 
@@ -87,6 +89,6 @@ Observed by running the clients against this server on Linux; `tests/Interop/Ftp
 |---|---|
 | curl 8.18.0 (OpenSSL 3.5.5) | Tries `AUTH SSL` (504), then `AUTH TLS`. Sends `close_notify` after uploads. Resumes the TLS session on data connections (TLS 1.2 and 1.3). `-C -` uploads use `SIZE` then `APPE`. |
 | lftp 4.9.3 (GnuTLS 3.8.12) | Sends `HOST` and `FEAT`. Sends `close_notify` after uploads. Resumes the TLS session on data connections (TLS 1.2 and 1.3). `put -c` uses `SIZE`, `REST` and `STOR`. Sets times with `MFMT` after uploads. |
-| FileZilla 3.69.6 | Connects with `AUTH TLS` or implicit TLS and uses `PASV` and `MLSD`. Sends `close_notify` after uploads, so they are accepted. Takes the position to resume at from the listing and uses `REST` then `STOR` or `RETR`. After a dropped connection it reconnects by itself and, when the target exists, asks what to do: Resume carries on. With "Preserve timestamps" it sends `MFMT`; where the storage cannot set times (S3) the reply is 504, the upload still counts as successful and the file has the time it was stored. Renames and deletes files and directories. |
+| FileZilla 3.69.6 | Connects with `AUTH TLS` or implicit TLS and uses `PASV` and `MLSD`. Sends `close_notify` after uploads, so they are accepted. Takes the position to resume at from the listing and uses `REST` then `STOR` or `RETR`. After a dropped connection it reconnects by itself and, when the target exists, asks what to do: Resume carries on. With "Preserve timestamps" it sends `MFMT`. Storage that cannot set times (S3) leaves `MFMT` out of `FEAT`; sent there anyway it gets 504, the upload still counts as successful and the file has the time it was stored. Renames and deletes files and directories. |
 
 curl and lftp did upload, list, download, resume in both directions, rename and delete over explicit and implicit FTPS, in passive and active mode. `tests/Interop/Ftp/filezilla.sh` repeats the FileZilla checks, over explicit FTPS on local disk and on an S3 server, and upload, list and download over implicit FTPS. On S3 only whole parts of a cut upload are kept, so a resume there repeats up to one part.

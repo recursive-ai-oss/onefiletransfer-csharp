@@ -14,7 +14,8 @@ await using var server = SftpServer.Listen(2222, hostKey, authenticator,
 
 `authenticator` is any provider in [users-and-passwords.md](users-and-passwords.md): users from code or JSON, a password
 file, `authorized_keys` files or a callback. Where each user's files go is the user's `Storage`. The host key is an
-OpenSSH private key file (Ed25519, ECDSA or RSA), which `ssh-keygen` writes; keep it, since clients remember it.
+OpenSSH private key file (Ed25519, ECDSA or RSA), which `ssh-keygen -t ed25519 -N "" -f host_key` writes; keep it,
+since clients remember it. To host the server in an ASP.NET Core application, see [aspnetcore.md](aspnetcore.md#sftp).
 
 `SftpServer.Start(SftpServerSettings)` takes a shared `TransferHost` (limits, events, audit), the address, several host
 keys, the channel settings below and a sink for the SSH layer's own audit records.

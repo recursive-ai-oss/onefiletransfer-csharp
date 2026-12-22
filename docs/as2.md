@@ -146,6 +146,8 @@ Unknown names, the dispositions `authentication-failed`, `integrity-check-failed
 
 The URL for a delayed receipt comes from the message, so the server connects only to a URL listed whole in the partner's `ReceiptDeliveryUrls` (empty by default); anything else refuses the message. Redirects are not followed. A receipt is posted up to 3 times, 2 seconds apart and doubling, for connection failures, 408, 429 and 5xx. A partner that never got it sends its message again and is sent the same receipt.
 
+When the server stops, receipts still being posted have until the caller's cancellation token is cancelled (`As2Server.StopAsync`, `As2Handler.StopAsync`), then are given up and reported to `OnError`. Disposing without stopping gives them 10 seconds.
+
 A receipt posted to us is matched to a waiting message by partner and Original-Message-ID and then checked as above. It uses up the waiting message only if it can be the partner's: readable, for that message, and signed by the partner when a signed receipt was asked for. An authentic receipt that reports a failure, or returns another integrity check, is delivered to `OnReceipt` with its `Failure`. A receipt that matches nothing, is repeated or comes under another partner's name is refused (404). An unsigned receipt, when that is all that was asked for, can be made up by anyone who knows the names and the Message-ID.
 
 ### Sending

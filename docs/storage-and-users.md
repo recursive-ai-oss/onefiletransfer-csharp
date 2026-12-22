@@ -30,7 +30,7 @@ A target stores and streams files; no operation needs a whole file in memory. It
 
 - keep interrupted uploads for resuming (one per path);
 - take multipart uploads, numbered parts in any order, assembled at completion;
-- set modification times.
+- set modification times (`CanSetLastModified`, false unless the store says so).
 
 ## Local disk
 

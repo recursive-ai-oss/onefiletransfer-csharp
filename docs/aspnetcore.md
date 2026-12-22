@@ -1,7 +1,8 @@
 # ASP.NET Core hosting
 
 `RecursiveAI.OneFileTransfer.AspNetCore` serves the protocols from an ASP.NET Core application: S3, WebDAV and AS2 on
-Kestrel, on the application's ports and with its TLS, and FTP/FTPS as a hosted service beside it.
+Kestrel, on the application's ports and with its TLS, and FTP/FTPS as a hosted service beside it. A build with the
+`IncludeSftp` property also hosts [SFTP](#sftp).
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
@@ -36,6 +37,7 @@ repeat values. Relative file and directory names start at the content root. Dura
 | `s3` | `region`, `baseHostName`, `maxClockSkew`, `maxRequestDocumentBytes`, `contentTagCacheEntries` |
 | `webDav` | `realm`, `allowBasicOverPlaintext`, `credentialCacheLifetime`, `allowInfiniteDepth`, `maxLockTimeout`, `maxLocksPerUser`, `maxLocks`, `maxPropertyBytesPerUser`, `maxPropertyBytes` |
 | `ftp` | `address`, `port`, `certificate`, `implicitTls`, `allowPlaintextLogin`, `allowClearDataConnections`, `allowAnonymous`, `allowActiveMode`, `passivePorts` (`50000-50100`), `publicAddress`, `dataConnectionTimeout`. Its presence starts the server |
+| `sftp` | `address`, `port` (22), `hostKeys` (a list of `{ "path", "passphrase" }`), `idleTimeout`, `maxVersion`, `maxDataBytes`, `maxOpenHandles`, `maxPendingRequests`, `reorderWindowBytes`, `maxReorderBytes`, `resumeInterruptedUploads` ([sftp](sftp.md)). Its presence starts the server. Needs a build with SFTP |
 | `as2` | `identity` (`name`, `certificates`, `mailAddress`), `partners`, `inboundDirectory`, `overwriteExisting`, `receiptDeliveryAttempts`, `receiptRetryDelay`, `receiptDeliveryTimeout`, `maxPendingReceipts`, `spoolDirectory` |
 
 A permissions list written `[]` gives no permissions. `null` or `{}` in its place is refused, so that a mistake cannot
@@ -64,7 +66,8 @@ which configuration reads like any other source.
 ## Code
 
 `AddOneFileTransfer` returns a builder: `AddStorage` (a custom `IFileStore`), `AddAuthenticator`, `AddIdentityUsers`,
-`ConfigureHost` (events, the pre-commit hook, an audit sink, access keys) and `ConfigureFtpServer`. Each `Map` method takes
+`ConfigureHost` (events, the pre-commit hook, an audit sink, access keys), `ConfigureFtpServer` and, with SFTP,
+`ConfigureSftpServer`. Each `Map` method takes
 a function that changes the settings read from configuration:
 
 ```csharp
@@ -138,10 +141,11 @@ The handlers are the same. Kestrel differs where it decides for itself:
 
 ## Stopping
 
-When the application stops, the FTP listener closes at once and transfers under way may finish, as Kestrel's requests do,
-until `HostOptions.ShutdownTimeout` (30 s by default) passes; then they are cut off and their uploads are not committed.
-An idle FTP connection, or one whose transfer has finished, is told 421. AS2 receipts still being delivered are waited for,
-for at most 10 seconds and no longer than the shutdown timeout. A delivery still failing then is given up and reported.
+When the application stops, the FTP and SFTP listeners close at once and transfers under way may finish, as Kestrel's
+requests do, until `HostOptions.ShutdownTimeout` (30 s by default) passes; then they are cut off and their uploads are not
+committed. An idle FTP connection is told 421; one whose transfer has just finished may first ask after the file
+([ftp-server](ftp-server.md#limits-and-stopping)). An SFTP session ends once it has no file or directory open. AS2
+receipts still being delivered have until the same timeout; those left are given up, reported and logged (1202).
 
 ## Logging
 
@@ -162,6 +166,7 @@ Category `RecursiveAI.OneFileTransfer`:
 | 1102 | `ProtocolError` (S3 and AS2) | Error |
 | 1103 | `PathBaseMismatch` | Error |
 | 1200, 1201 | `FtpServerStarted`, `FtpServerStopped` | Information |
+| 1203, 1204 | `SftpServerStarted`, `SftpServerStopped` | Information |
 | 1202 | `ReceiptsAbandoned` | Warning |
 | 1300 | `IdentitySignInRefused` | Information |
 
@@ -169,6 +174,21 @@ These entries carry no passwords, keys, signatures or query strings. ASP.NET Cor
 (`Microsoft.AspNetCore.Hosting.Diagnostics`, at Information) records whole request URLs, and **a presigned S3 URL is a
 credential** until it expires: keep `Microsoft.AspNetCore` at `Warning`, as the templates do, or filter that category, and
 check what access logs and proxies record.
+
+Category `RecursiveAI.OneFileTransfer.Ssh` has what the SSH layer of a hosted SFTP server records. Logins and file
+operations are in the audit category as well, with the same fields as for every protocol.
+
+| Event id | Name | Level | Fields |
+|---|---|---|---|
+| 1400 | `SshAuthentication` | Debug when accepted, Information when rejected | `Result`, `RemoteAddress`, `UserName`, `Method`, `KeyFingerprint`, `Query`, `Reason`, `ConnectionId` |
+| 1401 | `SshPolicy` | Debug | `UserName`, `RemoteAddress`, `ConnectionId` |
+| 1402 | `SshSession` | Information | `Kind`, `State`, `UserName`, `RemoteAddress`, `Subsystem`, `ExitStatus`, `Failure`, `ConnectionId` |
+| 1403 | `SshForward` | Information (forwarding is refused, so none is expected) | `ChannelType`, `Target`, `UserName`, `RemoteAddress`, `ConnectionId` |
+| 1404 | `SshRefusal` | Information before login, Warning after | `Subject`, `Subsystem`, `RemoteAddress`, `UserName`, `Reason`, `ConnectionId` |
+
+No record holds a password or a private key, and the command lines a client asks to run are not logged. Text a client
+sent is cut to 256 characters, with control characters replaced. A sink set as `SftpServerSettings.SshAudit` receives the
+SSH layer's records as they are.
 
 ## ASP.NET Core Identity
 
@@ -205,4 +225,27 @@ Entity Framework has its own limits there.
 
 ## SFTP
 
-Hosting an SFTP server is not part of this package yet. An `sftp` object in the configuration is refused.
+The server is part of the package when it is built with the `IncludeSftp` MSBuild property, which needs a package source
+holding `RecursiveAI.OneSsh` ([sftp](sftp.md)). Without it an `sftp` object in the configuration stops startup.
+
+```json
+"sftp": { "port": 2222, "hostKeys": [ { "path": "keys/ssh_host_ed25519_key" } ] }
+```
+
+A host key is never generated for you: clients remember it, so it has to last. Make one once and keep it:
+
+```sh
+ssh-keygen -t ed25519 -N "" -f ssh_host_ed25519_key
+```
+
+A key with a passphrase takes it from `passphrase`, which belongs with the other secrets. Ed25519, ECDSA and RSA keys are
+accepted, one of each type. Startup stops, naming the setting and nothing of the file, when a key file is missing, cannot
+be read, is not a private key, needs another passphrase, or on Unix gives its group or others any permission. On Windows
+the file's access list is not checked.
+
+SFTP logins use the same users as every other protocol: configured passwords and `authorizedKeys`, added authenticators,
+and Identity passwords, with the same lockout and two-factor rules. Limits, quotas, session counts and login back-off are
+the shared ones. `SftpServerService.LocalEndPoint` says where the server listens.
+
+`samples/AspNetCoreHost`, built with SFTP, also reads `appsettings.Sftp.json`; make its host key first, as above, at
+`data/ssh_host_ed25519_key`.

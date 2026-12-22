@@ -565,6 +565,9 @@ public sealed partial class TransferSession : IAsyncDisposable
         return result!;
     }
 
+    /// <summary>Whether the user's storage target can set modification times at all.</summary>
+    public bool CanSetLastModified => Store.CanSetLastModified;
+
     /// <summary>Sets a file's modification time. Needs <see cref="Permissions.Write"/>.</summary>
     /// <exception cref="OperationNotSupportedException">The storage target cannot set times.</exception>
     public async ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken = default)

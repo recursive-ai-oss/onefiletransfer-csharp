@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -523,6 +524,7 @@ internal sealed partial class FtpServerConnection
         }
 
         Reply reply = await transfer.ConfigureAwait(false);
+        _transferEnded = Stopwatch.GetTimestamp();
         if (!_closing)
         {
             await ReplyAsync(reply).ConfigureAwait(false);

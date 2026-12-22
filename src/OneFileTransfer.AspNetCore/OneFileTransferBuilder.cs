@@ -17,7 +17,7 @@ namespace RecursiveAI.OneFileTransfer.AspNetCore;
 /// <summary>
 /// Adds to what <see cref="OneFileTransferServiceCollectionExtensions.AddOneFileTransfer"/> reads from configuration.
 /// </summary>
-public sealed class OneFileTransferBuilder
+public sealed partial class OneFileTransferBuilder
 {
     internal OneFileTransferBuilder(IServiceCollection services, IConfiguration? configuration)
     {

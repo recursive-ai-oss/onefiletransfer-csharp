@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RecursiveAI.OneFileTransfer.As2;
 using RecursiveAI.OneFileTransfer.AspNetCore;
@@ -14,7 +15,7 @@ using RecursiveAI.OneFileTransfer.Tls;
 
 namespace OneFileTransfer.AspNetCore.Tests;
 
-public class LifecycleTests
+public partial class LifecycleTests
 {
     private static void Ftp(IServiceCollection services, OneFileTransferBuilder transfer) =>
         transfer.ConfigureFtpServer((_, ftp) => ftp with
@@ -50,9 +51,8 @@ public class LifecycleTests
             Assert.False(stop.IsCompleted);
             await Assert.ThrowsAnyAsync<Exception>(() => ConnectAsync(port));
             source.Resume.SetResult();
-            // The server says it is shutting down as soon as the transfer is done, which fails a client that goes on to check
-            // the file; what matters is what the server did with it.
-            await Record.ExceptionAsync(() => upload);
+            // The client goes on to ask for the stored size, which a stopping server still answers.
+            await upload;
             await stop.WaitAsync(TimeSpan.FromSeconds(20));
             Assert.Contains("/slow", rig.Uploaded);
             Assert.Equal(2, new FileInfo(rig.FilePath("slow")).Length);
@@ -64,8 +64,12 @@ public class LifecycleTests
         }
     }
 
-    [Fact]
-    public async Task AnAs2ReceiptStillBeingDeliveredIsWaitedFor()
+    // Longer than the ten seconds a receipt gets outside a host, and a shutdown timeout shorter than the delivery.
+    [Theory]
+    [InlineData(1500, 30, true)]
+    [InlineData(11_000, 30, true)]
+    [InlineData(60_000, 2, false)]
+    public async Task AnAs2ReceiptStillBeingDeliveredIsWaitedForUpToTheShutdownTimeout(int delayMilliseconds, int timeoutSeconds, bool waited)
     {
         string keys = Directory.CreateTempSubdirectory("as2").FullName;
         try
@@ -85,7 +89,7 @@ public class LifecycleTests
             {
                 await context.Request.Body.CopyToAsync(Stream.Null);
                 arrived.TrySetResult();
-                await Task.Delay(1500);
+                await Task.Delay(delayMilliseconds, context.RequestAborted);
                 delivered = true;
             }));
             await receiver.StartAsync();
@@ -99,7 +103,10 @@ public class LifecycleTests
             settings["FileTransfer:as2:partners:0:signingCertificates:0"] = partnerPem;
             settings["FileTransfer:as2:partners:0:userName"] = "alice";
             settings["FileTransfer:as2:partners:0:receiptDeliveryUrls:0"] = receipts.AbsoluteUri;
-            Rig rig = await Rig.StartAsync(app => app.MapAs2("/as2"), settings);
+            Rig rig = await Rig.StartAsync(
+                app => app.MapAs2("/as2"),
+                settings,
+                (services, _) => services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(timeoutSeconds)));
             try
             {
                 var client = new As2Client(new As2ClientSettings
@@ -118,8 +125,11 @@ public class LifecycleTests
                 As2SendResult result = await client.SendAsync(new MemoryStream("order"u8.ToArray()), "order.txt");
                 Assert.True(result.IsReceiptPending);
                 await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var clock = System.Diagnostics.Stopwatch.StartNew();
                 await rig.App.StopAsync();
-                Assert.True(delivered);
+                Assert.Equal(waited, delivered);
+                Assert.Equal(!waited, rig.Logs.Entries.Any(e => e.Id.Id == 1202));
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(timeoutSeconds + 5), $"Stopping took {clock.Elapsed}.");
                 Assert.Equal("order", File.ReadAllText(rig.FilePath("order.txt")));
             }
             finally

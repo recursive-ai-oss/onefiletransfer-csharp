@@ -63,6 +63,12 @@ internal static partial class FileTransferLog
     [LoggerMessage(EventId = 1201, EventName = "FtpServerStopped", Level = LogLevel.Information, Message = "The FTP server has stopped.")]
     public static partial void FtpServerStopped(ILogger logger);
 
+    [LoggerMessage(EventId = 1203, EventName = "SftpServerStarted", Level = LogLevel.Information, Message = "The SFTP server is listening on {EndPoint}.")]
+    public static partial void SftpServerStarted(ILogger logger, System.Net.IPEndPoint endPoint);
+
+    [LoggerMessage(EventId = 1204, EventName = "SftpServerStopped", Level = LogLevel.Information, Message = "The SFTP server has stopped.")]
+    public static partial void SftpServerStopped(ILogger logger);
+
     [LoggerMessage(EventId = 1202, EventName = "ReceiptsAbandoned", Level = LogLevel.Warning,
         Message = "The shutdown timeout passed while AS2 receipts were still being delivered.")]
     public static partial void ReceiptsAbandoned(ILogger logger);

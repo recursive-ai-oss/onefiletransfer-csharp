@@ -162,17 +162,42 @@ public sealed class As2Handler : IAsyncDisposable
         }
     }
 
-    /// <summary>Waits for the receipts being posted, giving them 10 seconds.</summary>
-    public async ValueTask DisposeAsync()
+    /// <summary>
+    /// Waits for the delayed receipts still being posted until <paramref name="cancellationToken"/> is cancelled, then gives
+    /// them up, each reported through <see cref="As2ServerSettings.OnError"/>. Call it once no more requests are being
+    /// served: a receipt queued afterwards is not delivered.
+    /// </summary>
+    /// <param name="cancellationToken">When to stop waiting. Without one the wait lasts as long as the delivery attempts.</param>
+    /// <returns>The number of receipts given up.</returns>
+    public async Task<int> StopAsync(CancellationToken cancellationToken = default)
     {
-        Task all = Task.WhenAll(_deliveries.Keys);
-        if (await Task.WhenAny(all, Task.Delay(DisposeGrace)).ConfigureAwait(false) != all)
+        int abandoned = 0;
+        while (Pending() is { Length: > 0 } pending)
         {
-            await _stopping.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await Task.WhenAll(pending).WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                abandoned = Pending().Length;
+                await _stopping.CancelAsync().ConfigureAwait(false);
+                await Task.WhenAll(Pending()).ConfigureAwait(false);
+                break;
+            }
         }
 
-        await all.ConfigureAwait(false);
         _client.Dispose();
+        return abandoned;
+
+        Task[] Pending() => [.. _deliveries.Keys.Where(static delivery => !delivery.IsCompleted)];
+    }
+
+    /// <summary><see cref="StopAsync"/>, giving the receipts being posted 10 seconds.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        using var grace = new CancellationTokenSource(DisposeGrace);
+        await StopAsync(grace.Token).ConfigureAwait(false);
     }
 
     private static void Reply(HttpExchange exchange, int status)

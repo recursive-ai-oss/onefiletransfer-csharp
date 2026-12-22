@@ -287,6 +287,9 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
     }, cancellationToken);
 
     /// <inheritdoc/>
+    public bool CanSetLastModified => true;
+
+    /// <inheritdoc/>
     public ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken = default) => Run(() =>
     {
         lock (_lock)
