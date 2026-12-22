@@ -35,10 +35,10 @@ public sealed class HttpHelpersTests
     [InlineData("items=0-1", RangeOutcome.Whole, 0, 0)]
     public void Ranges(string? header, RangeOutcome outcome, long offset, long length)
     {
-        Assert.Equal(outcome, ByteRange.Evaluate(header, 100, out ByteRange range));
+        Assert.Equal(outcome, HttpRange.Evaluate(header, 100, out HttpRange range));
         if (outcome == RangeOutcome.Partial)
         {
-            Assert.Equal(new ByteRange(offset, length), range);
+            Assert.Equal(new HttpRange(offset, length), range);
         }
     }
 

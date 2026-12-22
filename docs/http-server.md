@@ -36,7 +36,7 @@ calls the handler from a request delegate. The ASP.NET Core column names the doc
 
 Limits on headers, body rate and unread bodies belong to the carrying server: under Kestrel its own settings apply.
 
-`Range`, conditional requests, dates, entity tags and Basic authentication are helpers over the seam (`ByteRange`,
+`Range`, conditional requests, dates, entity tags and Basic authentication are helpers over the seam (`HttpRange`,
 `HttpPreconditions`, `HttpDate`, `HttpEntityTag`, `HttpBasicAuthentication`) and work the same on both.
 
 ## What the server does

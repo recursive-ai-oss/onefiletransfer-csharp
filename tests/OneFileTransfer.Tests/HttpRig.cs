@@ -119,7 +119,7 @@ internal sealed class HttpRig : IAsyncDisposable
                 await TextAsync(exchange, $"{exchange.Method} {exchange.Target.Raw} {exchange.Target.Path} {exchange.Host}");
                 break;
             case "/range":
-                switch (ByteRange.Evaluate(exchange.RequestHeaders["Range"], Content.Length, out ByteRange range))
+                switch (HttpRange.Evaluate(exchange.RequestHeaders["Range"], Content.Length, out HttpRange range))
                 {
                     case RangeOutcome.Partial:
                         exchange.StatusCode = 206;
