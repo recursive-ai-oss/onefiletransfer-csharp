@@ -27,3 +27,7 @@ Protocols decode once, with strict UTF-8, before resolving: a percent-encoded `.
 ## Targets with links
 
 A target whose backend has symbolic links must refuse anything that would lead outside its root.
+
+## Names and paths the file system cannot hold
+
+The local target takes its length limits from the file system: a name of more than 255 characters or bytes is too long everywhere, and macOS limits a whole path, the root directory included, to 1024 bytes. Such a path is refused as a permission error (`PermissionDeniedException`; 550 over FTP, 403 over WebDAV), and no file is stored under it. An upload's temporary file has a name of its own, so a short name in a directory close to the limit can be refused although the finished path would fit. Directories made on the way to a refused path may stay, empty.

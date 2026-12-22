@@ -11,13 +11,33 @@ using RecursiveAI.OneFileTransfer.Tls;
 
 namespace OneFileTransfer.Tests;
 
+internal static class Loopback
+{
+    /// <summary>Whether a test can connect from a second loopback address, 127.0.0.2.</summary>
+    public static bool HasSecondAddress { get; } = CanBind();
+
+    private static bool CanBind()
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            socket.Bind(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 0));
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+}
+
 /// <summary>A server on loopback over a <see cref="Rig"/>.</summary>
 internal sealed class FtpRig : IAsyncDisposable
 {
     private static readonly Lazy<TlsSettings> Certificate = new(() =>
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=test certificate", key, HashAlgorithmName.SHA256);
+        var request = new CertificateRequest("CN=test.invalid", key, HashAlgorithmName.SHA256);
         using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
         return TlsSettings.FromPem(certificate.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
     });
@@ -95,7 +115,7 @@ internal sealed class FtpProbe : IDisposable
     {
         var tls = new SslStream(inner, false, (_, presented, _, _) => presented?.GetCertHashString() == FtpRig.Tls.Certificate.GetCertHashString());
         using var limit = new CancellationTokenSource(Patience);
-        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "test certificate", ClientCertificates = identity is null ? null : [identity] }, limit.Token);
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "test.invalid", ClientCertificates = identity is null ? null : [identity] }, limit.Token);
         return tls;
     }
 

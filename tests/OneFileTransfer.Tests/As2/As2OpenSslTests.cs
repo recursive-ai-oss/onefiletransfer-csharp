@@ -9,20 +9,44 @@ namespace OneFileTransfer.Tests.As2;
 
 /// <summary>
 /// The openssl command line as an independent implementation of CMS, in both directions. It is run only. Set
-/// ONEFILETRANSFER_OPENSSL to use another build; compression needs one with zlib. Skipped when there is none.
+/// ONEFILETRANSFER_OPENSSL to use another build. A case is skipped when the build cannot do what it needs.
 /// </summary>
 public sealed class As2OpenSslTests : IDisposable
 {
     private static readonly string Program = Environment.GetEnvironmentVariable("ONEFILETRANSFER_OPENSSL") ?? "/usr/bin/openssl";
 
-    // Some distributions build openssl without zlib, and then it can neither write nor read compressed data.
-    private static readonly Lazy<bool> HasZlib = new(() =>
+    // Some builds lack zlib, and then can neither write nor read compressed data. Some predate AuthEnvelopedData (RFC 5083), the
+    // form AES-GCM takes in CMS. Each is found by trying it.
+    private static readonly Lazy<bool> HasZlib = new(() => Tries(["-compress"], _ => true));
+
+    private static readonly Lazy<bool> HasAuthEnvelopedData = new(() => Tries(
+        ["-encrypt", "-aes-256-gcm", "probe.pem"],
+        // id-ct-authEnvelopedData, 1.2.840.113549.1.9.16.1.23.
+        made => made.AsSpan().IndexOf((ReadOnlySpan<byte>)[0x06, 0x0B, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x01, 0x17]) >= 0));
+
+    private static bool Tries(string[] operation, Func<byte[], bool> accept)
     {
-        using Process process = Process.Start(new ProcessStartInfo(Program, ["list", "-disabled"]) { RedirectStandardOutput = true })!;
-        string disabled = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        return !disabled.Split('\n', StringSplitOptions.TrimEntries).Contains("ZLIB");
-    });
+        string directory = Directory.CreateTempSubdirectory("openssl-probe").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "probe"), "probe");
+            File.WriteAllText(Path.Combine(directory, "probe.pem"), BobCertificate.ExportCertificatePem());
+            var start = new ProcessStartInfo(Program) { WorkingDirectory = directory, RedirectStandardError = true };
+            foreach (string a in (string[])["cms", operation[0], "-binary", "-in", "probe", "-outform", "DER", "-out", "made", .. operation[1..]])
+            {
+                start.ArgumentList.Add(a);
+            }
+
+            using Process process = Process.Start(start)!;
+            process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            return process.ExitCode == 0 && accept(File.ReadAllBytes(Path.Combine(directory, "made")));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
 
     private readonly string _directory = Directory.CreateTempSubdirectory("as2-openssl").FullName;
 
@@ -86,6 +110,8 @@ public sealed class As2OpenSslTests : IDisposable
     [InlineData(As2Compression.None, As2ContentCipher.Aes256Gcm, As2KeyTransport.OaepSha256)]
     public async Task OpenSslOpensWhatWeBuild(As2Compression compression, As2ContentCipher cipher, As2KeyTransport transport)
     {
+        Assert.SkipWhen(
+            cipher == As2ContentCipher.Aes256Gcm && !HasAuthEnvelopedData.Value, "this openssl has no AuthEnvelopedData (AES-GCM in CMS)");
         As2Partner bob = BobPartner with { Compression = compression, Cipher = cipher, KeyTransport = transport };
         using As2OutgoingMessage sent = await As2Exchange.Build(bob);
         File.WriteAllBytes(At("message.der"), As2Exchange.Bytes(sent.Content));
@@ -110,7 +136,10 @@ public sealed class As2OpenSslTests : IDisposable
     }
 
     /// <summary>
-    /// Cuts a multipart/signed file at its boundaries and has openssl check the signature over the first part's bytes. openssl's
+    /// Cuts a multipart/signed file at its boundaries and has openssl check the signature over the first part's bytes, with
+    /// alice's certificate and no other. No chain is built: LibreSSL 3.3 will not take a self-signed certificate whose key
+    /// usage lacks keyCertSign as its own issuer.
+    /// openssl's
     /// own multipart reader is not used: it is line oriented and was seen to alter binary content at the end of a part.
     /// </summary>
     private void Verify(string input, string output)
@@ -125,7 +154,7 @@ public sealed class As2OpenSslTests : IDisposable
         string signature = Encoding.ASCII.GetString(Split(rest[(end + between.Length)..]).Body);
         File.WriteAllBytes(At("signature.der"), Convert.FromBase64String(signature.Split("\r\n--")[0]));
         OpenSsl("cms", "-verify", "-binary", "-inform", "DER", "-in", "signature.der", "-content", "part",
-            "-CAfile", "alice.pem", "-purpose", "any", "-out", output);
+            "-nointern", "-certfile", "alice.pem", "-noverify", "-out", output);
     }
 
     private void Uncompress(string name)
@@ -181,6 +210,7 @@ public sealed class As2OpenSslTests : IDisposable
     [InlineData("gcm")]
     public async Task WeOpenWhatOpenSslSignsAndEncrypts(string form)
     {
+        Assert.SkipWhen(form == "gcm" && !HasAuthEnvelopedData.Value, "this openssl has no AuthEnvelopedData (AES-GCM in CMS)");
         byte[] entity = WriteEntity();
         Sign("entity", "signed");
         string[] options = form switch

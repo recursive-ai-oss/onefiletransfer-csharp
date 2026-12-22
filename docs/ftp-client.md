@@ -28,6 +28,14 @@ Many servers require each data connection to resume the TLS session of the contr
 - The stack keeps sessions for the whole process under the exact spelling of the name. Connections open at the same time each spell it with a different letter case, which names the same host, so that they do not use up each other's sessions. A name with too few letters for the number of connections loses this.
 - Over TLS 1.3, a transfer that fails before anything came back from the server on the data connection (any failed upload, or a download cancelled right at the start) leaves no session for the next one. The client then closes the connection rather than fail later.
 
+What the platforms did with .NET 10, the client on each:
+
+| Client on | Resumes | Seen how |
+|---|---|---|
+| Linux | yes | transfers against vsftpd 3.0.5, which demands it, and against a test server that demands it |
+| Windows | yes | transfers against a test server that demands it, offering TLS 1.2 alone and with 1.3 |
+| macOS 27 | **no** | against OpenSSL 3.4.0 `s_server`, every connection was a new session (TLS 1.2; TLS 1.3 was offered and not negotiated). A server that demands resumption refuses the client's transfers; turn the requirement off on the server |
+
 ## Listings
 
 `MLSD` and `MLST` (RFC 3659) are used where advertised. Otherwise `LIST` is parsed, in the Unix `ls -l` form or the DOS form; any other line fails the listing, so that an unknown format never looks like an empty directory. No standard defines these forms: times in them have no zone and are read as UTC, and a date without a year is taken to be within the last twelve months.

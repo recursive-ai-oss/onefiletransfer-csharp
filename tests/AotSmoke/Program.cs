@@ -78,7 +78,7 @@ using (var clientKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
 
 byte[] content = Encoding.UTF8.GetBytes(new string('a', 200_000));
 using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-var request = new CertificateRequest("CN=smoke test", key, HashAlgorithmName.SHA256);
+var request = new CertificateRequest("CN=smoke.invalid", key, HashAlgorithmName.SHA256);
 using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
 using TlsSettings tls = TlsSettings.FromPem(certificate.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
 
@@ -90,7 +90,7 @@ using (var client = new TcpClient())
     await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint);
     string expected = tls.Certificate.Thumbprint;
     await using var stream = new SslStream(client.GetStream(), false, (_, presented, _, _) => presented!.GetCertHashString() == expected);
-    await stream.AuthenticateAsClientAsync("smoke test");
+    await stream.AuthenticateAsClientAsync("smoke.invalid");
     await stream.WriteAsync(content);
     await stream.ShutdownAsync();
     await server;
@@ -177,7 +177,7 @@ await using (HttpServer http = HttpServer.Listen(new HttpServerSettings
     await client.ConnectAsync(http.LocalEndPoint);
     await using var stream = new SslStream(
         client.GetStream(), false, (_, presented, _, _) => presented!.GetCertHashString() == tls.Certificate.Thumbprint);
-    await stream.AuthenticateAsClientAsync("smoke test");
+    await stream.AuthenticateAsClientAsync("smoke.invalid");
     string login = Convert.ToBase64String("alice:smoke-test"u8);
     await stream.WriteAsync(Encoding.ASCII.GetBytes(
         $"POST /echo HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic {login}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nping"));

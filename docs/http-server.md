@@ -72,6 +72,14 @@ Each of these is answered and the connection closed, so that no later bytes are 
 | A header or body that is too slow | 408 |
 | Another `Expect` value / HTTP version / `CONNECT` | 417 / 505 / 501 |
 
+## TLS certificates on Windows
+
+This applies to every protocol that uses `TlsSettings`.
+
+- Windows cannot use a private key that exists only in memory, as `X509Certificate2.CreateFromPem` and `CertificateRequest.CreateSelfSigned` make. `TlsSettings` reloads such a server certificate through PKCS#12, which keeps the key in the user's key storage until the settings are disposed.
+- The same limit holds for a certificate a .NET client presents: load it from PKCS#12.
+- Client certificates work with a curl built on LibreSSL (8.24.0, PEM or PKCS#12 files). The curl that comes with Windows (8.23.0) and with Git for Windows (8.11.0) use the Windows TLS stack, which refused a certificate given as a PKCS#12 file (`SEC_E_UNKNOWN_CREDENTIALS`) before connecting. A certificate from the Windows certificate store was not tried.
+
 ## Limits
 
 From `TransferLimits`: connections in all and per address, header bytes (32 KiB) and count (100), header time (30 s, also

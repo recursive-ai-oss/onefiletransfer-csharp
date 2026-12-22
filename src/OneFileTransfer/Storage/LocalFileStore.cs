@@ -329,6 +329,8 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
     {
         FileNotFoundException or DirectoryNotFoundException => new PathNotFoundException(innerException: e),
         UnauthorizedAccessException => new PermissionDeniedException(innerException: e),
+        // The limit is the file system's (1024 bytes for a whole path on macOS), so the path is one this store cannot hold.
+        PathTooLongException => new PermissionDeniedException("The path is too long for the file system.", e),
         IOException => new RemoteStorageException(innerException: e),
         _ => null,
     };

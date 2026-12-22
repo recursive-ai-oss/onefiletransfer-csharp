@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 
@@ -233,7 +234,7 @@ public sealed class GoogleCredentialChainTests : IDisposable
     {
         string source = fromUrl
             ? """{"url":"http://169.254.169.254/token","headers":{"Metadata":"True"},"format":{"type":"json","subject_token_field_name":"access_token"}}"""
-            : $$"""{"file":"{{Write("subject", "subject-token\n")}}"}""";
+            : $$"""{"file":"{{JsonEncodedText.Encode(Write("subject", "subject-token\n"))}}"}""";
         _variables["GOOGLE_APPLICATION_CREDENTIALS"] = Write("wif.json", $$"""
             {"type":"external_account","audience":"//iam.googleapis.com/test","subject_token_type":"urn:ietf:params:oauth:token-type:jwt",
              "token_url":"https://sts.googleapis.com/v1/token","credential_source":{{source}},

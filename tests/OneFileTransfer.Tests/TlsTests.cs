@@ -14,7 +14,7 @@ public class TlsTests
     public async Task ACertificateFromPemServesAHandshakeAndClientCertificatesAreChecked()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=test certificate", key, HashAlgorithmName.SHA256);
+        var request = new CertificateRequest("CN=test.invalid", key, HashAlgorithmName.SHA256);
         using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
         string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
         await File.WriteAllTextAsync(path, certificate.ExportCertificatePem() + "\n" + key.ExportPkcs8PrivateKeyPem());

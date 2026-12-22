@@ -7,10 +7,27 @@ using RecursiveAI.OneFileTransfer.Users;
 
 namespace OneFileTransfer.Tests;
 
-/// <summary>curl against the server, over HTTP and HTTPS. Skipped where there is no curl built on OpenSSL.</summary>
+/// <summary>curl against the server, over HTTP and HTTPS. Set ONEFILETRANSFER_CURL to use a build other than the one found by name; skipped where it is not built on OpenSSL or LibreSSL.</summary>
 public sealed class HttpCurlTests(ITestOutputHelper output) : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("curl-").FullName;
+
+    internal static readonly string Program = Environment.GetEnvironmentVariable("ONEFILETRANSFER_CURL") ?? "curl";
+
+    private static readonly Lazy<bool> CurlReadsPemFiles = new(() =>
+    {
+        try
+        {
+            using var curl = Process.Start(new ProcessStartInfo(Program, ["--version"]) { RedirectStandardOutput = true })!;
+            string version = curl.StandardOutput.ReadLine() ?? "";
+            curl.WaitForExit();
+            return version.Contains("OpenSSL/", StringComparison.Ordinal) || version.Contains("LibreSSL/", StringComparison.Ordinal);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    });
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
@@ -49,7 +66,7 @@ public sealed class HttpCurlTests(ITestOutputHelper output) : IDisposable
         Assert.Equal("abcdefghij", body);
         (body, _) = await CurlAsync(site, "-s", "-r", "-3", site.Url("/range"));
         Assert.Equal("xyz", body);
-        (body, _) = await CurlAsync(site, "-s", "-o", "/dev/null", "-r", "100-", "-w", "%{http_code}", site.Url("/range"));
+        (body, _) = await CurlAsync(site, "-s", "-o", Path.Combine(_directory, "discard"), "-r", "100-", "-w", "%{http_code}", site.Url("/range"));
         Assert.Equal("416", body);
 
         (body, log) = await CurlAsync(site, "-sv", "-I", site.Url("/range"), site.Url("/range"));
@@ -138,7 +155,7 @@ public sealed class HttpCurlTests(ITestOutputHelper output) : IDisposable
         long before = PeakResidentKiB();
         foreach (string path in new[] { "/sized", "/chunked" })
         {
-            (string got, _) = await CurlAsync(site, "-s", "-o", "/dev/null", "-w", "%{size_download}", site.Url(path));
+            (string got, _) = await CurlAsync(site, "-s", "-o", Path.Combine(_directory, "discard"), "-w", "%{size_download}", site.Url(path));
             Assert.Equal("3221225472", got);
         }
 
@@ -157,7 +174,7 @@ public sealed class HttpCurlTests(ITestOutputHelper output) : IDisposable
 
     private Site Start(bool secure, HttpHandler? handler = null, string? clientThumbprint = null)
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux() && File.Exists("/usr/bin/curl"), "needs curl on Linux");
+        Assert.SkipUnless(CurlReadsPemFiles.Value, "needs a curl built on OpenSSL or LibreSSL, to read PEM trust and key files");
         TlsSettings? tls = null;
         string? trust = null;
         if (secure)
@@ -179,7 +196,7 @@ public sealed class HttpCurlTests(ITestOutputHelper output) : IDisposable
 
     private async Task<(string Output, string Log)> CurlAsync(Site site, params string[] arguments)
     {
-        var start = new ProcessStartInfo("/usr/bin/curl") { RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = new ProcessStartInfo(Program) { RedirectStandardOutput = true, RedirectStandardError = true };
         start.Environment["HOME"] = _directory;
         foreach (string name in new[] { "http_proxy", "https_proxy", "HTTPS_PROXY", "ALL_PROXY", "all_proxy" })
         {

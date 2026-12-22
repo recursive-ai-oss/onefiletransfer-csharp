@@ -22,6 +22,8 @@ A profile names the partner, lists the certificates it may sign with and the one
 - Names are 1 to 128 printable ASCII characters, case-sensitive, quoted on the wire when they hold a space, quote or backslash (RFC 4130 §6.2).
 - A signature counts only when its certificate is one of the partner's, octet for octet, and valid at the time of receipt. No chain is built and certificates carried in a message add nothing. Several certificates may be listed for a rollover. Our own keys all decrypt; the first valid one signs.
 
+An elliptic-curve certificate of our own has to do key agreement to open what is encrypted to it. **Windows binds a certificate that may sign to signing only**, so there the key is exported and imported again for agreement, and its export policy has to allow that: load a PKCS#12 file with `X509KeyStorageFlags.Exportable`. A certificate that cannot is refused when the key pair is made. RSA certificates, and other systems, need nothing.
+
 ## Order of layers
 
 Sending: payload, then compression (before signing), then the signature, then compression (after signing), then encryption. Receiving accepts signature and compression in either order, each at most once, and encryption only as the outermost layer.
