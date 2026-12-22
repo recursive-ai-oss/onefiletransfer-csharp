@@ -26,4 +26,4 @@ All limits are on by default and set in one place, shared by the protocol server
 
 ## Login back-off
 
-After the free failures, each further one doubles the wait. While waiting, attempts are refused without the credential being checked. Once an address has a failure, attempts still in progress count against the free ones, so parallel connections gain no extra guesses. A successful login does not clear the count. An IPv6 /64 counts as one address. The per-name figure slows guessing spread over many addresses; its wait is kept short because anyone can trigger it.
+After the free failures, each further one doubles the wait. While waiting, attempts are refused without the credential being checked. Once an address has a failure, attempts still in progress count against the free ones, so parallel connections gain no extra guesses. A successful login does not clear the count. Over SFTP, the public keys a connection offers in vain count together as one failure, and not at all if it then logs in. An IPv6 /64 counts as one address. The per-name figure slows guessing spread over many addresses; its wait is kept short because anyone can trigger it.

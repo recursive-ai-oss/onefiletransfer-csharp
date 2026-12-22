@@ -16,6 +16,11 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- The tests of SFTP over SSH need the package built with OneSsh. -->
+  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
+    <Compile Remove="Ssh/**" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
   </ItemGroup>

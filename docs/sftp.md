@@ -1,11 +1,70 @@
 # SFTP
 
-The `.Sftp` package holds an SFTP server and client that work over any pair of streams: an SSH subsystem channel, or a
-server program's standard input and output. Logging in and the SSH transport are not part of it.
+The `.Sftp` package holds an SFTP server and client. Over SSH they log in and encrypt with
+[OneSsh](https://recursiveai.org/onessh/); the protocol itself also works over any pair of streams, such as a server
+program's standard input and output.
+
+## Hosting a server
+
+```csharp
+ISigningKey hostKey = SshCredential.ReadPrivateKey(File.ReadAllBytes("host_key"));
+await using var server = SftpServer.Listen(2222, hostKey, authenticator,
+    onUpload: async (upload, cancellationToken) => { /* upload.User, upload.Path */ });
+```
+
+`authenticator` is any provider in [users-and-passwords.md](users-and-passwords.md): users from code or JSON, a password
+file, `authorized_keys` files or a callback. Where each user's files go is the user's `Storage`. The host key is an
+OpenSSH private key file (Ed25519, ECDSA or RSA), which `ssh-keygen` writes; keep it, since clients remember it.
+
+`SftpServer.Start(SftpServerSettings)` takes a shared `TransferHost` (limits, events, audit), the address, several host
+keys, the channel settings below and a sink for the SSH layer's own audit records.
+
+- **Logins:** password and public key. User certificates and keyboard-interactive are not accepted.
+- **What a client gets:** the `sftp` subsystem. Shells, commands, terminals, port and agent forwarding and other
+  subsystems are refused.
+- **Back-off:** every wrong password is audited and counts against the address and the user name, as in
+  [limits.md](limits.md). A client offers its public keys one by one until one fits, so refused keys are treated
+  together: a connection that ends without logging in counts as one failure, however many keys it offered, and one that
+  logs in counts none for them. The audit record for such a connection is a denied login saying `3 public keys refused`;
+  `SshAudit` also receives each offer. While an address or name is backing off every key is refused, and a key refused
+  for that reason looks to the client like an unknown one. The SSH layer ends a connection after six failed attempts, so
+  a client with many keys should still name the one to use (`ssh -o IdentitiesOnly=yes -i key`).
+- **Limits:** connections overall and per address are counted before a byte is exchanged; sessions per user at login; the
+  time to log in is `TransferLimits.LoginTimeout`.
+- **Idle:** a channel is closed after `IdleTimeout` without a request, and a connection that has had no SFTP channel open
+  for that long is closed too.
+- **Stopping:** `StopAsync(token)` stops accepting and ends each session once it has no file open; uploads in progress may
+  finish until the token is cancelled. `DisposeAsync` cuts everything off. A cut upload is handled as under
+  [Interrupted uploads](#interrupted-uploads-and-resume).
+- **Algorithms** are OneSsh's defaults. A client that offers only ChaCha20-Poly1305 or AES-CTR ciphers cannot connect.
+
+## Connecting
+
+```csharp
+await using SftpClient client = await SftpClient.ConnectAsync(new SftpConnectionSettings
+{
+    Host = "files.example.com",
+    UserName = "alice",
+    Password = password,                                     // or PrivateKey
+    HostKeyVerifier = SshHostKeyVerifiers.KnownHosts("known_hosts"),
+});
+await client.DownloadAsync("reports/today.csv", Storage.Local("/srv/incoming"));
+```
+
+There is no default host-key decision. Give the expected key (`SshHostKeyVerifiers.PublicKey` or `Fingerprint`), a
+`known_hosts` file, or an `ISshHostKeyVerifier` of your own. An unknown or changed key fails with an
+`SshHostKeyException` before anything secret is sent. Storage targets are resolved for the login name unless
+`Client.UserName` says otherwise. Disposing the client closes the connection. The SSH agent and `ssh_config` are not
+read.
+
+## Over other streams
 
 - `SftpServerChannel.ServeAsync(session, input, output, settings, cancellationToken)` serves one channel for a
   `TransferSession`. One session may serve several channels at once. Only asynchronous stream calls are made.
 - `SftpClient.ConnectAsync(input, output, ...)` returns a client.
+
+The SSH parts are built when the `IncludeSftp` MSBuild property is true, which needs a package source holding the
+`RecursiveAI.OneSsh` version `OneSshVersion` names.
 
 ## Versions
 
@@ -193,6 +252,12 @@ also pass the [path rules](paths.md), and a recursive download checks every name
 The client sets no timeouts of its own: cancel the call, or dispose the client, to give up on a server that is silent.
 
 ## Interoperability checks
+
+With `IncludeSftp`, the tests also run OpenSSH against the server and the client against `sshd`, when these are set:
+`ONEFILETRANSFER_OPENSSH` (the directory of `ssh`, `sftp` and `ssh-keygen`), `ONEFILETRANSFER_SSHD` (an `sshd` program,
+run unprivileged on loopback with its own keys and configuration) and `ONEFILETRANSFER_S3_ENDPOINT`. Observed with
+OpenSSH 10.2p1: `sftp` logs in by key and by password, uploads, lists, downloads, renames and deletes on the local and S3
+targets; the client pulls a file from `sshd`.
 
 - `tests/Interop/openssh-sftp.sh` runs OpenSSH's `sftp -D` against the host in `tests/Interop/SftpHost`.
 - `tools/fetch-sftp-peers.sh` unpacks OpenSSH's `sftp-server`; set `ONEFILETRANSFER_SFTP_SERVER` to run the client tests

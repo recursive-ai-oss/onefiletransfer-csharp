@@ -1,8 +1,8 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <!-- OneSsh has no published package yet; override this when building with IncludeSftp. -->
-    <OneSshVersion Condition="'$(OneSshVersion)' == ''">1.0.0</OneSshVersion>
+    <!-- OneSsh has no published package yet: building with IncludeSftp needs a package source that has this version. -->
+    <OneSshVersion Condition="'$(OneSshVersion)' == ''">0.1.0-preview.2</OneSshVersion>
   </PropertyGroup>
   <ItemGroup>
     <!-- Family libraries, pinned. -->

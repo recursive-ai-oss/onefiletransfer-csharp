@@ -118,21 +118,7 @@ public sealed class TransferHost
     {
         ArgumentNullException.ThrowIfNull(credential);
         ArgumentNullException.ThrowIfNull(connection);
-        LoginThrottle.Attempt attempt = BeginAttempt(connection, credential.UserName);
-        User? user;
-        try
-        {
-            user = await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false);
-        }
-        catch (FileTransferException e) when (e is PermissionDeniedException or AuthenticationFailedException)
-        {
-            user = null;
-        }
-        catch (Exception e)
-        {
-            throw ProviderFailed(attempt, connection, credential.UserName, e);
-        }
-
+        (User? user, LoginThrottle.Attempt attempt) = await FindUserAsync(credential, connection, cancellationToken).ConfigureAwait(false);
         if (user is null)
         {
             throw Refuse(attempt, connection, credential.UserName);
@@ -140,6 +126,16 @@ public sealed class TransferHost
 
         attempt.Release();
         return await OpenSessionAsync(user, connection).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Starts the logins of one connection, for a client that may offer several public keys before one fits. Dispose the
+    /// result when the connection ends.
+    /// </summary>
+    public LoginExchange BeginLoginExchange(TransferConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return new LoginExchange(this, connection);
     }
 
     /// <summary>
@@ -388,6 +384,32 @@ public sealed class TransferHost
         {
             // There is nowhere left to report to.
         }
+    }
+
+    // Asks the authenticator under the throttle. A null user is a refusal that the caller records; the caller ends the attempt.
+    internal async ValueTask<(User? User, LoginThrottle.Attempt Attempt)> FindUserAsync(
+        Credential credential, TransferConnection connection, CancellationToken cancellationToken)
+    {
+        LoginThrottle.Attempt attempt = BeginAttempt(connection, credential.UserName);
+        try
+        {
+            return (await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false), attempt);
+        }
+        catch (FileTransferException e) when (e is PermissionDeniedException or AuthenticationFailedException)
+        {
+            return (null, attempt);
+        }
+        catch (Exception e)
+        {
+            throw ProviderFailed(attempt, connection, credential.UserName, e);
+        }
+    }
+
+    // A failed login found out after the fact.
+    internal void CountFailure(TransferConnection connection, string userName, string detail)
+    {
+        _throttle.Fail(connection.RemoteEndPoint, userName);
+        Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: detail);
     }
 
     private LoginThrottle.Attempt BeginAttempt(TransferConnection connection, string? userName)

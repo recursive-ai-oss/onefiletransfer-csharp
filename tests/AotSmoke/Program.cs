@@ -202,6 +202,9 @@ using (As2OutgoingMessage receipt = await received.CreateReceiptAsync())
 Require(uploaded.SequenceEqual(["/in/data.bin", "/parts"]), "events");
 Require(audited > 0, "audit");
 Require(await SftpSmoke.RunAsync(), "sftp round trip");
+#if SFTP_SSH
+Require(await SftpSshSmoke.RunAsync(), "sftp over ssh round trip");
+#endif
 Require(await As2Smoke.RunAsync(), "as2 round trip");
 
 // WebDAV over TLS: a lock, an upload under it, a client-set property, a listing and a download.
