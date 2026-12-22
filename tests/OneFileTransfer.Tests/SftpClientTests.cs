@@ -363,55 +363,10 @@ public sealed class SftpClientTests : IDisposable
     }
 
     [Fact]
-    public async Task StorageTargetsWorkBothWays()
-    {
-        var rig = new Rig();
-        Storage mine = Storage.Local(Path.Join(_directory, "mine"));
-        await using SftpPair pair = await SftpPair.StartAsync(rig, client: new SftpClientSettings { UserName = "alice" });
-        await pair.Client.UploadAsync(new MemoryStream([1, 2, 3]), "a");
-        TransferResult pulled = await pair.Client.DownloadAsync("a", mine, "in/a");
-        Assert.Equal((3L, "/alice/in/a"), (pulled.Stored!.Length, pulled.Stored.Path.Value));
-        Assert.Equal(3, (await pair.Client.UploadAsync(mine, "in/a", "b")).BytesTransferred);
-
-        await pair.Client.CreateDirectoryAsync("tree");
-        await pair.Client.CreateDirectoryAsync("tree/sub");
-        await pair.Client.UploadAsync(new MemoryStream([4]), "tree/sub/c");
-        var down = new DirectoryTransferResult(1, 1, 1, 0);
-        Assert.Equal(down, await pair.Client.DownloadDirectoryAsync("tree", mine, "copy"));
-        Assert.Equal(down, await pair.Client.UploadDirectoryAsync(mine, "copy", "again"));
-        Assert.Equal(1, (await pair.Client.GetEntryAsync("again/sub/c"))!.Length);
-    }
-
-    [Fact]
     public async Task StorageWithoutALocationNeedsAUserName()
     {
         await using SftpPair pair = await SftpPair.StartAsync(new Rig());
         await Assert.ThrowsAsync<InvalidOperationException>(() => pair.Client.DownloadAsync("a", Storage.Memory()));
-    }
-
-    [Fact]
-    public async Task AMissingSourceTruncatesNothing()
-    {
-        await using SftpPair pair = await SftpPair.StartAsync(new Rig());
-        await pair.Client.UploadAsync(new MemoryStream([1, 2, 3]), "a");
-        await Assert.ThrowsAsync<PathNotFoundException>(() => pair.Client.UploadAsync(Target("memory"), "none", "a"));
-        await Assert.ThrowsAsync<PathNotFoundException>(() => pair.Client.UploadAsync(Path.Join(_directory, "none"), "a"));
-        Assert.Equal(3, (await pair.Client.GetEntryAsync("a"))!.Length);
-    }
-
-    [Fact]
-    public async Task ResumingOverALongerCopyStartsAgain()
-    {
-        await using SftpPair pair = await SftpPair.StartAsync(new Rig());
-        await pair.Client.UploadAsync(new MemoryStream(new byte[100]), "a");
-        TransferResult up = await pair.Client.ResumeUploadAsync(new MemoryStream([1, 2, 3]), "a");
-        Assert.Equal((0L, 3L), (up.StartOffset, up.BytesTransferred));
-
-        string local = Path.Join(_directory, "a");
-        await File.WriteAllBytesAsync(local + ".partial", new byte[100]);
-        TransferResult down = await pair.Client.ResumeDownloadAsync("a", local);
-        Assert.Equal((0L, 3L), (down.StartOffset, down.BytesTransferred));
-        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(local));
     }
 
     [Fact]

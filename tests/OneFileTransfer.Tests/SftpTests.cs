@@ -255,7 +255,7 @@ public sealed class SftpTests
         await client.RenameAsync("docs/a.txt", "docs/b.txt", overwrite: true);
         Assert.Equal("hello", await GetAsync(client, "docs/b.txt"));
         Assert.Null(await client.GetEntryAsync("docs/a.txt"));
-        await Assert.ThrowsAsync<RemoteStorageException>(() => client.DeleteDirectoryAsync("docs"));
+        await Assert.ThrowsAsync<PathConflictException>(() => client.DeleteDirectoryAsync("docs"));
         await client.DeleteFileAsync("docs/b.txt");
         await client.DeleteDirectoryAsync("docs");
         Assert.Empty(await client.ListAsync());

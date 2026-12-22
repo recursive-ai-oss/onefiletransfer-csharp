@@ -14,6 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../OneFileTransfer/Clients/Shared/*.cs" LinkBase="Clients" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
   </ItemGroup>
 

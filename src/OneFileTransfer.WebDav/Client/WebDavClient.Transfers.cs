@@ -31,7 +31,7 @@ public sealed partial class WebDavClient
     /// <param name="cancellationToken">Cancels.</param>
     /// <exception cref="PermissionDeniedException">The name is not safe for a storage target.</exception>
     public Task<TransferResult> DownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
-        DownloadAsync(remotePath, TransferSink.ToStorage(target, TargetPath(remotePath, targetPath), _settings.KeepPartialDownloads), resume: false, cancellationToken);
+        DownloadAsync(remotePath, TransferSink.ToStorage(target, ClientPaths.Target(remotePath, targetPath), _settings.KeepPartialDownloads), resume: false, cancellationToken);
 
     /// <summary>
     /// Downloads a file into storage, in the directory the storage gives <see cref="WebDavClientSettings.UserName"/> (for example
@@ -72,7 +72,7 @@ public sealed partial class WebDavClient
     /// cannot resume, it downloads the whole file.
     /// </summary>
     public Task<TransferResult> ResumeDownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
-        DownloadAsync(remotePath, TransferSink.ToStorage(target, TargetPath(remotePath, targetPath), keepPartial: true), resume: true, cancellationToken);
+        DownloadAsync(remotePath, TransferSink.ToStorage(target, ClientPaths.Target(remotePath, targetPath), keepPartial: true), resume: true, cancellationToken);
 
     /// <summary>Like the storage location form, in the directory the storage gives <see cref="WebDavClientSettings.UserName"/>.</summary>
     public Task<TransferResult> ResumeDownloadAsync(string remotePath, Storage target, string? targetPath = null, CancellationToken cancellationToken = default) =>
@@ -147,14 +147,6 @@ public sealed partial class WebDavClient
     /// <summary>Completes an upload of a file from the directory the storage gives <see cref="WebDavClientSettings.UserName"/>.</summary>
     public Task<TransferResult> ResumeUploadAsync(Storage source, string sourcePath, string remotePath, CancellationToken cancellationToken = default) =>
         ResumeUploadAsync(Locate(source), sourcePath, remotePath, cancellationToken);
-
-    private static VirtualPath TargetPath(string remotePath, string? targetPath)
-    {
-        ArgumentNullException.ThrowIfNull(remotePath);
-        return targetPath is null
-            ? VirtualPath.Root.Append(remotePath[(remotePath.LastIndexOf('/') + 1)..])
-            : VirtualPath.ParseRelative(targetPath);
-    }
 
     private StorageLocation Locate(Storage storage)
     {

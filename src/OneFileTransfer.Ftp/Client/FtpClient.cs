@@ -65,7 +65,9 @@ public sealed partial class FtpClient : IAsyncDisposable
     public Task<IReadOnlyList<RemoteEntry>> ListAsync(string directory = "", CancellationToken cancellationToken = default)
     {
         FtpConnection.CheckArgument(directory);
-        return LockedAsync(() => ListCoreAsync(_connection, directory, cancellationToken), cancellationToken);
+        return LockedAsync(
+            () => ExplainedAsync(_connection, Refused.List, directory, () => ListCoreAsync(_connection, directory, cancellationToken), cancellationToken),
+            cancellationToken);
     }
 
     /// <summary>One file or directory, or null if the server shows none at the path.</summary>
@@ -76,32 +78,65 @@ public sealed partial class FtpClient : IAsyncDisposable
     }
 
     /// <summary>Deletes a file.</summary>
-    /// <exception cref="PathNotFoundException">The server says it is missing or may not be deleted (reply 550 means either).</exception>
-    public Task DeleteFileAsync(string path, CancellationToken cancellationToken = default) => SimpleAsync("DELE", path, cancellationToken);
+    /// <exception cref="PathNotFoundException">There is no such file, or the server will not say whether there is.</exception>
+    /// <exception cref="PathConflictException">It is a directory.</exception>
+    public Task DeleteFileAsync(string path, CancellationToken cancellationToken = default) =>
+        SimpleAsync("DELE", Refused.Delete, path, cancellationToken);
 
     /// <summary>Deletes an empty directory.</summary>
-    /// <exception cref="PathNotFoundException">The server would not (reply 550), for example because it is not empty.</exception>
-    public Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default) => SimpleAsync("RMD", path, cancellationToken);
+    /// <exception cref="PathNotFoundException">There is no such directory, or the server will not say whether there is.</exception>
+    /// <exception cref="PathConflictException">It is not empty, or not a directory.</exception>
+    public Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default) =>
+        SimpleAsync("RMD", Refused.RemoveDirectory, path, cancellationToken);
 
     /// <summary>Creates a directory. Its parent must exist.</summary>
-    public Task CreateDirectoryAsync(string path, CancellationToken cancellationToken = default) => SimpleAsync("MKD", path, cancellationToken);
+    /// <exception cref="PathConflictException">Something is already there.</exception>
+    /// <exception cref="PathNotFoundException">The parent is missing, or the server will not say what is there.</exception>
+    public Task CreateDirectoryAsync(string path, CancellationToken cancellationToken = default) =>
+        SimpleAsync("MKD", Refused.Create, path, cancellationToken);
 
-    /// <summary>Renames or moves a file or directory. Whether an existing target is replaced is the server's choice.</summary>
-    public Task RenameAsync(string path, string newPath, CancellationToken cancellationToken = default)
+    /// <summary>Renames or moves a file or directory. An existing target is not replaced.</summary>
+    /// <exception cref="PathConflictException">Something is already at the new path.</exception>
+    public Task RenameAsync(string path, string newPath, CancellationToken cancellationToken = default) =>
+        RenameAsync(path, newPath, overwrite: false, cancellationToken);
+
+    /// <summary>Renames or moves a file or directory.</summary>
+    /// <param name="path">What to rename.</param>
+    /// <param name="newPath">The new path.</param>
+    /// <param name="overwrite">
+    /// Let the server replace what is at the new path; whether it does is its choice. When false the client looks first: FTP
+    /// cannot state the condition, so something made there in between, or hidden from this user, can still be replaced.
+    /// </param>
+    /// <param name="cancellationToken">Cancels.</param>
+    /// <exception cref="PathConflictException">Something is at the new path and was not to be replaced, or the server would not.</exception>
+    public Task RenameAsync(string path, string newPath, bool overwrite, CancellationToken cancellationToken = default)
     {
         FtpConnection.CheckArgument(path);
         FtpConnection.CheckArgument(newPath);
         return LockedAsync(
             async () =>
             {
-                FtpReply from = await _connection.CommandAsync("RNFR", path, cancellationToken).ConfigureAwait(false);
-                if (from.Code != 350)
+                if (!overwrite && await GetEntryCoreAsync(_connection, newPath, cancellationToken).ConfigureAwait(false) is not null)
                 {
-                    throw from.ToException("RNFR");
+                    throw new PathConflictException("Something is already at the new path.");
                 }
 
-                await _connection.ExpectAsync("RNTO", newPath, cancellationToken).ConfigureAwait(false);
-                return true;
+                await ExplainedAsync(
+                    _connection,
+                    Refused.RenameFrom,
+                    path,
+                    async () =>
+                    {
+                        FtpReply from = await _connection.CommandAsync("RNFR", path, cancellationToken).ConfigureAwait(false);
+                        return from.Code == 350 ? from : throw from.ToException("RNFR");
+                    },
+                    cancellationToken).ConfigureAwait(false);
+                return await ExplainedAsync(
+                    _connection,
+                    Refused.Create,
+                    newPath,
+                    () => _connection.ExpectAsync("RNTO", newPath, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
             },
             cancellationToken);
     }
@@ -123,7 +158,7 @@ public sealed partial class FtpClient : IAsyncDisposable
     /// <param name="cancellationToken">Cancels.</param>
     /// <exception cref="PermissionDeniedException">The name is not safe for a storage target.</exception>
     public Task<TransferResult> DownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
-        DownloadAsync(remotePath, TransferSink.ToStorage(target, TargetPath(remotePath, targetPath), _settings.KeepPartialDownloads), resume: false, cancellationToken);
+        DownloadAsync(remotePath, TransferSink.ToStorage(target, ClientPaths.Target(remotePath, targetPath), _settings.KeepPartialDownloads), resume: false, cancellationToken);
 
     /// <summary>
     /// Downloads a file into storage, in the directory the storage gives this client's user name (for example
@@ -162,7 +197,7 @@ public sealed partial class FtpClient : IAsyncDisposable
     /// cannot resume, it downloads the whole file.
     /// </summary>
     public Task<TransferResult> ResumeDownloadAsync(string remotePath, StorageLocation target, string? targetPath = null, CancellationToken cancellationToken = default) =>
-        DownloadAsync(remotePath, TransferSink.ToStorage(target, TargetPath(remotePath, targetPath), keepPartial: true), resume: true, cancellationToken);
+        DownloadAsync(remotePath, TransferSink.ToStorage(target, ClientPaths.Target(remotePath, targetPath), keepPartial: true), resume: true, cancellationToken);
 
     /// <summary>Like the storage location form, in the directory the storage gives this client's user name.</summary>
     public Task<TransferResult> ResumeDownloadAsync(string remotePath, Storage target, string? targetPath = null, CancellationToken cancellationToken = default) =>
@@ -241,17 +276,6 @@ public sealed partial class FtpClient : IAsyncDisposable
         }
     }
 
-    private static VirtualPath TargetPath(string remotePath, string? targetPath)
-    {
-        ArgumentNullException.ThrowIfNull(remotePath);
-        return targetPath is null
-            ? VirtualPath.Root.Append(remotePath[(remotePath.LastIndexOf('/') + 1)..])
-            : VirtualPath.ParseRelative(targetPath);
-    }
-
-    private static string Join(string directory, string name) =>
-        directory.Length == 0 ? name : directory[^1] == '/' ? directory + name : $"{directory}/{name}";
-
     private StorageLocation Locate(Storage storage)
     {
         ArgumentNullException.ThrowIfNull(storage);
@@ -271,14 +295,19 @@ public sealed partial class FtpClient : IAsyncDisposable
         }
     }
 
-    private Task<FtpReply> SimpleAsync(string verb, string path, CancellationToken cancellationToken)
+    private Task<FtpReply> SimpleAsync(string verb, Refused what, string path, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         FtpConnection.CheckArgument(path);
-        return LockedAsync(() => _connection.ExpectAsync(verb, path, cancellationToken), cancellationToken);
+        return LockedAsync(
+            () => ExplainedAsync(_connection, what, path, () => _connection.ExpectAsync(verb, path, cancellationToken), cancellationToken),
+            cancellationToken);
     }
 
-    private async Task<TransferResult> DownloadCoreAsync(FtpConnection connection, string remotePath, TransferSink sink, bool resume, CancellationToken cancellationToken)
+    private Task<TransferResult> DownloadCoreAsync(FtpConnection connection, string remotePath, TransferSink sink, bool resume, CancellationToken cancellationToken) =>
+        ExplainedAsync(connection, Refused.Download, remotePath, () => RetrieveAsync(connection, remotePath, sink, resume, cancellationToken), cancellationToken);
+
+    private async Task<TransferResult> RetrieveAsync(FtpConnection connection, string remotePath, TransferSink sink, bool resume, CancellationToken cancellationToken)
     {
         long? size = await connection.TrySizeAsync(remotePath, cancellationToken).ConfigureAwait(false);
         if (size > _settings.MaxFileBytes)
@@ -331,7 +360,10 @@ public sealed partial class FtpClient : IAsyncDisposable
         return new TransferResult(remotePath, received, offset) { Stored = stored };
     }
 
-    private async Task<TransferResult> UploadCoreAsync(FtpConnection connection, TransferSource source, string remotePath, bool resume, CancellationToken cancellationToken)
+    private Task<TransferResult> UploadCoreAsync(FtpConnection connection, TransferSource source, string remotePath, bool resume, CancellationToken cancellationToken) =>
+        ExplainedAsync(connection, Refused.Upload, remotePath, () => StoreAsync(connection, source, remotePath, resume, cancellationToken), cancellationToken);
+
+    private async Task<TransferResult> StoreAsync(FtpConnection connection, TransferSource source, string remotePath, bool resume, CancellationToken cancellationToken)
     {
         long? length = await source.GetLengthAsync(cancellationToken).ConfigureAwait(false);
         long offset = 0;
@@ -459,7 +491,7 @@ public sealed partial class FtpClient : IAsyncDisposable
             }
 
             entries.Add(entries.Count < _settings.MaxListingEntries
-                ? new RemoteEntry(name, Join(directory, name), kind, length, modified)
+                ? new RemoteEntry(name, ClientPaths.Join(directory, name), kind, length, modified)
                 : throw new LimitExceededException("The listing has too many entries."));
         }
 

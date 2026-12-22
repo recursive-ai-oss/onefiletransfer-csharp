@@ -406,30 +406,6 @@ public sealed class WebDavClientTests : IDisposable
         Assert.Equal([1, 2, 3, 4], stream.ToArray());
     }
 
-    // This library's server gives a strong entity tag, so a cut download carries on where it stopped.
-    [Fact]
-    public async Task ACancelledDownloadResumesAgainstThisLibrarysServer()
-    {
-        await using var rig = new WebDavRig(store: new LocalFileStore(Path.Join(_directory, "served")));
-        await using WebDavClient client = await ConnectAsync(rig);
-        byte[] content = [.. Enumerable.Range(0, 2_000_000).Select(i => (byte)(i * 11))];
-        await client.UploadAsync(new MemoryStream(content), "f");
-        using var cancel = new CancellationTokenSource();
-        var progress = new Cancelling(cancel);
-        await using WebDavClient watched = await ConnectAsync(rig, configure: s => s with { Progress = progress });
-        string local = Path.Join(_directory, "out");
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => watched.ResumeDownloadAsync("f", local, cancel.Token));
-        TransferResult resumed = await client.ResumeDownloadAsync("f", local);
-        Assert.InRange(resumed.StartOffset, 1, content.Length - 1);
-        Assert.Equal(content, await System.IO.File.ReadAllBytesAsync(local));
-        Assert.Equal([local], Directory.GetFiles(_directory));
-    }
-
-    private sealed class Cancelling(CancellationTokenSource cancel) : IProgress<TransferProgress>
-    {
-        public void Report(TransferProgress value) => cancel.Cancel();
-    }
-
     private static async Task<byte[]> ReadAsync(StorageLocation location, string name)
     {
         await using Stream stored = await location.Store.OpenReadAsync(location.Root.Append(name));
@@ -495,62 +471,30 @@ public sealed class WebDavClientTests : IDisposable
         Assert.Single(server.Requests);
     }
 
-    [Theory]
-    [InlineData("memory")]
-    [InlineData("local")]
-    public async Task EveryOperationWorksAgainstThisLibrarysServer(string kind)
+    // What only WebDAV has; the scenarios all clients share are in ClientScenarioTests.
+    [Fact]
+    public async Task NamesThatNeedEscapingCopiesAndUploadsThatDoNotOverwrite()
     {
-        await using var rig = new WebDavRig(store: kind == "local" ? new LocalFileStore(Path.Join(_directory, "served")) : null);
+        await using var rig = new WebDavRig();
         await using WebDavClient client = await ConnectAsync(rig);
-        byte[] content = [.. Enumerable.Range(0, 300_000).Select(i => (byte)(i * 7))];
         const string odd = "docs/a b #%?é;&+.txt";
         await client.CreateDirectoryAsync("docs");
-        await Assert.ThrowsAsync<PathConflictException>(() => client.CreateDirectoryAsync("docs"));
-        await Assert.ThrowsAsync<PathNotFoundException>(() => client.CreateDirectoryAsync("no/dir"));
-        Assert.Equal(content.Length, (await client.UploadAsync(new MemoryStream(content), odd)).Length);
+        await client.UploadAsync(new MemoryStream([1, 2, 3]), odd);
         RemoteEntry entry = Assert.Single(await client.ListAsync("docs"));
-        Assert.Equal((odd[5..], odd, (long?)content.Length, false), (entry.Name, entry.Path, entry.Length, entry.IsDirectory));
-        Assert.NotNull(entry.LastModified);
+        Assert.Equal((odd[5..], odd), (entry.Name, entry.Path));
         var back = new MemoryStream();
         await client.DownloadAsync(odd, back);
-        Assert.Equal(content, back.ToArray());
+        Assert.Equal([1, 2, 3], back.ToArray());
 
-        StorageLocation target = Target("memory");
-        TransferResult pulled = await client.DownloadAsync(odd, target, "in/a");
-        Assert.Equal((long)content.Length, pulled.Stored!.Length);
-        Assert.Equal(content.Length, (await client.UploadAsync(target, "in/a", "docs/up")).BytesTransferred);
-        Assert.Equal(0, (await client.ResumeUploadAsync(new MemoryStream(content), "docs/up")).BytesTransferred);
-        Assert.Equal(3, (await client.ResumeUploadAsync(new MemoryStream([1, 2, 3]), "docs/up")).BytesTransferred);
-
-        await Assert.ThrowsAsync<PathConflictException>(() => client.UploadAsync(TransferSource.FromStream(new MemoryStream([9])), "docs/up", resume: false, overwrite: false));
+        await Assert.ThrowsAsync<PathConflictException>(
+            () => client.UploadAsync(TransferSource.FromStream(new MemoryStream([9])), odd, resume: false, overwrite: false));
         await client.UploadAsync(TransferSource.FromStream(new MemoryStream([9])), "docs/new", resume: false, overwrite: false);
-
-        await Assert.ThrowsAsync<PathConflictException>(() => client.RenameAsync("docs/new", "docs/up"));
-        await Assert.ThrowsAsync<PathConflictException>(() => client.CopyAsync("docs/new", "docs/up"));
-        await client.CopyAsync("docs/new", "docs/up", overwrite: true);
-        await client.RenameAsync("docs/new", "docs/moved");
-        Assert.Null(await client.GetEntryAsync("docs/new"));
+        await Assert.ThrowsAsync<PathConflictException>(() => client.CopyAsync("docs/new", odd));
+        await client.CopyAsync("docs/new", odd, overwrite: true);
+        Assert.Equal(1, (await client.GetEntryAsync(odd))!.Length);
         await client.CopyAsync("docs", "copy");
-        Assert.Equal(3, (await client.ListAsync("copy")).Count);
-        await Assert.ThrowsAsync<PathConflictException>(() => client.RenameAsync("docs/moved", "copy", overwrite: true));
-
-        await Assert.ThrowsAsync<PathNotFoundException>(() => client.ListAsync("docs/moved"));
-        await Assert.ThrowsAsync<PathNotFoundException>(() => client.DownloadAsync("docs/none", new MemoryStream()));
-        await Assert.ThrowsAsync<PathConflictException>(() => client.DownloadAsync("docs", new MemoryStream()));
-        await Assert.ThrowsAsync<PathConflictException>(() => client.DeleteFileAsync("docs"));
-        await Assert.ThrowsAsync<PathConflictException>(() => client.DeleteDirectoryAsync("copy"));
-        await client.DeleteFileAsync("docs/moved");
-        await Assert.ThrowsAsync<PathNotFoundException>(() => client.DeleteFileAsync("docs/moved"));
-        await client.CreateDirectoryAsync("empty");
-        await client.DeleteDirectoryAsync("empty");
-
-        var both = new DirectoryTransferResult(2, 0, content.Length + 1, 0);
-        Assert.Equal(both, await client.DownloadDirectoryAsync("docs", target, "tree"));
-        Assert.Equal(both, await client.UploadDirectoryAsync(target, "tree", "again"));
-        string local = Path.Join(_directory, "down");
-        DirectoryTransferResult all = await client.DownloadDirectoryAsync("", local);
-        Assert.Equal(3, all.Directories);
-        Assert.Equal(all, await client.UploadDirectoryAsync(local, "everything"));
+        Assert.Equal(2, (await client.ListAsync("copy")).Count);
+        await Assert.ThrowsAsync<PathConflictException>(() => client.RenameAsync("docs/new", "copy", overwrite: true));
     }
 
     [Fact]

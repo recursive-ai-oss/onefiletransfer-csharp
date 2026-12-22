@@ -36,6 +36,8 @@ internal sealed record FtpReply(int Code, IReadOnlyList<string> Lines)
             430 or 530 or 532 => new AuthenticationFailedException(message) { ReplyCode = Code },
             451 => new RemoteStorageException(message) { ReplyCode = Code },
             452 or 552 => new QuotaExceededException(message) { ReplyCode = Code },
+            // RFC 959 appendix II: the directory already exists.
+            521 when verb == "MKD" => new PathConflictException(message) { ReplyCode = Code },
             550 => new PathNotFoundException(message) { ReplyCode = Code },
             553 => new PermissionDeniedException(message) { ReplyCode = Code },
             500 or 501 or 502 or 504 => new OperationNotSupportedException(message) { ReplyCode = Code },

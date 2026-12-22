@@ -7,6 +7,12 @@ everything below it (RFC 4918). Its local side is the one every client in this l
 (`RecursiveAI.OneFileTransfer.Clients`): a stream, a local file or a storage target, with the same method names, commit
 rules and results as the [FTP client](ftp-client.md) and the [SFTP client](sftp.md).
 
+The three agree on errors (missing is path not found, already there or of the wrong kind is path conflict, refused is
+permission denied), replace files on upload and download, and do not replace on rename unless asked. Recursive transfers
+read the whole tree first, skip links, stop starting files after a failure and have the same limits. A resumed upload sends
+nothing if the server already has all of it (SFTP still sends the empty write that publishes it) and everything if the
+server's file is longer than the source.
+
 Where it differs:
 
 | | WebDAV client |

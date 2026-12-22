@@ -170,7 +170,7 @@ public sealed partial class WebDavClient : IAsyncDisposable
                 throw new LimitExceededException("The listing has too many entries.");
             }
 
-            entries.Add(new RemoteEntry(name, Join(directory, name), resource.Kind, resource.Length, resource.Modified));
+            entries.Add(new RemoteEntry(name, ClientPaths.Join(directory, name), resource.Kind, resource.Length, resource.Modified));
         }
 
         return self ? entries : throw new TransferProtocolException("The server's listing does not describe the directory.");
@@ -645,7 +645,4 @@ public sealed partial class WebDavClient : IAsyncDisposable
             _ => new TransferProtocolException(message) { ReplyCode = status },
         };
     }
-
-    private static string Join(string directory, string name) =>
-        directory.Length == 0 ? name : directory[^1] == '/' ? directory + name : $"{directory}/{name}";
 }
