@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Speed comparison with other libraries. It is left out of the solution, so that building and testing the library
+       never restores them. See ../README.md. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>$(LibName).Bench</AssemblyName>
+    <RootNamespace>$(LibName).Bench</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <!-- One of the libraries compared names a culture as it starts, which invariant globalization refuses. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <!-- The SFTP groups need OneSsh, like the SFTP package over SSH. -->
+  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
+    <DefineConstants>$(DefineConstants);SFTP_SSH</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
+    <Compile Remove="Sftp*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="FubarDev.FtpServer" />
+    <PackageReference Include="FubarDev.FtpServer.FileSystem.DotNet" />
+    <PackageReference Include="FubarDev.WebDavServer.AspNetCore" />
+    <PackageReference Include="FubarDev.WebDavServer.FileSystem.DotNet" />
+    <PackageReference Include="FubarDev.WebDavServer.Locking.InMemory" />
+    <PackageReference Include="FubarDev.WebDavServer.Props.Store.InMemory" />
+    <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="SSH.NET" Condition="'$(IncludeSftp)' == 'true'" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/OneFileTransfer/OneFileTransfer.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.Ftp/OneFileTransfer.Ftp.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.WebDav/OneFileTransfer.WebDav.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.S3/OneFileTransfer.S3.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.Sftp/OneFileTransfer.Sftp.csproj" />
+  </ItemGroup>
+
+</Project>
