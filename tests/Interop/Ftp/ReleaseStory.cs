@@ -69,7 +69,9 @@ internal static class ReleaseStory
             await WaitUntilListeningAsync(minioServer, minioPort);
             var endpoint = new Uri($"http://127.0.0.1:{minioPort}");
             string[] signed = ["-q", "-sS", "--fail", "--aws-sigv4", "aws:amz:us-east-1:s3", "--user", $"{AccessKey}:{SecretKey}"];
-            if ((await RunAsync(curl, work, [.. signed, "-X", "PUT", $"{endpoint}{Bucket}"])).Code != 0)
+
+            // MinIO listens before it is ready, and answers 503 until then.
+            if ((await RunAsync(curl, work, [.. signed, "--retry", "20", "--retry-delay", "1", "-X", "PUT", $"{endpoint}{Bucket}"])).Code != 0)
             {
                 Console.Error.WriteLine("the bucket could not be made");
                 return 1;

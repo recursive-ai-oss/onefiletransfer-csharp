@@ -237,6 +237,25 @@ await using (WebDavServer dav = WebDavServer.Start(new WebDavServerSettings { Ho
     var found = await Dav("PROPFIND", "/dav.txt");
     Require(found.Status == 207 && found.Body.Contains(">kept<") && found.Body.Contains("activelock"), "webdav propfind");
     Require((await Dav("GET", "/dav.txt")).Body == "over dav", "webdav get");
+
+    // The WebDAV client against the same server: a directory, both directions through storage, a lock and a listing.
+    await using WebDavClient davClient = await WebDavClient.ConnectAsync(new WebDavClientSettings
+    {
+        Url = new Uri($"https://localhost:{dav.LocalEndPoint.Port}/"),
+        UserName = "alice",
+        Password = "smoke-test",
+        AcceptAnyCertificate = true, // the certificate above names no host
+    });
+    await davClient.CreateDirectoryAsync("client");
+    await davClient.UploadAsync(new MemoryStream([1, 2, 3]), "client/a b");
+    var local = Storage.Memory().Resolve("smoke");
+    await davClient.DownloadAsync("client/a b", local, "copy");
+    WebDavLock davLock = await davClient.LockAsync("client");
+    await davClient.UploadAsync(local, "copy", "client/again");
+    await davClient.UnlockAsync(davLock);
+    var fetched = new MemoryStream();
+    await davClient.DownloadAsync("client/again", fetched);
+    Require(fetched.ToArray() is [1, 2, 3] && (await davClient.ListAsync("client")).Count == 2, "webdav client");
 }
 
 // The S3 server, driven over loopback by the library's own client: single and multipart uploads, listing and download.
