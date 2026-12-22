@@ -375,6 +375,34 @@ public class FtpServerTests
     }
 
     [Fact]
+    public async Task ADownloadAfterSizeGaveAKeptUploadsShorterLengthIsRefused()
+    {
+        await using var server = new FtpRig();
+        await server.Rig.SeedAsync("alice/f", "the old content");
+        using FtpProbe ftp = await server.LoginAsync();
+        (TcpClient socket, Stream stream) = await ftp.BeginTransferAsync("STOR f");
+        using (socket)
+        {
+            await stream.WriteAsync("new"u8.ToArray());
+            socket.Client.Shutdown(SocketShutdown.Send);
+            await ftp.ExpectAsync(null, 426);
+        }
+
+        // Without having asked for the size, the committed file is served whole.
+        Assert.Equal("the old content", await ftp.DownloadAsync("RETR f"));
+        Assert.Contains("213 3", await ftp.ExpectAsync("SIZE f", 213), StringComparison.Ordinal);
+        await ftp.PassivePortAsync();
+        await ftp.ExpectAsync("RETR f", 450);
+        await ftp.UploadAsync("APPE f", " content");
+        Assert.Equal("new content", await ftp.DownloadAsync("RETR f"));
+
+        // A user who cannot write is never told of kept uploads.
+        server.Rig.Permissions = Permissions.ReadOnly;
+        using FtpProbe reader = await server.LoginAsync();
+        Assert.Contains("213 11", await reader.ExpectAsync("SIZE f", 213), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AbortStopsAnUploadWithoutPublishingIt()
     {
         await using var server = new FtpRig();

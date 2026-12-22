@@ -47,6 +47,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
     private DataChannel? _data;
     private long _restart;
     private VirtualPath? _renameFrom;
+    private VirtualPath? _shortSize;
     private MlsdFacts _facts = MlsdFacts.All;
     private Task<CommandLine>? _pending;
     private bool _closing;

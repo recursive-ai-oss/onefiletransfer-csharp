@@ -67,7 +67,8 @@ An upload that is cut off is kept for resume where the storage target can, and d
 
 ### Resume
 
-- While an upload is kept, `SIZE` reports **its** length, even when an older file has the same name. A client that asks for the size and carries on from there then produces the right file. `RETR`, `MLSD` and `MLST` still show the committed file.
+- While an upload is kept, `SIZE` reports **its** length, even when an older file has the same name. A client that asks for the size and carries on from there then produces the right file. `MLSD` and `MLST` still show the committed file.
+  - The cost: a downloading client also asks for the size, and curl stops at that many bytes and reports success. So after `SIZE` has given a length shorter than the file, `RETR` of it on the same connection gets 450 until the kept upload is finished or dropped (lftp, which would have coped, is refused too: the server cannot tell them apart). Only users with the Write permission are told of kept uploads, so read-only users are not affected.
 - `APPE` continues a kept upload; so does `REST n` then `STOR` when `n` is its length.
 - Any other `STOR` to the same name, or deleting the file, drops the kept upload. `REST n` with a smaller `n` restarts from the committed file if that holds `n` bytes; a position that neither has gets 550 and changes nothing.
 - Without a kept upload, `APPE` appends to the file and `REST n` then `STOR` keeps its first `n` bytes. `REST n` then `RETR` sends from byte `n`.

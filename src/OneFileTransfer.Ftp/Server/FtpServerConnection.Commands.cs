@@ -207,6 +207,9 @@ internal sealed partial class FtpServerConnection
             throw new PathNotFoundException();
         }
 
+        // Remembered for RETR: a client may believe this is how much there is to download.
+        _shortSize = entry is { } committed && size < committed.Length ? path : null;
+
         await ReplyAsync(213, size.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
     }
 
@@ -557,12 +560,20 @@ internal sealed partial class FtpServerConnection
 
         using (channel)
         {
-            FileDownload download = await session.OpenDownloadAsync(Resolve(session, argument), _abort).ConfigureAwait(false);
+            VirtualPath path = Resolve(session, argument);
+            FileDownload download = await session.OpenDownloadAsync(path, _abort).ConfigureAwait(false);
             await using (download.ConfigureAwait(false))
             {
                 if (offset > download.Entry.Length)
                 {
                     await ReplyAsync(550, "The restart position is beyond the end of the file.").ConfigureAwait(false);
+                    return;
+                }
+
+                // curl, for one, stops reading at the length SIZE gave and calls that success. Fail loudly instead.
+                if (path == _shortSize && await session.GetResumeLengthAsync(path, _abort).ConfigureAwait(false) is { } kept && kept < download.Entry.Length)
+                {
+                    await ReplyAsync(450, "An upload of this file is waiting to be resumed; SIZE gave its length, not the file's.").ConfigureAwait(false);
                     return;
                 }
 
