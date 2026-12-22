@@ -32,7 +32,8 @@ internal sealed class DavLock
 
     public required bool Infinite { get; init; }
 
-    public required XElement? Owner { get; init; }
+    /// <summary>The owner element as sent, kept as text so that its memory follows its length.</summary>
+    public required string? Owner { get; init; }
 
     public TimeSpan Timeout { get; set; }
 

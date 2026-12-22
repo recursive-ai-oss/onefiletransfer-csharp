@@ -46,6 +46,16 @@ public record WebDavSettings
     /// <summary>Locks held at once over all users; 10 000.</summary>
     public int MaxLocks { get; init; } = 10_000;
 
+    /// <summary>
+    /// Memory one user's client-set properties may take, in bytes as counted by the server (text as UTF-16 plus a fixed cost
+    /// per property and resource); 4 MiB. A <c>PROPPATCH</c> that does not fit gets 507, except that a user's oldest
+    /// resources holding only the Windows client's file times and attributes are forgotten to make room.
+    /// </summary>
+    public long MaxPropertyBytesPerUser { get; init; } = 4 * 1024 * 1024;
+
+    /// <summary>The same over all users; 64 MiB. A user is never made to forget properties for another.</summary>
+    public long MaxPropertyBytes { get; init; } = 64 * 1024 * 1024;
+
     /// <summary>The clock locks expire by.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 }

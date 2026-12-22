@@ -46,6 +46,7 @@ The session checks each operation. `COPY` needs read and write, `MOVE` write and
 - **A lock binds WebDAV clients of the same handler only.** Another protocol, the application, or a second server over the
   same files can change a locked file. A client that sends the entity tag in `If` notices.
 - A token works only for the user who took the lock. Another user with the token gets 423 on a change and 403 on `UNLOCK`.
+- A lock's `owner` element is at most 4096 characters.
 - A lock lasts at most `MaxLockTimeout` (1 hour), also when a client asks for longer or forever. `MaxLocksPerUser` (1000) and
   `MaxLocks` (10 000) bound them; beyond them `LOCK` gets 507.
 - While a change is being made (an upload in progress, say), another user cannot take a lock over it: 423.
@@ -63,9 +64,20 @@ Live: `resourcetype`, `displayname`, `getlastmodified`, `getetag`, `getcontentle
 
 Properties in the `DAV:` namespace cannot be set. **Others are kept in memory**, so that the Windows and Office clients,
 which set file times and attributes after saving, succeed without the server claiming what it drops. They follow `COPY`,
-`MOVE` and `DELETE` made through WebDAV and are lost on restart. At most 32 per resource and 4096 characters each (507
-beyond); at most 10 000 resources per user and 100 000 in all, the oldest forgotten first. `Win32LastModifiedTime` is also
-set on the file where the storage target can set times.
+`MOVE` and `DELETE` made through WebDAV and are lost on restart. `Win32LastModifiedTime` is also set on the file where the
+storage target can set times.
+
+What they may take is bounded:
+
+- At most 32 properties per resource and 4096 characters each (507 beyond).
+- `MaxPropertyBytesPerUser` (4 MiB) for one user and `MaxPropertyBytes` (64 MiB) over all. The server counts text as
+  UTF-16 plus a fixed cost per property and per resource. A `PROPPATCH` that does not fit changes nothing: every property
+  in it gets status 507 in the 207 reply.
+- One exception, because the Windows client sets these on every file it copies: resources holding only properties in the
+  `urn:schemas-microsoft-com:` namespace are forgotten, oldest first, when their own user needs the room. No user loses
+  properties for another, so enough users at their budgets fill the total and others then get 507.
+- A copy counts against the user who makes it; a moved resource stays with its holder. What no longer fits is not
+  carried along; the `COPY` or `MOVE` itself still succeeds.
 
 ## Events
 

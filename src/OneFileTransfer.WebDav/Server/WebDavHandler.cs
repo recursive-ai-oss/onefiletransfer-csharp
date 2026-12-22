@@ -18,14 +18,12 @@ public sealed partial class WebDavHandler
     internal const string Protocol = "webdav";
 
     private const string Allow = "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, COPY, MOVE, PROPFIND, PROPPATCH, LOCK, UNLOCK";
-    private const int MaxPropertyResourcesPerUser = 10_000;
-    private const int MaxPropertyResources = 100_000;
 
     private readonly WebDavSettings _settings;
     private readonly string _pathBase;
     private readonly HttpBasicAuthentication _basic;
     private readonly LockManager _locks;
-    private readonly DeadProperties _properties = new(MaxPropertyResourcesPerUser, MaxPropertyResources);
+    private readonly DeadProperties _properties;
 
     /// <summary>Creates a handler.</summary>
     /// <exception cref="ArgumentException">A setting is out of range.</exception>
@@ -49,6 +47,9 @@ public sealed partial class WebDavHandler
             CredentialCacheLifetime = settings.CredentialCacheLifetime,
         };
         _locks = new LockManager(settings.TimeProvider, settings.MaxLocksPerUser, settings.MaxLocks);
+        ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxPropertyBytesPerUser);
+        ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxPropertyBytes);
+        _properties = new DeadProperties(settings.MaxPropertyBytesPerUser, settings.MaxPropertyBytes);
     }
 
     /// <summary>Forgets remembered passwords, so that the next request of each user asks the provider.</summary>

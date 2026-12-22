@@ -333,7 +333,7 @@ public sealed partial class WebDavHandler
                 await session.CopyAsync(source, destination, overwrite: to is not null && !replaceTree, aborted).ConfigureAwait(false);
             }
 
-            _properties.Copy(request.Store, storeSource, storeDestination, move);
+            _properties.Copy(request.Store, storeSource, storeDestination, request.Principal, move);
             _locks.Written(request.Store, storeDestination);
         }
 

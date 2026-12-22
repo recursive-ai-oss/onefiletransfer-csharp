@@ -57,7 +57,7 @@ public sealed partial class WebDavHandler
                 Principal = request.Principal,
                 Exclusive = scope.Name == Dav.Ns + "exclusive",
                 Infinite = infinite,
-                Owner = owner is null ? null : new XElement(owner),
+                Owner = owner?.ToString(SaveOptions.DisableFormatting),
                 Timeout = timeout,
                 Placeholder = placeholder,
             };
@@ -114,7 +114,7 @@ public sealed partial class WebDavHandler
             new XElement(Dav.Ns + "locktype", new XElement(Dav.Ns + "write")),
             new XElement(Dav.Ns + "lockscope", new XElement(Dav.Ns + (held.Exclusive ? "exclusive" : "shared"))),
             new XElement(Dav.Ns + "depth", held.Infinite ? "infinity" : "0"),
-            held.Owner,
+            held.Owner is null ? null : XElement.Parse(held.Owner, LoadOptions.PreserveWhitespace),
             new XElement(Dav.Ns + "timeout", string.Create(CultureInfo.InvariantCulture, $"Second-{left}")),
             new XElement(Dav.Ns + "locktoken", new XElement(Dav.Ns + "href", held.Token)),
             new XElement(Dav.Ns + "lockroot", new XElement(Dav.Ns + "href", Href(path, collection: false))));
