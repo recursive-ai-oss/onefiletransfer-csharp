@@ -93,21 +93,42 @@ public sealed class UploadEvent : TransferEvent
         User.Store.OpenReadAsync(User.Root.Combine(Path), ByteRange.All, cancellationToken);
 }
 
-/// <summary>A completed download.</summary>
+/// <summary>
+/// A completed download: one for each response the protocol reports as delivered. A client that fetches a file in ranges, or
+/// resumes, raises one for each, and <see cref="IsWholeFile"/> tells them from a download of the whole file.
+/// </summary>
 public sealed class DownloadEvent : TransferEvent
 {
-    internal DownloadEvent(User user, TransferConnection connection, FileEntry entry, long bytes)
+    internal DownloadEvent(User user, TransferConnection connection, FileEntry entry, long bytes, ByteRange range, bool isWholeFile)
         : base(user, connection)
     {
         Entry = entry;
         BytesRead = bytes;
+        Range = range;
+        IsWholeFile = isWholeFile;
     }
 
     /// <summary>The file, with its path relative to the user's root.</summary>
     public FileEntry Entry { get; }
 
-    /// <summary>The bytes read from the store for the peer, which for a ranged download is less than the file.</summary>
+    /// <summary>
+    /// The bytes read from the store for the peer, which for a ranged download is less than the file, and which counts a part
+    /// read twice both times.
+    /// </summary>
     public long BytesRead { get; }
+
+    /// <summary>
+    /// The part of the file that was read for the peer, from the first byte to the last, with <see cref="ByteRange.Length"/>
+    /// always set. An SFTP client reads at any offset, so there may be gaps inside it. When nothing was read the length is 0.
+    /// </summary>
+    public ByteRange Range { get; }
+
+    /// <summary>
+    /// True when every byte of the file, as long as <see cref="Entry"/> says it is, was read for the peer. False for a range,
+    /// for a resumed download, and for a download read in so many scattered pieces (over 4096) that they were not all kept track
+    /// of. It says nothing about what the peer did with the bytes.
+    /// </summary>
+    public bool IsWholeFile { get; }
 }
 
 /// <summary>A deletion.</summary>

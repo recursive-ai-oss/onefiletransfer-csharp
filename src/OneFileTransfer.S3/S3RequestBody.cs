@@ -131,6 +131,9 @@ internal sealed class S3RequestBody : Stream
     // Set once the whole body has been read and checked.
     public byte[] Md5 { get; private set; } = [];
 
+    // The header name of the checksum this body is checked against, in a header field or a trailer; null when there is none.
+    public string? ChecksumName => _checksumName;
+
     // The checksum the client asked for, computed here: header name and base64 value.
     public (string Name, string Value)? VerifiedChecksum { get; private set; }
 

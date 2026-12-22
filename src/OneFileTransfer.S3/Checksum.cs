@@ -21,6 +21,78 @@ internal abstract class Checksum : IDisposable
         _ => null,
     };
 
+    // The algorithm's name as it ends the header field names, such as "crc32c".
+    public static readonly string[] Algorithms = ["crc32", "crc32c", "crc64nvme", "sha1", "sha256"];
+
+    // The checksum of two pieces joined, from the checksum of each and the length of the second. Only the CRCs can do this, and
+    // only they have full-object checksums for a multipart upload (User Guide, "Full object and composite checksum types").
+    public static byte[]? Combine(string algorithm, byte[] first, byte[] second, long secondLength)
+    {
+        (ulong polynomial, int width) = algorithm switch
+        {
+            "crc32" => (0xEDB88320UL, 32),
+            "crc32c" => (0x82F63B78UL, 32),
+            "crc64nvme" => (0x9A6C9329AC4BC9B5UL, 64),
+            _ => (0UL, 0),
+        };
+        if (width == 0)
+        {
+            return null;
+        }
+
+        // A CRC is a remainder of polynomial division over GF(2). Appending n bytes to the first piece multiplies its remainder
+        // by x^(8n); with the same value going in and coming out inverted, the inversions cancel. Coefficients are reflected:
+        // the highest bit is x^0.
+        ulong one = 1UL << (width - 1);
+        ulong power = one >> 8;
+        ulong shift = one;
+        for (long left = secondLength; left > 0; left >>= 1)
+        {
+            if ((left & 1) != 0)
+            {
+                shift = Multiply(shift, power);
+            }
+
+            power = Multiply(power, power);
+        }
+
+        ulong value = Multiply(shift, Value(first)) ^ Value(second);
+        byte[] result = new byte[width / 8];
+        for (int i = result.Length - 1; i >= 0; i--, value >>= 8)
+        {
+            result[i] = (byte)value;
+        }
+
+        return result;
+
+        static ulong Value(byte[] bytes)
+        {
+            ulong value = 0;
+            foreach (byte b in bytes)
+            {
+                value = (value << 8) | b;
+            }
+
+            return value;
+        }
+
+        ulong Multiply(ulong a, ulong b)
+        {
+            ulong product = 0;
+            for (ulong bit = 1UL << (width - 1); bit != 0; bit >>= 1)
+            {
+                if ((a & bit) != 0)
+                {
+                    product ^= b;
+                }
+
+                b = (b & 1) != 0 ? (b >> 1) ^ polynomial : b >> 1;
+            }
+
+            return product;
+        }
+    }
+
     public abstract void Append(ReadOnlySpan<byte> data);
 
     public abstract byte[] Finish();

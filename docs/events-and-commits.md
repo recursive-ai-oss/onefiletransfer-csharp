@@ -25,6 +25,22 @@ Runs once the content is complete and before it is visible, and can read it. Ret
 | rename | once, however the target performs it |
 | login | per session; not per request on HTTP protocols |
 
+A download event is raised for each response delivered, not for each file: a client that fetches a large file in ranges, or
+resumes one, raises several. Each says which part was read for the peer (`Range`, the span from the first byte to the last),
+whether that was every byte of the file (`IsWholeFile`), and how many bytes were read (`BytesRead`).
+
+| Protocol | The event covers |
+|---|---|
+| FTP | what one `RETR` sent; after `REST`, the rest of the file |
+| S3, WebDAV | what one `GET` sent; with a `Range` field, that range. `HEAD` raises nothing |
+| SFTP | what was read through one handle, raised when it is closed, and only if the last byte of the file was among it |
+
+An SFTP client reads at any offset, in any order, so `IsWholeFile` means that every byte was asked for at least once, however
+the reads were ordered, and `Range` may have gaps inside it. A client that splits a file over several handles raises the event
+only for the one that reached the end, which is not the whole file. A handle tracks up to 4096 separate pieces; past that the
+download is not reported as whole. Data the server copies from an open handle for a `copy-data` request is counted like data
+sent.
+
 A copy raises no event. Handlers are awaited before the peer gets its reply. A handler that fails does not undo or fail the action; the error is reported to the application.
 
 ## Audit

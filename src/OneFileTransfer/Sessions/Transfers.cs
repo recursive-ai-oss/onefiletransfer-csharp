@@ -395,6 +395,7 @@ public sealed class FileDownload : IAsyncDisposable
     private readonly TransferSession _session;
     private long _bytes;
     private int _ended;
+    private readonly SentRanges _sent = new();
 
     internal FileDownload(TransferSession session, FileEntry entry)
     {
@@ -416,7 +417,8 @@ public sealed class FileDownload : IAsyncDisposable
             () => _session.User.Store.OpenReadAsync(_session.User.Root.Combine(Entry.Path), range, cancellationToken),
             AuditAction.Download,
             Entry.Path).ConfigureAwait(false);
-        return new CountingStream(content, this);
+        _sent.Opened(range.Offset);
+        return new CountingStream(content, this, range.Offset);
     }
 
     /// <summary>Records the download as delivered and raises the download event.</summary>
@@ -430,7 +432,9 @@ public sealed class FileDownload : IAsyncDisposable
         _session.Untrack(this);
         long bytes = Interlocked.Read(ref _bytes);
         _session.Audit(AuditAction.Download, AuditOutcome.Succeeded, Entry.Path, bytes: bytes);
-        await _session.Host.NotifyAsync(_session.Host.Events.OnDownload, new DownloadEvent(_session.User, _session.Connection, Entry, bytes)).ConfigureAwait(false);
+        (ByteRange range, bool whole) = _sent.Summarize(Entry.Length);
+        await _session.Host.NotifyAsync(_session.Host.Events.OnDownload, new DownloadEvent(_session.User, _session.Connection, Entry, bytes, range, whole))
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -445,8 +449,11 @@ public sealed class FileDownload : IAsyncDisposable
         return default;
     }
 
-    private sealed class CountingStream(Stream inner, FileDownload download) : Stream
+    private sealed class CountingStream(Stream inner, FileDownload download, long offset) : Stream
     {
+        // Where in the file the next read starts.
+        private long _at = offset;
+
         public override bool CanRead => inner.CanRead;
 
         public override bool CanSeek => inner.CanSeek;
@@ -458,7 +465,12 @@ public sealed class FileDownload : IAsyncDisposable
         public override long Position
         {
             get => inner.Position;
-            set => inner.Position = value;
+            set
+            {
+                long before = inner.Position;
+                inner.Position = value;
+                _at += inner.Position - before;
+            }
         }
 
         public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
@@ -490,7 +502,13 @@ public sealed class FileDownload : IAsyncDisposable
             }
         }
 
-        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            long before = inner.Position;
+            long after = inner.Seek(offset, origin);
+            _at += after - before;
+            return after;
+        }
 
         public override void Flush()
         {
@@ -519,7 +537,104 @@ public sealed class FileDownload : IAsyncDisposable
         private int Count(int read)
         {
             Interlocked.Add(ref download._bytes, read);
+            download._sent.Add(_at, read);
+            _at += read;
             return read;
+        }
+    }
+}
+
+// Which bytes of a file a download has read for the peer: the union of the ranges, so that re-reading a part does not make
+// it look like more of the file.
+internal sealed class SentRanges
+{
+    // A peer that reads scattered pieces cannot make this grow without bound. Past it, the file is not known to be whole.
+    internal const int MaxPieces = 4096;
+
+    private readonly List<(long Start, long End)> _pieces = [];
+    private long _first = long.MaxValue;
+    private long _end;
+    private long _openedAt;
+    private bool _opened;
+    private bool _lost;
+
+    public void Opened(long offset)
+    {
+        lock (_pieces)
+        {
+            if (!_opened)
+            {
+                _openedAt = offset;
+                _opened = true;
+            }
+        }
+    }
+
+    public void Add(long start, int count)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        long end = start + count;
+        lock (_pieces)
+        {
+            _first = Math.Min(_first, start);
+            _end = Math.Max(_end, end);
+
+            // The first piece that reaches this one; reads in order find it at the end of the list.
+            int low = 0;
+            int high = _pieces.Count;
+            while (low < high)
+            {
+                int middle = (low + high) >> 1;
+                if (_pieces[middle].End < start)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            int next = low;
+            while (next < _pieces.Count && _pieces[next].Start <= end)
+            {
+                start = Math.Min(start, _pieces[next].Start);
+                end = Math.Max(end, _pieces[next].End);
+                next++;
+            }
+
+            if (next > low)
+            {
+                _pieces[low] = (start, end);
+                _pieces.RemoveRange(low + 1, next - low - 1);
+            }
+            else if (_pieces.Count < MaxPieces)
+            {
+                _pieces.Insert(low, (start, end));
+            }
+            else
+            {
+                _lost = true;
+            }
+        }
+    }
+
+    // The span from the first byte read to the last, and whether every byte of a file of this length was read.
+    public (ByteRange Range, bool Whole) Summarize(long length)
+    {
+        lock (_pieces)
+        {
+            if (_end == 0)
+            {
+                return (new ByteRange(_openedAt, 0), length == 0);
+            }
+
+            bool whole = length == 0 || (!_lost && _pieces is [(0, var covered), ..] && covered >= length);
+            return (new ByteRange(_first, _end - _first), whole);
         }
     }
 }

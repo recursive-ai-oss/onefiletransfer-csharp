@@ -7,10 +7,8 @@ namespace RecursiveAI.OneFileTransfer.S3;
 
 public sealed partial class S3RequestHandler
 {
-    private const int MaxRememberedUploads = 10_000;
-
-    // The client's modification time for uploads in progress: it arrives when one is created and applies when it completes.
-    private readonly Dictionary<string, string> _uploadTimes = new(StringComparer.Ordinal);
+    // The client's modification time arrives when an upload is created and applies when it completes; so do the checksums.
+    private readonly MultipartUploads _uploads = new();
 
     private static string UploadId(S3Request request) =>
         request.Query.Get("uploadId") is { Length: > 0 and <= 1024 } id ? id : throw S3Error.NoSuchUpload();
@@ -44,20 +42,20 @@ public sealed partial class S3RequestHandler
             throw S3Error.InvalidArgument("A key ending in a slash can only name an empty directory.");
         }
 
+        (string? algorithm, string? type) = MultipartChecksums.Declared(request.Exchange.RequestHeaders);
         (string? contentType, Dictionary<string, string>? metadata) = ReadProperties(request);
         var options = new UploadOptions { CreateParents = true, ContentType = contentType, Metadata = metadata };
         string id = await request.Session.CreateMultipartUploadAsync(path, options, request.Aborted).ConfigureAwait(false);
-        if (metadata is not null && metadata.TryGetValue("mtime", out string? time) && time.Length <= MaxModificationTimeLength)
+        string? time = metadata?.GetValueOrDefault("mtime") is { Length: <= MaxModificationTimeLength } kept ? kept : null;
+        _uploads.Create(id, request.Session.User.Name, algorithm, type, time);
+        if (algorithm is not null)
         {
-            lock (_uploadTimes)
-            {
-                if (_uploadTimes.Count >= MaxRememberedUploads)
-                {
-                    _uploadTimes.Clear();
-                }
+            request.Exchange.ResponseHeaders[Checksum.HeaderPrefix + "algorithm"] = algorithm.ToUpperInvariant();
+        }
 
-                _uploadTimes[id] = time;
-            }
+        if (type is not null)
+        {
+            request.Exchange.ResponseHeaders[Checksum.HeaderPrefix + "type"] = type;
         }
 
         await ReplyAsync(request.Exchange, S3Xml.Write("InitiateMultipartUploadResult", writer =>
@@ -80,16 +78,33 @@ public sealed partial class S3RequestHandler
         }
 
         using S3RequestBody body = request.OpenBody();
+
+        // The upload's algorithm is computed besides the one this part is checked against, which the body computes itself.
+        string? own = body.ChecksumName?[Checksum.HeaderPrefix.Length..];
+        string? also = _uploads.AlgorithmOf(id) ?? (own is null ? MultipartChecksums.DefaultAlgorithm : null);
+        using var hasher = new PartHasher(also is null || also == own ? [] : [also]);
+        using var content = new HashingStream(body, hasher);
         UploadPart part;
         try
         {
-            part = await InUploadAsync(() => request.Session.UploadPartAsync(path, id, number, body, request.Aborted).AsTask())
+            part = await InUploadAsync(() => request.Session.UploadPartAsync(path, id, number, content, request.Aborted).AsTask())
                 .ConfigureAwait(false);
             await body.FinishAsync(request.Aborted).ConfigureAwait(false);
         }
         catch (Exception) when (body.Failure is not null)
         {
             throw body.Failure;
+        }
+
+        if (hasher.Length == body.Length)
+        {
+            Dictionary<string, byte[]> digests = hasher.Finish();
+            if (body.VerifiedChecksum is var (_, value))
+            {
+                digests[own!] = Convert.FromBase64String(value);
+            }
+
+            _uploads.Record(id, request.Session.User.Name, part, digests);
         }
 
         request.Exchange.ResponseHeaders["ETag"] = "\"" + part.ETag.Trim('"') + "\"";
@@ -123,17 +138,31 @@ public sealed partial class S3RequestHandler
             range = new ByteRange(first, last - first + 1);
         }
 
-        UploadPart part = await InUploadAsync(() => request.Session.CopyPartAsync(source, range, path, id, number, request.Aborted).AsTask())
-            .ConfigureAwait(false);
+        string? declared = _uploads.AlgorithmOf(id);
+        string algorithm = declared ?? MultipartChecksums.DefaultAlgorithm;
+        using var hasher = new PartHasher([algorithm]);
+        UploadPart part = await InUploadAsync(
+            () => request.Session.CopyPartAsync(source, range, path, id, number, hasher.Append, request.Aborted).AsTask()).ConfigureAwait(false);
+        Dictionary<string, byte[]> digests = hasher.Finish();
+        if (hasher.Length == part.Length)
+        {
+            _uploads.Record(id, request.Session.User.Name, part, digests);
+        }
+
         await ReplyAsync(request.Exchange, S3Xml.Write("CopyPartResult", writer =>
         {
             writer.Element("LastModified", _settings.TimeProvider.GetUtcNow());
             writer.Element("ETag", "\"" + part.ETag.Trim('"') + "\"");
+            if (declared is not null)
+            {
+                writer.Element(MultipartChecksums.XmlName(declared), Convert.ToBase64String(digests[declared]));
+            }
         })).ConfigureAwait(false);
     }
 
     // The listed parts as the store holds them; a client may quote a tag or not.
-    private static List<UploadPart> Chosen(S3Xml.XmlNode document, IReadOnlyList<UploadPart> stored)
+    // A checksum listed with a part is held against the one taken when the part arrived, where that is still known.
+    private static List<UploadPart> Chosen(S3Xml.XmlNode document, IReadOnlyList<UploadPart> stored, PendingChecksums known)
     {
         Dictionary<int, UploadPart> byNumber = stored.ToDictionary(static p => p.Number);
         List<UploadPart> chosen = [];
@@ -155,9 +184,22 @@ public sealed partial class S3RequestHandler
                 throw S3Error.Of("InvalidPartOrder", 400, "The list of parts was not in ascending order.");
             }
 
-            chosen.Add(byNumber.TryGetValue(number, out UploadPart part) && part.ETag.Trim('"') == tag.Trim().Trim('"')
-                ? part
-                : throw InvalidPart());
+            if (!byNumber.TryGetValue(number, out UploadPart part) || part.ETag.Trim('"') != tag.Trim().Trim('"'))
+            {
+                throw InvalidPart();
+            }
+
+            foreach (string algorithm in Checksum.Algorithms)
+            {
+                if (node.Value(MultipartChecksums.XmlName(algorithm)) is { } listed
+                    && known.Digest(part, algorithm) is { } digest
+                    && listed.Trim() != Convert.ToBase64String(digest))
+                {
+                    throw InvalidPart();
+                }
+            }
+
+            chosen.Add(part);
         }
 
         return chosen.Count > 0 ? chosen : throw S3Error.MalformedXml();
@@ -174,9 +216,13 @@ public sealed partial class S3RequestHandler
 
         // Checksum fields on this request describe the object, not this document.
         S3Xml.XmlNode document = await ReadDocumentAsync(request, "CompleteMultipartUpload", checksumHeaders: false).ConfigureAwait(false);
-        List<UploadPart> parts = Chosen(
-            document,
-            await InUploadAsync(() => request.Session.ListPartsAsync(path, id, request.Aborted).AsTask()).ConfigureAwait(false));
+        IReadOnlyList<UploadPart> stored = await InUploadAsync(() => request.Session.ListPartsAsync(path, id, request.Aborted).AsTask())
+            .ConfigureAwait(false);
+        PendingChecksums known = _uploads.Find(id);
+        List<UploadPart> parts = Chosen(document, stored, known);
+
+        // Before anything is joined, so that a mismatch publishes nothing and leaves the upload to be completed or aborted.
+        var checksum = MultipartChecksums.Verify(request.Exchange.RequestHeaders, known, parts);
 
         FileEntry entry;
         using (await _keyLocks.EnterAsync(request.Session, path, request.Aborted).ConfigureAwait(false))
@@ -187,20 +233,20 @@ public sealed partial class S3RequestHandler
                 entry = await InUploadAsync(() => request.Session.CompleteMultipartUploadAsync(path, id, parts, request.Aborted).AsTask())
                     .ConfigureAwait(false);
             }
+            catch (UploadRejectedException)
+            {
+                // The upload is gone with it.
+                _uploads.Remove(id);
+                throw;
+            }
             catch (TransferProtocolException e) when (e.ErrorCode is null)
             {
                 throw InvalidPart();
             }
         }
 
-        Dictionary<string, string>? kept = null;
-        lock (_uploadTimes)
-        {
-            if (_uploadTimes.Remove(id, out string? time))
-            {
-                kept = new(StringComparer.Ordinal) { ["mtime"] = time };
-            }
-        }
+        _uploads.Remove(id);
+        Dictionary<string, string>? kept = known.ModificationTime is { } time ? new(StringComparer.Ordinal) { ["mtime"] = time } : null;
 
         string? tag = ContentTags.OfParts(parts);
         await PublishedAsync(request, path, entry, kept, tag).ConfigureAwait(false);
@@ -210,6 +256,11 @@ public sealed partial class S3RequestHandler
             writer.Element("Bucket", request.Bucket);
             writer.Element("Key", request.Key);
             writer.Element("ETag", "\"" + (tag ?? _tags.Of(request.Session.User, entry)) + "\"");
+            if (checksum is var (algorithm, value, type))
+            {
+                writer.Element(MultipartChecksums.XmlName(algorithm), value);
+                writer.Element("ChecksumType", type);
+            }
         })).ConfigureAwait(false);
     }
 
@@ -222,10 +273,7 @@ public sealed partial class S3RequestHandler
             await request.Session.AbortMultipartUploadAsync(path, id, request.Aborted).ConfigureAwait(false);
             return true;
         }).ConfigureAwait(false);
-        lock (_uploadTimes)
-        {
-            _uploadTimes.Remove(id);
-        }
+        _uploads.Remove(id);
 
         request.Exchange.StatusCode = 204;
     }

@@ -26,3 +26,5 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - S3-compatible server (`S3Server.Listen`): objects, multipart, copy, listings, ranges and conditional requests over any storage target, with Signature Version 4 headers, presigned URLs, chunked payloads and checksums.
 - WebDAV client: the same transfers, results and storage targets as the FTP and SFTP clients, with server-side copy and move, locks, quota, and resume that never joins two versions of a file.
 - ASP.NET Core hosting (`RecursiveAI.OneFileTransfer.AspNetCore`): `MapS3`, `MapWebDav` and `MapAs2` on the application's own web server, at the root or under a path, FTP and FTPS as a hosted service, users, storage, limits and servers from configuration, audit events through `ILogger`, ASP.NET Core Identity sign-in, and `S3ServerSettings.PathBase`.
+- Download events say which part of the file was sent and whether that was all of it.
+- The S3 server verifies the whole-object checksum of a multipart upload, full-object or composite.
