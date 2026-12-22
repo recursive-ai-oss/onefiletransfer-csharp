@@ -14,7 +14,7 @@ using RecursiveAI.OneFileTransfer.Users;
 //   dotnet run --project tests/Interop/S3 -- --rclone <path> --s3cmd <path to venv> [--aws <path>] [--curl <path>]
 //       [--work <directory>] [--azure <connection string>] [--memory-store] [--serve | --memory <GiB>]
 // The server stores on local disk under the work directory, in memory with --memory-store, or in Azure Blob containers with
-// --azure (an emulator's connection string). Checks that need multipart uploads are skipped on a target without them.
+// --azure (an emulator's connection string).
 // --memory moves one object of that size each way and reports the process's peak resident memory.
 // Client output is kept under the work directory. All keys are made for the run.
 
@@ -78,8 +78,7 @@ await using S3Server server = S3Server.Start(new S3ServerSettings
     OnError = e => Console.WriteLine("server error: " + e),
 });
 string endpoint = $"http://127.0.0.1:{server.LocalEndPoint.Port}";
-bool multipart = !(target == "local disk" && !typeof(IMultipartFileStore).IsAssignableFrom(typeof(LocalFileStore)));
-Console.WriteLine($"target: {target}; multipart {(multipart ? "yes" : "no, large objects skipped")}");
+Console.WriteLine($"target: {target}");
 
 File.WriteAllText(Path.Combine(work, "rclone.conf"), $"""
     [s3]
@@ -264,16 +263,13 @@ async Task AwsAsync()
     Check("aws ranged get", (await Aws("s3api", "get-object", "--bucket", "aws-bucket", "--key", "meta", "--range", "bytes=10-19", "range.bin")).Code == 0
         && File.ReadAllBytes(Path.Combine(work, "range.bin")).AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(source, "plain.txt")).AsSpan(10, 10)));
     Check("aws conditional create refused", (await Aws("s3api", "put-object", "--bucket", "aws-bucket", "--key", "meta", "--body", Path.Combine(source, "plain.txt"), "--if-none-match", "*")).Code != 0);
-    if (multipart)
-    {
-        string large = Large("aws-large.bin", 40);
-        before = Uploaded("aws");
-        Check("aws multipart upload", (await Aws("s3", "cp", large, "s3://aws-bucket/large.bin")).Code == 0);
-        Check("aws one event for multipart", Uploaded("aws") - before == 1);
-        Check("aws multipart download", (await Aws("s3", "cp", "s3://aws-bucket/large.bin", "aws-large.down")).Code == 0 && SameFile(large, Path.Combine(work, "aws-large.down")));
-        Check("aws multipart copy", (await Aws("s3", "cp", "s3://aws-bucket/large.bin", "s3://aws-bucket/large.copy")).Code == 0
-            && (await Aws("s3", "cp", "s3://aws-bucket/large.copy", "aws-large.copy")).Code == 0 && SameFile(large, Path.Combine(work, "aws-large.copy")));
-    }
+    string large = Large("aws-large.bin", 40);
+    before = Uploaded("aws");
+    Check("aws multipart upload", (await Aws("s3", "cp", large, "s3://aws-bucket/large.bin")).Code == 0);
+    Check("aws one event for multipart", Uploaded("aws") - before == 1);
+    Check("aws multipart download", (await Aws("s3", "cp", "s3://aws-bucket/large.bin", "aws-large.down")).Code == 0 && SameFile(large, Path.Combine(work, "aws-large.down")));
+    Check("aws multipart copy", (await Aws("s3", "cp", "s3://aws-bucket/large.bin", "s3://aws-bucket/large.copy")).Code == 0
+        && (await Aws("s3", "cp", "s3://aws-bucket/large.copy", "aws-large.copy")).Code == 0 && SameFile(large, Path.Combine(work, "aws-large.copy")));
 
     Check("aws delete", (await Aws("s3", "rm", "--recursive", "s3://aws-bucket/many")).Code == 0
         && (await Aws("s3api", "list-objects-v2", "--bucket", "aws-bucket", "--prefix", "many/", "--query", "length(Contents || `[]`)")).Out.Trim() == "0");
@@ -295,17 +291,14 @@ async Task RcloneAsync()
     await NothingToDoAsync("rclone sync 1100 finds nothing", many, "s3:rclone-bucket/many");
     Check("rclone server-side copy", (await Rclone("copy", "s3:rclone-bucket/names", "s3:rclone-bucket/copy")).Code == 0
         && (await Rclone("check", source, "s3:rclone-bucket/copy")).Code == 0);
-    if (multipart)
-    {
-        string large = Large("rclone-large.bin", 210);
-        int before = Uploaded("rclone");
-        Directory.CreateDirectory(Path.Combine(work, "rclone-big"));
-        File.Move(large, large = Path.Combine(work, "rclone-big", "large.bin"));
-        Check("rclone multipart upload", (await Rclone("copy", Path.Combine(work, "rclone-big"), "s3:rclone-bucket/big")).Code == 0);
-        Check("rclone one event for multipart", Uploaded("rclone") - before == 1);
-        Check("rclone multipart download", (await Rclone("copy", "s3:rclone-bucket/big", "rclone-big-down")).Code == 0 && SameFile(large, Path.Combine(work, "rclone-big-down", "large.bin")));
-        await NothingToDoAsync("rclone multipart sync finds nothing", Path.Combine(work, "rclone-big"), "s3:rclone-bucket/big");
-    }
+    string large = Large("rclone-large.bin", 210);
+    int before = Uploaded("rclone");
+    Directory.CreateDirectory(Path.Combine(work, "rclone-big"));
+    File.Move(large, large = Path.Combine(work, "rclone-big", "large.bin"));
+    Check("rclone multipart upload", (await Rclone("copy", Path.Combine(work, "rclone-big"), "s3:rclone-bucket/big")).Code == 0);
+    Check("rclone one event for multipart", Uploaded("rclone") - before == 1);
+    Check("rclone multipart download", (await Rclone("copy", "s3:rclone-bucket/big", "rclone-big-down")).Code == 0 && SameFile(large, Path.Combine(work, "rclone-big-down", "large.bin")));
+    await NothingToDoAsync("rclone multipart sync finds nothing", Path.Combine(work, "rclone-big"), "s3:rclone-bucket/big");
 
     Check("rclone delete", (await Rclone("delete", "s3:rclone-bucket/many")).Code == 0 && (await Rclone("lsf", "s3:rclone-bucket/many")).Out.Length == 0);
     Check("rclone delete one", (await Rclone("deletefile", "s3:rclone-bucket/names/plain.txt")).Code == 0 && (await Rclone("lsf", "s3:rclone-bucket/names/plain.txt")).Out.Length == 0);
@@ -341,14 +334,11 @@ async Task S3cmdAsync()
     Check("s3cmd server-side copy", (await S3cmd("cp", "s3://s3cmd-bucket/names/plain.txt", "s3://s3cmd-bucket/copy.txt")).Code == 0
         && (await S3cmd("get", "s3://s3cmd-bucket/copy.txt", "s3cmd-copy.txt")).Code == 0 && SameFile(Path.Combine(source, "plain.txt"), Path.Combine(work, "s3cmd-copy.txt")));
     Check("s3cmd info", (await S3cmd("info", "s3://s3cmd-bucket/copy.txt")).Code == 0 && (await S3cmd("info", "s3://s3cmd-bucket")).Code == 0);
-    if (multipart)
-    {
-        string large = Large("s3cmd-large.bin", 40);
-        before = Uploaded("s3cmd");
-        Check("s3cmd multipart upload", (await S3cmd("put", large, "s3://s3cmd-bucket/large.bin")).Code == 0);
-        Check("s3cmd one event for multipart", Uploaded("s3cmd") - before == 1);
-        Check("s3cmd multipart download", (await S3cmd("get", "s3://s3cmd-bucket/large.bin", "s3cmd-large.down")).Code == 0 && SameFile(large, Path.Combine(work, "s3cmd-large.down")));
-    }
+    string large = Large("s3cmd-large.bin", 40);
+    before = Uploaded("s3cmd");
+    Check("s3cmd multipart upload", (await S3cmd("put", large, "s3://s3cmd-bucket/large.bin")).Code == 0);
+    Check("s3cmd one event for multipart", Uploaded("s3cmd") - before == 1);
+    Check("s3cmd multipart download", (await S3cmd("get", "s3://s3cmd-bucket/large.bin", "s3cmd-large.down")).Code == 0 && SameFile(large, Path.Combine(work, "s3cmd-large.down")));
 
     Check("s3cmd delete", (await S3cmd("rm", "--recursive", "--force", "s3://s3cmd-bucket/many/")).Code == 0 && (await S3cmd("ls", "s3://s3cmd-bucket/many/")).Out.Length == 0);
     Check("s3cmd delete one", (await S3cmd("del", "s3://s3cmd-bucket/copy.txt")).Code == 0 && !(await S3cmd("ls", "s3://s3cmd-bucket/")).Out.Contains("copy.txt", StringComparison.Ordinal));
