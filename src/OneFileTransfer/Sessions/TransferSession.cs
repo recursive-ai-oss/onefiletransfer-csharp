@@ -425,6 +425,78 @@ public sealed partial class TransferSession : IAsyncDisposable
         Audit(AuditAction.Copy, AuditOutcome.Succeeded, source, destination);
     }
 
+    /// <summary>
+    /// Copies one file as a key-based protocol does: missing parent directories of the destination are created. Needs
+    /// <see cref="Permissions.Read"/> and <see cref="Permissions.Write"/>. No upload event is raised and the pre-commit hook is
+    /// not asked, since no new content arrives.
+    /// </summary>
+    /// <param name="source">The file to copy.</param>
+    /// <param name="destination">Where to put it. It may equal the source only when properties are replaced.</param>
+    /// <param name="overwrite">Replace an existing file.</param>
+    /// <param name="replaceProperties">
+    /// When not null, the copy gets this content type and metadata instead of the source's, and is written by reading the source.
+    /// Nothing else in it is used.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <exception cref="PathNotFoundException">There is no such source file.</exception>
+    /// <exception cref="PathConflictException">The destination cannot be replaced.</exception>
+    public async ValueTask<FileEntry> CopyFileAsync(
+        VirtualPath source,
+        VirtualPath destination,
+        bool overwrite,
+        UploadOptions? replaceProperties = null,
+        CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Read | Permissions.Write, AuditAction.Copy, source);
+        FileEntry? result = null;
+        await ChangeAsync(
+            async () =>
+            {
+                FileEntry? from = await FindAsync(source, AuditAction.Copy, source, cancellationToken).ConfigureAwait(false);
+                if (from is null || from.IsDirectory)
+                {
+                    throw new PathNotFoundException("No such file.");
+                }
+
+                if (destination.IsRoot || (source == destination && replaceProperties is null))
+                {
+                    throw new PathConflictException("The file cannot be copied there.");
+                }
+
+                FileEntry? to = await FindAsync(destination, AuditAction.Copy, destination, cancellationToken).ConfigureAwait(false);
+                if (to is not null && (to.IsDirectory || !overwrite))
+                {
+                    throw new PathConflictException("The destination exists.");
+                }
+
+                long growth = from.Length - (to?.Length ?? 0);
+                if (User.QuotaBytes is { } quota && growth > 0 && growth > quota - Ledger.Used)
+                {
+                    Audit(AuditAction.Copy, AuditOutcome.Denied, source, destination, "quota exceeded");
+                    throw new QuotaExceededException();
+                }
+
+                if (replaceProperties is null)
+                {
+                    await StoreAsync(
+                        () => Store.CopyFileAsync(StorePath(source), StorePath(destination), overwrite, cancellationToken),
+                        AuditAction.Copy,
+                        source).ConfigureAwait(false);
+                }
+                else
+                {
+                    await RewriteAsync(from, destination, overwrite, replaceProperties, cancellationToken).ConfigureAwait(false);
+                }
+
+                result = await FindAsync(destination, AuditAction.Copy, destination, cancellationToken).ConfigureAwait(false)
+                    ?? throw new RemoteStorageException("The copy is not there.");
+                return growth;
+            },
+            cancellationToken).ConfigureAwait(false);
+        Audit(AuditAction.Copy, AuditOutcome.Succeeded, source, destination);
+        return result!;
+    }
+
     /// <summary>Sets a file's modification time. Needs <see cref="Permissions.Write"/>.</summary>
     /// <exception cref="OperationNotSupportedException">The storage target cannot set times.</exception>
     public async ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken = default)
@@ -764,6 +836,44 @@ public sealed partial class TransferSession : IAsyncDisposable
         return to is not null && (!overwrite || to.IsDirectory || from.IsDirectory)
             ? throw new PathConflictException("The destination exists.")
             : (from, to);
+    }
+
+    private async ValueTask RewriteAsync(FileEntry source, VirtualPath destination, bool overwrite, UploadOptions properties, CancellationToken cancellationToken)
+    {
+        var options = new FileWriteOptions
+        {
+            Overwrite = overwrite,
+            LengthHint = source.Length,
+            ContentType = properties.ContentType,
+            Metadata = properties.Metadata,
+        };
+        await StoreAsync(
+            async () =>
+            {
+                Stream content = await Store.OpenReadAsync(StorePath(source.Path), ByteRange.All, cancellationToken).ConfigureAwait(false);
+                await using (content.ConfigureAwait(false))
+                {
+                    IFileUpload upload = await Store.BeginWriteAsync(StorePath(destination), options, cancellationToken).ConfigureAwait(false);
+                    await using (upload.ConfigureAwait(false))
+                    {
+                        byte[] buffer = new byte[FileStoreExtensions.CopyBufferBytes];
+                        int read;
+                        while ((read = await content.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                        {
+                            await upload.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                        }
+
+                        if (upload.Length != source.Length)
+                        {
+                            throw new RemoteStorageException("The file changed while it was being copied.");
+                        }
+
+                        await upload.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            },
+            AuditAction.Copy,
+            source.Path).ConfigureAwait(false);
     }
 
     private async ValueTask CopyKeptAsync(VirtualPath storePath, long keep, FileUpload upload, CancellationToken cancellationToken)

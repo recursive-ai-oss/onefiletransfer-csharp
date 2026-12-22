@@ -185,16 +185,25 @@ public static class AwsSignatureV4
     /// <summary>The lower-case hex signature of a request.</summary>
     public static string Signature(string secretAccessKey, CredentialScope scope, CanonicalRequest request)
     {
+        byte[] key = SigningKey(secretAccessKey, scope);
+        byte[] result = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(StringToSign(scope, request)));
+        CryptographicOperations.ZeroMemory(key);
+        return Convert.ToHexStringLower(result);
+    }
+
+    /// <summary>
+    /// The key derived from a secret for one day, region and service. It signs the request and, for chunked uploads, every chunk
+    /// after it. Treat it as a secret and clear it after use.
+    /// </summary>
+    public static byte[] SigningKey(string secretAccessKey, CredentialScope scope)
+    {
         ArgumentException.ThrowIfNullOrEmpty(secretAccessKey);
         byte[] secret = Encoding.UTF8.GetBytes("AWS4" + secretAccessKey);
         byte[] key = HMACSHA256.HashData(secret, Encoding.UTF8.GetBytes(scope.Date));
         CryptographicOperations.ZeroMemory(secret);
         key = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(scope.Region));
         key = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(scope.Service));
-        key = HMACSHA256.HashData(key, "aws4_request"u8);
-        byte[] result = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(StringToSign(scope, request)));
-        CryptographicOperations.ZeroMemory(key);
-        return Convert.ToHexStringLower(result);
+        return HMACSHA256.HashData(key, "aws4_request"u8);
     }
 
     /// <summary>The value of the <c>Authorization</c> header for a signed request.</summary>

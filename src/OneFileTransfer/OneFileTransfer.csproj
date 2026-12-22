@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="$(LibName).Tests" />
+    <InternalsVisibleTo Include="$(LibName).Interop.S3" />
   </ItemGroup>
 
 </Project>

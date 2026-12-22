@@ -3,6 +3,11 @@ using RecursiveAI.OneFileTransfer.Stores;
 
 namespace RecursiveAI.OneFileTransfer.Sessions;
 
+/// <summary>A multipart upload that has not ended.</summary>
+/// <param name="Path">The destination, relative to the user's root.</param>
+/// <param name="UploadId">The id to pass back.</param>
+public readonly record struct PendingUpload(VirtualPath Path, string UploadId);
+
 public sealed partial class TransferSession
 {
     /// <summary>True when the multipart members work on this user's storage target.</summary>
@@ -109,6 +114,71 @@ public sealed partial class TransferSession
         }
 
         return part;
+    }
+
+    /// <summary>
+    /// Uploads one part taken from a range of an existing file. Needs <see cref="Permissions.Read"/> and
+    /// <see cref="Permissions.Write"/>. No download event is raised.
+    /// </summary>
+    /// <exception cref="PathNotFoundException">There is no such source file, or no such upload for this path.</exception>
+    /// <exception cref="TransferProtocolException">The range is not inside the source.</exception>
+    public async ValueTask<UploadPart> CopyPartAsync(
+        VirtualPath source,
+        ByteRange range,
+        VirtualPath destination,
+        string uploadId,
+        int partNumber,
+        CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Read | Permissions.Write, AuditAction.Copy, source);
+        FileEntry? from = await FindAsync(source, AuditAction.Copy, source, cancellationToken).ConfigureAwait(false);
+        if (from is null || from.IsDirectory)
+        {
+            throw new PathNotFoundException("No such file.");
+        }
+
+        if (range.Offset < 0 || range.Offset > from.Length || range.Length is { } length && (length < 0 || length > from.Length - range.Offset))
+        {
+            throw new TransferProtocolException("The range is not inside the source file.") { ReplyCode = 416 };
+        }
+
+        Stream content = await StoreCallAsync(
+            () => Store.OpenReadAsync(StorePath(source), range, cancellationToken),
+            AuditAction.Copy,
+            source).ConfigureAwait(false);
+        await using (content.ConfigureAwait(false))
+        {
+            UploadPart part = await UploadPartAsync(destination, uploadId, partNumber, content, cancellationToken).ConfigureAwait(false);
+            Audit(AuditAction.Copy, AuditOutcome.Succeeded, source, destination, "part");
+            return part;
+        }
+    }
+
+    /// <summary>
+    /// The multipart uploads this user has pending that this process has seen, ordered by path and then id. Uploads left over
+    /// from an earlier process are not listed until a part is added to them. Needs <see cref="Permissions.Write"/>.
+    /// </summary>
+    public IReadOnlyList<PendingUpload> ListMultipartUploads()
+    {
+        Demand(Permissions.Write, AuditAction.Upload, VirtualPath.Root);
+        List<PendingUpload> uploads = [];
+        lock (Ledger.SyncRoot)
+        {
+            foreach ((string id, MultipartRecord record) in Ledger.Multipart)
+            {
+                if (record.UserName == User.Name && record.StorePath.IsWithin(User.Root))
+                {
+                    uploads.Add(new PendingUpload(record.StorePath.RelativeTo(User.Root), id));
+                }
+            }
+        }
+
+        uploads.Sort(static (a, b) =>
+        {
+            int byPath = string.CompareOrdinal(a.Path.Value, b.Path.Value);
+            return byPath != 0 ? byPath : string.CompareOrdinal(a.UploadId, b.UploadId);
+        });
+        return uploads;
     }
 
     /// <summary>The parts received so far. Needs <see cref="Permissions.Write"/>.</summary>
