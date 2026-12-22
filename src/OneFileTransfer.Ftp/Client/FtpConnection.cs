@@ -18,8 +18,6 @@ internal sealed class FtpConnection : IAsyncDisposable
 
     private static readonly HashSet<int> Slots = [];
 
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
     private readonly FtpClientSettings _settings;
     private readonly Socket _socket;
     private readonly HashSet<string> _features = new(StringComparer.OrdinalIgnoreCase);
@@ -86,7 +84,7 @@ internal sealed class FtpConnection : IAsyncDisposable
 
         try
         {
-            if (StrictUtf8.GetByteCount(value) > MaxArgumentBytes)
+            if (FtpWire.StrictUtf8.GetByteCount(value) > MaxArgumentBytes)
             {
                 throw new PermissionDeniedException("A name or argument is too long.");
             }
@@ -343,7 +341,7 @@ internal sealed class FtpConnection : IAsyncDisposable
 
     private async Task LogInAsync(CancellationToken cancellationToken)
     {
-        _serverAddress = Unmap(((IPEndPoint)_socket.RemoteEndPoint!).Address);
+        _serverAddress = FtpWire.Unmap(((IPEndPoint)_socket.RemoteEndPoint!).Address);
         Use(new NetworkStream(_socket, ownsSocket: false));
         if (_settings.Security == FtpSecurity.ImplicitTls)
         {
@@ -427,8 +425,6 @@ internal sealed class FtpConnection : IAsyncDisposable
         int end = text.LastIndexOf('"');
         return start >= 0 && end > start + 1 ? text[(start + 1)..end].Replace("\"\"", "\"", StringComparison.Ordinal) : null;
     }
-
-    private static IPAddress Unmap(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
     private void Use(Stream stream)
     {
@@ -558,7 +554,7 @@ internal sealed class FtpConnection : IAsyncDisposable
 
     private async Task<Socket> OpenActiveAsync(CancellationToken cancellationToken)
     {
-        IPAddress local = Unmap(((IPEndPoint)_socket.LocalEndPoint!).Address);
+        IPAddress local = FtpWire.Unmap(((IPEndPoint)_socket.LocalEndPoint!).Address);
         var listener = new Socket(local.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
         {
@@ -591,7 +587,7 @@ internal sealed class FtpConnection : IAsyncDisposable
             for (int strangers = 0; strangers < 8; strangers++)
             {
                 Socket accepted = await listener.AcceptAsync(limit.Token).ConfigureAwait(false);
-                if (Unmap(((IPEndPoint)accepted.RemoteEndPoint!).Address).Equals(_serverAddress))
+                if (FtpWire.Unmap(((IPEndPoint)accepted.RemoteEndPoint!).Address).Equals(_serverAddress))
                 {
                     return accepted;
                 }
@@ -665,7 +661,7 @@ internal sealed class FtpConnection : IAsyncDisposable
         limit.CancelAfter(_settings.ReplyTimeout);
         try
         {
-            await _control.WriteAsync(StrictUtf8.GetBytes(line + "\r\n"), limit.Token).ConfigureAwait(false);
+            await _control.WriteAsync(FtpWire.StrictUtf8.GetBytes(line + "\r\n"), limit.Token).ConfigureAwait(false);
             await _control.FlushAsync(limit.Token).ConfigureAwait(false);
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException)

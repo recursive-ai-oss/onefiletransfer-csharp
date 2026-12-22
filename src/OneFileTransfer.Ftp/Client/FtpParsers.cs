@@ -63,7 +63,7 @@ internal static class FtpParsers
         int dot = text.IndexOf('.');
         return DateTimeOffset.TryParseExact(
             dot < 0 ? text : text[..dot],
-            "yyyyMMddHHmmss",
+            FtpWire.TimeFormat,
             CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
             out DateTimeOffset time)

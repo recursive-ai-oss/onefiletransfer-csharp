@@ -58,8 +58,8 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
         _host = _settings.Host;
         _socket = socket;
         _remote = (IPEndPoint)socket.RemoteEndPoint!;
-        _peerAddress = DataChannel.Normalize(_remote.Address);
-        _localAddress = DataChannel.Normalize(((IPEndPoint)socket.LocalEndPoint!).Address);
+        _peerAddress = FtpWire.Unmap(_remote.Address);
+        _localAddress = FtpWire.Unmap(((IPEndPoint)socket.LocalEndPoint!).Address);
         _stopping = stopping;
         _abort = abort;
         _waiting = CancellationTokenSource.CreateLinkedTokenSource(stopping, abort);
