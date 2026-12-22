@@ -4,7 +4,7 @@ namespace RecursiveAI.OneFileTransfer.Sftp;
 /// How one SFTP channel is served. Sizes are bytes. File sizes, quotas, listing sizes and open transfers are limited by the
 /// session's <see cref="Limits.TransferLimits"/>.
 /// </summary>
-public sealed record SftpServerSettings
+public sealed partial record SftpServerSettings
 {
     /// <summary>The highest protocol version to agree to, 3 to 6; 6. A client that asks for less gets what it asks for.</summary>
     public int MaxVersion { get; init; } = 6;

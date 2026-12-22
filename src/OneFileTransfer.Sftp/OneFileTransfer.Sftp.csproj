@@ -17,6 +17,11 @@
     <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
   </ItemGroup>
 
+  <!-- Serving and connecting over SSH needs OneSsh. -->
+  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
+    <Compile Remove="Ssh/**" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(IncludeSftp)' == 'true'">
     <PackageReference Include="RecursiveAI.OneSsh" />
   </ItemGroup>

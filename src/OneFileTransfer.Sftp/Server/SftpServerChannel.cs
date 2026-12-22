@@ -23,12 +23,22 @@ public static class SftpServerChannel
     /// <param name="cancellationToken">Cancels the channel, as when the connection is lost.</param>
     /// <exception cref="TransferProtocolException">The client broke the framing, sent no version, or was idle too long.</exception>
     /// <exception cref="IOException">Reading or writing failed.</exception>
-    public static async Task ServeAsync(
+    public static Task ServeAsync(
         TransferSession session,
         Stream input,
         Stream output,
         SftpServerSettings? settings = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ServeAsync(session, input, output, settings, CancellationToken.None, cancellationToken);
+
+    // drain: end the channel as soon as no handle is open and nothing is being worked on.
+    internal static async Task ServeAsync(
+        TransferSession session,
+        Stream input,
+        Stream output,
+        SftpServerSettings? settings,
+        CancellationToken drain,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(input);
@@ -36,7 +46,7 @@ public static class SftpServerChannel
         settings ??= new SftpServerSettings();
         settings.Validate();
         using var channel = new ServerChannel(session, output, settings, cancellationToken);
-        await channel.RunAsync(input, cancellationToken).ConfigureAwait(false);
+        await channel.RunAsync(input, drain, cancellationToken).ConfigureAwait(false);
     }
 }
 
@@ -59,6 +69,7 @@ internal sealed partial class ServerChannel : IDisposable
     private bool _writeInProgress;
     private volatile bool _outputFailed;
     private volatile bool _idle;
+    private volatile bool _drained;
 
     public ServerChannel(TransferSession session, Stream output, SftpServerSettings settings, CancellationToken cancellationToken)
     {
@@ -79,7 +90,7 @@ internal sealed partial class ServerChannel : IDisposable
         _writing.Dispose();
     }
 
-    public async Task RunAsync(Stream input, CancellationToken cancellationToken)
+    public async Task RunAsync(Stream input, CancellationToken drain, CancellationToken cancellationToken)
     {
         byte[] header = new byte[4];
         Task barrier = Task.CompletedTask;
@@ -87,6 +98,7 @@ internal sealed partial class ServerChannel : IDisposable
         bool holdingSlot = false;
         using var watchdog = new CancellationTokenSource();
         Task watching = WatchAsync(watchdog.Token);
+        Task draining = DrainAsync(drain, watchdog.Token);
         try
         {
             while (true)
@@ -114,7 +126,7 @@ internal sealed partial class ServerChannel : IDisposable
                 holdingSlot = false;
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && (_idle || _outputFailed))
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && (_idle || _outputFailed || _drained))
         {
             // Reported below.
         }
@@ -140,6 +152,7 @@ internal sealed partial class ServerChannel : IDisposable
 
             await watchdog.CancelAsync().ConfigureAwait(false);
             await watching.ConfigureAwait(false);
+            await draining.ConfigureAwait(false);
             await AbandonAsync().ConfigureAwait(false);
         }
 
@@ -239,6 +252,40 @@ internal sealed partial class ServerChannel : IDisposable
                     await _abort.CancelAsync().ConfigureAwait(false);
                     return;
                 }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task DrainAsync(CancellationToken drain, CancellationToken stop)
+    {
+        if (!drain.CanBeCanceled)
+        {
+            return;
+        }
+
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(drain, stop);
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, either.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            while (!stop.IsCancellationRequested)
+            {
+                bool closed;
+                lock (_lock)
+                {
+                    closed = _handles.Count == 0;
+                }
+
+                if (closed && Volatile.Read(ref _pending) == 0)
+                {
+                    _drained = true;
+                    await _stopReading.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                await Task.Delay(50, stop).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)

@@ -1,0 +1,435 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using RecursiveAI.OneCrypto.Keys;
+using RecursiveAI.OneFileTransfer.Events;
+using RecursiveAI.OneFileTransfer.Sessions;
+using RecursiveAI.OneFileTransfer.Users;
+using RecursiveAI.OneSsh;
+using RecursiveAI.OneSsh.Server;
+
+namespace RecursiveAI.OneFileTransfer.Sftp;
+
+/// <summary>
+/// An SFTP server over SSH, on a <see cref="TransferHost"/>. It accepts connections from the moment it is created. Clients log
+/// in with a password or a public key and get the <c>sftp</c> subsystem and nothing else: no shell, command, terminal or
+/// forwarding.
+/// </summary>
+public sealed class SftpServer : IAsyncDisposable
+{
+    private const string Subsystem = "sftp";
+
+    // How long a client gets to take its last replies and leave once the server is stopping.
+    private static readonly TimeSpan Farewell = TimeSpan.FromSeconds(1);
+
+    private readonly Socket _listener;
+    private readonly SshServerSettings _ssh;
+    private readonly CancellationTokenSource _stopping = new();
+    private readonly CancellationTokenSource _abort = new();
+    private readonly ConcurrentDictionary<Connection, Task> _connections = new();
+
+    // Set for everything that runs on behalf of one connection, which is how the SSH callbacks find it.
+    private readonly AsyncLocal<Connection?> _current = new();
+    private readonly Task _accepting;
+
+    private SftpServer(SftpServerSettings settings, TransferHost host, Socket listener)
+    {
+        Settings = settings;
+        Host = host;
+        _listener = listener;
+        LocalEndPoint = (IPEndPoint)listener.LocalEndPoint!;
+        _ssh = new SshServerSettings
+        {
+            HostKeys = settings.HostKeys,
+            Authenticator = new Authenticator(this),
+            Policy = new SshSessionPolicy { Subsystems = [Subsystem] },
+            Subsystems = ImmutableDictionary<string, SshSessionHandler>.Empty.Add(Subsystem, ServeSftpAsync),
+            AdmitConnection = (_, _) => new(Admit()),
+            Limits = SshLimits.Default with { AuthenticationTimeout = host.Limits.LoginTimeout },
+            ServerLimits = new SshServerLimits
+            {
+                MaxConnections = host.Limits.MaxConnections,
+                MaxSessionsPerPrincipal = host.Limits.MaxSessionsPerUser,
+            },
+            Audit = settings.SshAudit,
+        };
+        _accepting = AcceptAsync();
+    }
+
+    /// <summary>The address and port being listened on.</summary>
+    public IPEndPoint LocalEndPoint { get; }
+
+    private SftpServerSettings Settings { get; }
+
+    private TransferHost Host { get; }
+
+    /// <summary>
+    /// Starts an SFTP server with the default limits.
+    /// </summary>
+    /// <param name="port">The port, 22 by convention; 0 picks a free one.</param>
+    /// <param name="hostKey">
+    /// The key the server proves itself with: Ed25519, ECDSA or RSA. A client remembers it, so keep it from run to run. An
+    /// OpenSSH key file is read with OneSsh's <c>SshCredential.ReadPrivateKey</c>. The server does not dispose it.
+    /// </param>
+    /// <param name="authenticator">Decides who may log in and where their files live.</param>
+    /// <param name="onUpload">Called once for each upload, after the file is committed.</param>
+    /// <param name="address">The address to listen on; all addresses when null.</param>
+    /// <exception cref="SocketException">The port cannot be listened on.</exception>
+    public static SftpServer Listen(
+        int port,
+        ISigningKey hostKey,
+        IUserAuthenticator authenticator,
+        Func<UploadEvent, CancellationToken, ValueTask>? onUpload = null,
+        IPAddress? address = null) =>
+        Start(new SftpServerSettings
+        {
+            Host = new TransferHost(new TransferHostSettings { Authenticator = authenticator, Events = new TransferEvents { OnUpload = onUpload } }),
+            EndPoint = new IPEndPoint(address ?? (Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any), port),
+            HostKeys = [new SshHostKey(hostKey)],
+        });
+
+    /// <summary>Starts a server.</summary>
+    /// <exception cref="ArgumentException">There is no host or no host key, or a channel setting is out of range.</exception>
+    /// <exception cref="SocketException">The address cannot be listened on.</exception>
+    public static SftpServer Start(SftpServerSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(settings.EndPoint);
+        if (settings.Host is not { } host)
+        {
+            throw new ArgumentException("A server needs a transfer host.", nameof(settings));
+        }
+
+        if (settings.HostKeys.IsDefaultOrEmpty)
+        {
+            throw new ArgumentException("A server needs a host key.", nameof(settings));
+        }
+
+        settings.Validate();
+        var listener = new Socket(settings.EndPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            if (settings.EndPoint.Address.Equals(IPAddress.IPv6Any))
+            {
+                listener.DualMode = true;
+            }
+
+            listener.Bind(settings.EndPoint);
+            listener.Listen(512);
+            return new SftpServer(settings, host, listener);
+        }
+        catch
+        {
+            listener.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Stops accepting and ends each session once it has no file or directory open and nothing outstanding; transfers in
+    /// progress are allowed to finish until <paramref name="cancellationToken"/> is cancelled, after which they are cut off
+    /// (uploads are kept for resume where the settings and the storage target allow). Returns when every connection has ended
+    /// and every session is closed.
+    /// </summary>
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        await _stopping.CancelAsync().ConfigureAwait(false);
+        _listener.Dispose();
+        await _accepting.ConfigureAwait(false);
+        foreach (Connection connection in _connections.Keys)
+        {
+            connection.Stop();
+        }
+
+        using (cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), _abort))
+        {
+            await Task.WhenAll(_connections.Values).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Stops at once: every session is ended and transfers in progress are cut off.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        await _abort.CancelAsync().ConfigureAwait(false);
+        await StopAsync().ConfigureAwait(false);
+    }
+
+    private async Task AcceptAsync()
+    {
+        while (!_stopping.IsCancellationRequested)
+        {
+            Socket socket;
+            try
+            {
+                socket = await _listener.AcceptAsync(_stopping.Token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+            {
+                return;
+            }
+            catch (SocketException)
+            {
+                if (_stopping.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                // Out of descriptors or a connection reset while queued: carry on without spinning.
+                await Task.Delay(100, CancellationToken.None).ConfigureAwait(false);
+                continue;
+            }
+
+            IPEndPoint? remote;
+            try
+            {
+                remote = (IPEndPoint?)socket.RemoteEndPoint;
+                socket.NoDelay = true;
+            }
+            catch (SocketException)
+            {
+                socket.Dispose();
+                continue;
+            }
+
+            var connection = new Connection(new TransferConnection(Subsystem, remote, isEncrypted: true), _abort.Token);
+            var listed = new TaskCompletionSource();
+            _connections[connection] = ServeAsync(connection, socket, listed.Task);
+            listed.SetResult();
+        }
+    }
+
+    private async Task ServeAsync(Connection connection, Socket socket, Task listed)
+    {
+        // Leave the accept loop, and do not remove the entry before it has been added.
+        await listed.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        _current.Value = connection;
+        try
+        {
+            using var transport = new NetworkStream(socket, ownsSocket: true);
+            await SshServer.ServeAsync(transport, _ssh, connection.Peer.RemoteEndPoint, connection.Closing).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The peer went away, broke the protocol or was cut off. It ends this connection and nothing else.
+        }
+
+        // Sessions are closed after their channels have ended, which may be a little after the connection has.
+        await connection.ReleasedAsync().ConfigureAwait(false);
+        connection.Dispose();
+        _connections.TryRemove(connection, out _);
+    }
+
+    // The connection limits of the host, applied before a byte is exchanged.
+    private IDisposable? Admit()
+    {
+        try
+        {
+            return Host.OpenConnection(_current.Value!.Peer);
+        }
+        catch (LimitExceededException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<int> ServeSftpAsync(SshSessionContext session, CancellationToken cancellationToken)
+    {
+        Connection connection = _current.Value!;
+        var login = (Login)session.Principal.State!;
+        if (!connection.TryBeginChannel())
+        {
+            return 1;
+        }
+
+        try
+        {
+            await SftpServerChannel.ServeAsync(
+                login.Session, session.StandardInput, session.StandardOutput, Settings, _stopping.Token, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+        finally
+        {
+            connection.EndChannel(Settings.IdleTimeout);
+        }
+    }
+
+    // What one TCP connection has going on. Its token cuts it off: when the server is disposed, when no SFTP channel has been
+    // open for the idle timeout, or when the server is stopping and there is nothing left to finish.
+    private sealed class Connection : IDisposable
+    {
+        private readonly Lock _lock = new();
+        private readonly CancellationTokenSource _closing;
+        private readonly List<Login> _logins = [];
+        private int _channels;
+        private bool _served;
+        private bool _stopping;
+
+        public Connection(TransferConnection peer, CancellationToken abort)
+        {
+            Peer = peer;
+            _closing = CancellationTokenSource.CreateLinkedTokenSource(abort);
+            Closing = _closing.Token;
+        }
+
+        public TransferConnection Peer { get; }
+
+        public CancellationToken Closing { get; }
+
+        public void Add(Login login, TimeSpan idleTimeout)
+        {
+            lock (_lock)
+            {
+                _logins.Add(login);
+                if (_channels == 0 && !_stopping)
+                {
+                    CloseAfter(idleTimeout);
+                }
+            }
+        }
+
+        public bool TryBeginChannel()
+        {
+            lock (_lock)
+            {
+                if (_stopping)
+                {
+                    return false;
+                }
+
+                _channels++;
+                _served = true;
+                CloseAfter(Timeout.InfiniteTimeSpan);
+                return true;
+            }
+        }
+
+        public void EndChannel(TimeSpan idleTimeout)
+        {
+            lock (_lock)
+            {
+                if (--_channels == 0)
+                {
+                    CloseAfter(_stopping ? Farewell : idleTimeout);
+                }
+            }
+        }
+
+        public void Stop()
+        {
+            lock (_lock)
+            {
+                _stopping = true;
+                if (_channels == 0)
+                {
+                    CloseAfter(_served ? Farewell : TimeSpan.Zero);
+                }
+            }
+        }
+
+        public Task ReleasedAsync()
+        {
+            lock (_lock)
+            {
+                return Task.WhenAll(_logins.Select(login => login.Released));
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_lock)
+            {
+                _closing.Dispose();
+            }
+        }
+
+        private void CloseAfter(TimeSpan delay)
+        {
+            try
+            {
+                _closing.CancelAfter(delay);
+            }
+            catch (ObjectDisposedException)
+            {
+                // The connection is over; a late callback has nothing to close.
+            }
+        }
+    }
+
+    // One accepted login. The SSH server disposes it once, when the connection has ended and its handlers have returned.
+    private sealed class Login(TransferSession session) : IAsyncDisposable
+    {
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TransferSession Session { get; } = session;
+
+        public Task Released => _released.Task;
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await Session.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _released.TrySetResult();
+            }
+        }
+    }
+
+    // Turns SSH authentication attempts into logins on the host, which applies the back-off and writes the audit records.
+    private sealed class Authenticator(SftpServer server) : ISshAuthenticator
+    {
+        private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+        public ImmutableArray<string> Methods => ["publickey", "password"];
+
+        public async ValueTask<SshAuthenticationResult> AuthenticateAsync(SshAuthenticationAttempt attempt, CancellationToken cancellationToken)
+        {
+            Connection connection = server._current.Value!;
+            if (attempt.UserName.Length == 0)
+            {
+                return SshAuthenticationResult.Reject;
+            }
+
+            try
+            {
+                switch (attempt)
+                {
+                    case SshPasswordAttempt { NewPassword: null } password:
+                        return await LoginAsync(
+                            connection, new PasswordCredential(attempt.UserName, StrictUtf8.GetString(password.Password.Span)), cancellationToken).ConfigureAwait(false);
+
+                    // User certificates are not accepted: nothing here checks their authority or validity.
+                    case SshPublicKeyAttempt { Certificate: null } key:
+                        var credential = new PublicKeyCredential(attempt.UserName, key.Algorithm, key.PublicKey.Blob);
+                        if (key.IsSignatureVerified)
+                        {
+                            return await LoginAsync(connection, credential, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        // A query: the client has proved nothing yet, so nothing is opened for it.
+                        await server.Host.CheckPublicKeyOfferAsync(credential, connection.Peer, cancellationToken).ConfigureAwait(false);
+                        return SshAuthenticationResult.Accept(new SshPrincipal(attempt.UserName));
+
+                    default:
+                        return SshAuthenticationResult.Reject;
+                }
+            }
+            catch (Exception e) when (e is AuthenticationFailedException or LimitExceededException or DecoderFallbackException)
+            {
+                return SshAuthenticationResult.Reject;
+            }
+        }
+
+        private async ValueTask<SshAuthenticationResult> LoginAsync(Connection connection, Credential credential, CancellationToken cancellationToken)
+        {
+            TransferSession session = await server.Host.LoginAsync(credential, connection.Peer, cancellationToken).ConfigureAwait(false);
+            var login = new Login(session);
+            connection.Add(login, server.Settings.IdleTimeout);
+            return SshAuthenticationResult.Accept(new SshPrincipal(credential.UserName!) { State = login });
+        }
+    }
+}
