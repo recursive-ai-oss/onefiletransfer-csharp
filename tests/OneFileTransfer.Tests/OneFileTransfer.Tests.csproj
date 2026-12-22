@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/OneFileTransfer/OneFileTransfer.csproj" />
+    <ProjectReference Include="../../src/OneFileTransfer.WebDav/OneFileTransfer.WebDav.csproj" />
     <ProjectReference Include="../../src/OneFileTransfer.Ftp/OneFileTransfer.Ftp.csproj" />
   </ItemGroup>
 
