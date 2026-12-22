@@ -10,6 +10,7 @@ using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Users;
 using RecursiveAI.OneSsh;
 using RecursiveAI.OneSsh.Client;
+using RecursiveAI.OneSsh.Server;
 
 namespace OneFileTransfer.Tests;
 
@@ -26,6 +27,64 @@ public sealed class SftpSshTests
     }
 
     private static MemoryStream Bytes(string text) => new(Encoding.UTF8.GetBytes(text));
+
+    [Fact]
+    public async Task AStoppingServerStillRenamesWhatWasJustUploaded()
+    {
+        await using var rig = new SshRig();
+        await using SftpClient client = await rig.ConnectAsync();
+        await client.UploadAsync(new MemoryStream([1, 2, 3]), "file.part");
+
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Task stopped = rig.Server.StopAsync(limit.Token);
+        await Task.Delay(300);
+        await client.RenameAsync("file.part", "file");
+
+        await stopped;
+        Assert.False(limit.IsCancellationRequested);
+        Assert.NotNull(await rig.Storage.Resolve("alice").Store.StatAsync(VirtualPath.Parse("alice/file")));
+    }
+
+    [Fact]
+    public async Task TheSshLayersRecordsAndOursNameTheSameConnection()
+    {
+        await using var rig = new SshRig();
+        await using (SftpClient client = await rig.ConnectAsync())
+        {
+            await client.UploadAsync(new MemoryStream([1]), "f");
+        }
+
+        await rig.Server.StopAsync();
+        string id = Assert.Single(rig.SshAudit.OfType<SshAuthenticationAudit>().Select(a => a.ConnectionId).Distinct());
+        Assert.NotEmpty(rig.Audit);
+        Assert.All(rig.Audit, record => Assert.Equal(id, record.ConnectionId));
+    }
+
+    [Theory]
+    [InlineData("command=\"internal-sftp\"", true)]
+    [InlineData("restrict,command=\"internal-sftp\"", true)]
+    [InlineData("command=\"sh\"", false)]
+    public async Task AKeyLinesCommandOptionIsHonouredAsDocumented(string options, bool accepted)
+    {
+        using var key = (IDisposable)SshRig.NewKey();
+        var signing = (ISigningKey)key;
+        var user = new StaticUser("alice", Storage.Memory()) { AuthorizedKeys = [options + " " + SshRig.PublicKeyLine(signing)] };
+        if (!accepted)
+        {
+            // A line that cannot be honoured is refused when the users are set up or when the key is offered.
+            await Assert.ThrowsAnyAsync<Exception>(async () =>
+            {
+                await using var refusing = new SshRig(authenticator: new StaticUserProvider([user]));
+                await using SftpClient none = await refusing.ConnectAsync(password: null, signing);
+            });
+            return;
+        }
+
+        await using var rig = new SshRig(authenticator: new StaticUserProvider([user]));
+        await using SftpClient client = await rig.ConnectAsync(password: null, signing);
+        await client.UploadAsync(new MemoryStream([1]), "f");
+        Assert.Single(await client.ListAsync(""));
+    }
 
     [Fact]
     public async Task ListenServesOneLineWithPasswordAndKeyAndFiresOnUploadOnce()

@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using RecursiveAI.OneFileTransfer.AspNetCore;
 using RecursiveAI.OneFileTransfer.Stores;
+using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 
 // S3 and WebDAV mapped on Kestrel from configuration, under NativeAOT: a file written by one is read by the other.
@@ -25,7 +26,9 @@ internal static class AspNetCoreSmoke
         var names = new SubjectAlternativeNameBuilder();
         names.AddDnsName("localhost");
         request.CertificateExtensions.Add(names.Build());
-        using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        // TlsSettings gives a certificate that Windows can serve with: its key has to be more than in memory there.
+        using var tls = new TlsSettings(request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1)));
+        X509Certificate2 certificate = tls.Certificate;
 
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Configuration.Sources.Clear();

@@ -57,6 +57,8 @@ internal sealed partial class ServerChannel : IDisposable
     private readonly SftpServerSettings _settings;
     private readonly Stream _output;
     private readonly ReorderBudget _reorder;
+    private static readonly TimeSpan DrainGrace = TimeSpan.FromSeconds(2);
+
     private readonly SemaphoreSlim _slots;
     private readonly SemaphoreSlim _writing = new(1, 1);
     private readonly Lock _lock = new();
@@ -66,6 +68,9 @@ internal sealed partial class ServerChannel : IDisposable
     private int _version;
     private int _pending;
     private long _activity = Stopwatch.GetTimestamp();
+
+    // When an upload was last closed, as a Stopwatch timestamp; 0 before the first.
+    private long _uploadClosed;
     private bool _writeInProgress;
     private volatile bool _outputFailed;
     private volatile bool _idle;
@@ -270,6 +275,7 @@ internal sealed partial class ServerChannel : IDisposable
         try
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, either.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            long? lastUpload = null;
             while (!stop.IsCancellationRequested)
             {
                 bool closed;
@@ -280,9 +286,16 @@ internal sealed partial class ServerChannel : IDisposable
 
                 if (closed && Volatile.Read(ref _pending) == 0)
                 {
-                    _drained = true;
-                    await _stopReading.CancelAsync().ConfigureAwait(false);
-                    return;
+                    // Clients upload under a temporary name and rename, so the request after a close gets a moment to
+                    // arrive. The moment is counted from the upload closed when the channel first fell quiet, so that
+                    // further uploads cannot put the end off.
+                    lastUpload ??= Volatile.Read(ref _uploadClosed);
+                    if (lastUpload == 0 || Stopwatch.GetElapsedTime(lastUpload.Value) >= DrainGrace)
+                    {
+                        _drained = true;
+                        await _stopReading.CancelAsync().ConfigureAwait(false);
+                        return;
+                    }
                 }
 
                 await Task.Delay(50, stop).ConfigureAwait(false);

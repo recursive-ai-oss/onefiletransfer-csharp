@@ -42,9 +42,12 @@ keys, the channel settings below and a sink for the SSH layer's own audit record
   time to log in is `TransferLimits.LoginTimeout`.
 - **Idle:** a channel is closed after `IdleTimeout` without a request, and a connection that has had no SFTP channel open
   for that long is closed too.
-- **Stopping:** `StopAsync(token)` stops accepting and ends each session once it has no file open; uploads in progress may
-  finish until the token is cancelled. `DisposeAsync` cuts everything off. A cut upload is handled as under
+- **Stopping:** `StopAsync(token)` stops accepting and ends each session once it has no file open. A session that closed
+  an upload less than 2 seconds before that is left until the 2 seconds are over, so that a client which uploads under a
+  temporary name can still rename it. Uploads in progress may finish until the token is cancelled. `DisposeAsync` cuts everything off. A cut upload is handled as under
   [Interrupted uploads](#interrupted-uploads-and-resume).
+- **Audit:** the host's records of an SFTP connection carry a `ConnectionId`, the same as in the records `SshAudit`
+  receives from the SSH layer.
 - **Algorithms** are OneSsh's defaults. A client that offers only ChaCha20-Poly1305 or AES-CTR ciphers cannot connect.
 
 ## Connecting

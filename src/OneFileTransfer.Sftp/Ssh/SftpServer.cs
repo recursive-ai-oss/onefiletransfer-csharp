@@ -46,7 +46,7 @@ public sealed class SftpServer : IAsyncDisposable
             Authenticator = new Authenticator(this),
             Policy = new SshSessionPolicy { Subsystems = [Subsystem] },
             Subsystems = ImmutableDictionary<string, SshSessionHandler>.Empty.Add(Subsystem, ServeSftpAsync),
-            AdmitConnection = (_, _) => new(Admit()),
+            AdmitConnection = (info, _) => new(Admit(info)),
             Limits = SshLimits.Default with { AuthenticationTimeout = host.Limits.LoginTimeout },
             ServerLimits = new SshServerLimits
             {
@@ -212,7 +212,8 @@ public sealed class SftpServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Stops accepting and ends each session once it has no file or directory open and nothing outstanding; transfers in
+    /// Stops accepting and ends each session once it has no file or directory open and nothing outstanding; a session that
+    /// closed an upload less than two seconds before that is left until then, so that the client can still rename it. Transfers in
     /// progress are allowed to finish until <paramref name="cancellationToken"/> is cancelled, after which they are cut off
     /// (uploads are kept for resume where the settings and the storage target allow). Returns when every connection has ended
     /// and every session is closed.
@@ -285,8 +286,7 @@ public sealed class SftpServer : IAsyncDisposable
                 continue;
             }
 
-            var peer = new TransferConnection(Subsystem, remote, isEncrypted: true);
-            var connection = new Connection(peer, Host.BeginLoginExchange(peer), _abort.Token);
+            var connection = new Connection(remote, _abort.Token);
             var listed = new TaskCompletionSource();
             _connections[connection] = ServeAsync(connection, socket, listed.Task);
             listed.SetResult();
@@ -301,7 +301,8 @@ public sealed class SftpServer : IAsyncDisposable
         try
         {
             using var transport = new NetworkStream(socket, ownsSocket: true);
-            await SshServer.ServeAsync(transport, _ssh, connection.Peer.RemoteEndPoint, connection.Closing).ConfigureAwait(false);
+            // Returns once the connection's channels have ended and every session opened for it is closed.
+            await SshServer.ServeAsync(transport, _ssh, connection.RemoteEndPoint, connection.Closing).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -309,20 +310,20 @@ public sealed class SftpServer : IAsyncDisposable
         }
 
         // Keys offered by a client that never logged in count now.
-        connection.Exchange.Dispose();
-
-        // Sessions are closed after their channels have ended, which may be a little after the connection has.
-        await connection.ReleasedAsync().ConfigureAwait(false);
+        connection.Exchange?.Dispose();
         connection.Dispose();
         _connections.TryRemove(connection, out _);
     }
 
-    // The connection limits of the host, applied before a byte is exchanged.
-    private IDisposable? Admit()
+    // Called before a byte is exchanged: the connection takes its identity, and the host's connection limits are applied.
+    private IDisposable? Admit(SshConnectionInfo info)
     {
+        Connection connection = _current.Value!;
+        var peer = new TransferConnection(Subsystem, connection.RemoteEndPoint, isEncrypted: true) { ConnectionId = info.ConnectionId };
+        connection.Exchange = Host.BeginLoginExchange(peer);
         try
         {
-            return Host.OpenConnection(_current.Value!.Peer);
+            return Host.OpenConnection(peer);
         }
         catch (LimitExceededException)
         {
@@ -333,7 +334,7 @@ public sealed class SftpServer : IAsyncDisposable
     private async Task<int> ServeSftpAsync(SshSessionContext session, CancellationToken cancellationToken)
     {
         Connection connection = _current.Value!;
-        var login = (Login)session.Principal.State!;
+        var transfer = (TransferSession)session.Principal.State!;
         if (!connection.TryBeginChannel())
         {
             return 1;
@@ -342,7 +343,7 @@ public sealed class SftpServer : IAsyncDisposable
         try
         {
             await SftpServerChannel.ServeAsync(
-                login.Session, session.StandardInput, session.StandardOutput, Settings, _stopping.Token, cancellationToken).ConfigureAwait(false);
+                transfer, session.StandardInput, session.StandardOutput, Settings, _stopping.Token, cancellationToken).ConfigureAwait(false);
             return 0;
         }
         finally
@@ -359,30 +360,28 @@ public sealed class SftpServer : IAsyncDisposable
 
         private readonly Lock _lock = new();
         private readonly CancellationTokenSource _closing;
-        private readonly List<Login> _logins = [];
         private int _channels;
         private bool _served;
         private bool _stopping;
 
-        public Connection(TransferConnection peer, LoginExchange exchange, CancellationToken abort)
+        public Connection(IPEndPoint? remoteEndPoint, CancellationToken abort)
         {
-            Peer = peer;
-            Exchange = exchange;
+            RemoteEndPoint = remoteEndPoint;
             _closing = CancellationTokenSource.CreateLinkedTokenSource(abort);
             Closing = _closing.Token;
         }
 
-        public TransferConnection Peer { get; }
+        public IPEndPoint? RemoteEndPoint { get; }
 
-        public LoginExchange Exchange { get; }
+        // Set when the connection is admitted, before anyone can try to log in.
+        public LoginExchange? Exchange { get; set; }
 
         public CancellationToken Closing { get; }
 
-        public void Add(Login login, TimeSpan idleTimeout)
+        public void LoggedIn(TimeSpan idleTimeout)
         {
             lock (_lock)
             {
-                _logins.Add(login);
                 if (_channels == 0 && !_stopping)
                 {
                     CloseAfter(idleTimeout);
@@ -429,14 +428,6 @@ public sealed class SftpServer : IAsyncDisposable
             }
         }
 
-        public Task ReleasedAsync()
-        {
-            lock (_lock)
-            {
-                return Task.WhenAll(_logins.Select(login => login.Released));
-            }
-        }
-
         public void Dispose()
         {
             lock (_lock)
@@ -460,28 +451,6 @@ public sealed class SftpServer : IAsyncDisposable
             catch (ObjectDisposedException)
             {
                 // The connection is over; a late callback has nothing to close.
-            }
-        }
-    }
-
-    // One accepted login. The SSH server disposes it once, when the connection has ended and its handlers have returned.
-    private sealed class Login(TransferSession session) : IAsyncDisposable
-    {
-        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public TransferSession Session { get; } = session;
-
-        public Task Released => _released.Task;
-
-        public async ValueTask DisposeAsync()
-        {
-            try
-            {
-                await Session.DisposeAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                _released.TrySetResult();
             }
         }
     }
@@ -518,7 +487,7 @@ public sealed class SftpServer : IAsyncDisposable
                         }
 
                         // A query: the client has proved nothing yet, so nothing is opened for it.
-                        return await connection.Exchange.CheckPublicKeyAsync(credential, cancellationToken).ConfigureAwait(false)
+                        return await connection.Exchange!.CheckPublicKeyAsync(credential, cancellationToken).ConfigureAwait(false)
                             ? SshAuthenticationResult.Accept(new SshPrincipal(attempt.UserName))
                             : SshAuthenticationResult.Reject;
 
@@ -534,10 +503,10 @@ public sealed class SftpServer : IAsyncDisposable
 
         private async ValueTask<SshAuthenticationResult> LoginAsync(Connection connection, Credential credential, CancellationToken cancellationToken)
         {
-            TransferSession session = await connection.Exchange.LoginAsync(credential, cancellationToken).ConfigureAwait(false);
-            var login = new Login(session);
-            connection.Add(login, server.Settings.IdleTimeout);
-            return SshAuthenticationResult.Accept(new SshPrincipal(credential.UserName!) { State = login });
+            // The SSH server disposes the session once, when the connection has ended and its handlers have returned.
+            TransferSession session = await connection.Exchange!.LoginAsync(credential, cancellationToken).ConfigureAwait(false);
+            connection.LoggedIn(server.Settings.IdleTimeout);
+            return SshAuthenticationResult.Accept(new SshPrincipal(credential.UserName!) { State = session });
         }
     }
 }

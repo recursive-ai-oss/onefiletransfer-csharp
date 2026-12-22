@@ -199,6 +199,7 @@ public sealed class SftpHostingTests : IDisposable
         { "hostKeys:0:path", "garbage", "not an OpenSSH private key" },
         { "hostKeys:0:path", "exposed", "chmod 600" },
         { "hostKeys:0:path", "unreadable", "cannot be read" },
+        { "hostKeys:0:path", "a directory", "cannot be read" },
         { "hostKeys:0:passphrase", "encrypted", "needs its passphrase" },
         { "hostKeys:0:passphrase", "wrong passphrase", "does not open" },
         { "hostKeys:1:path", "twice", "already a host key" },
@@ -219,6 +220,10 @@ public sealed class SftpHostingTests : IDisposable
         {
             case "missing":
                 File.Delete(path);
+                break;
+            case "a directory":
+                File.Delete(path);
+                Directory.CreateDirectory(path);
                 break;
             case "garbage":
                 File.WriteAllText(path, "private-material-that-is-not-a-key");
