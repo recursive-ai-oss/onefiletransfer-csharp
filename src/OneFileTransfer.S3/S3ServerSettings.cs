@@ -23,6 +23,12 @@ public sealed record S3ServerSettings
     public TlsSettings? Tls { get; init; }
 
     /// <summary>
+    /// The path the server is mounted under, such as <c>/s3</c>, exactly as clients send it: their endpoint URL ends with it, and
+    /// signatures cover it. A request outside it is refused. Empty (the default) for the root.
+    /// </summary>
+    public string PathBase { get; init; } = "";
+
+    /// <summary>
     /// The host name under which virtual-hosted requests are addressed: with <c>s3.example.com</c>, a request for
     /// <c>photos.s3.example.com</c> is for bucket <c>photos</c>. Path-style requests always work. Null (the default) accepts
     /// path style only.

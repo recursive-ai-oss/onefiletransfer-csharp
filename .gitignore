@@ -18,6 +18,7 @@
 !/src/
 !/tests/
 !/fuzz/
+!/samples/
 !/tools/
 !/docs/
 !/tools/

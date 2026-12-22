@@ -6,10 +6,25 @@
 
   <ItemGroup>
     <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
+    <ProjectReference Include="../OneFileTransfer.As2/OneFileTransfer.As2.csproj" />
+    <ProjectReference Include="../OneFileTransfer.Ftp/OneFileTransfer.Ftp.csproj" />
+    <ProjectReference Include="../OneFileTransfer.S3/OneFileTransfer.S3.csproj" />
+    <ProjectReference Include="../OneFileTransfer.WebDav/OneFileTransfer.WebDav.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <!-- A hosted SFTP server lives in Sftp/ and is built only with the SFTP package. -->
+  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
+    <DefineConstants>$(DefineConstants);ONEFILETRANSFER_SFTP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeSftp)' == 'true'">
+    <ProjectReference Include="../OneFileTransfer.Sftp/OneFileTransfer.Sftp.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
+    <Compile Remove="Sftp/**" />
   </ItemGroup>
 
 </Project>
