@@ -140,3 +140,15 @@ export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
 aws --endpoint-url http://127.0.0.1:9000 s3 mb s3://inbound
 dotnet run --project SftpPull -p:IncludeSftp=true
 ```
+
+## AspNetCoreHost
+
+FTPS, S3, WebDAV and AS2 in one application, set up in [appsettings.json](AspNetCoreHost/appsettings.json). Run it from its own
+folder. It makes its certificates in `data/certificates` on the first run, and its user `alice` has the password given in that file.
+
+```sh
+cd AspNetCoreHost
+dotnet run
+curl --cacert data/certificates/server.pem -u alice:sample-password-change-me -T ../README.md https://localhost:8443/dav/README.md
+curl --ssl-reqd --cacert data/certificates/server.pem -u alice:sample-password-change-me ftp://127.0.0.1:2121/
+```
