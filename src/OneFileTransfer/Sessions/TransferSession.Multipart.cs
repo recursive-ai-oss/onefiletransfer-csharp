@@ -122,12 +122,27 @@ public sealed partial class TransferSession
     /// </summary>
     /// <exception cref="PathNotFoundException">There is no such source file, or no such upload for this path.</exception>
     /// <exception cref="TransferProtocolException">The range is not inside the source.</exception>
+    public ValueTask<UploadPart> CopyPartAsync(
+        VirtualPath source,
+        ByteRange range,
+        VirtualPath destination,
+        string uploadId,
+        int partNumber,
+        CancellationToken cancellationToken = default) =>
+        CopyPartAsync(source, range, destination, uploadId, partNumber, null, cancellationToken);
+
+    /// <summary>
+    /// As the other overload, and shows the caller the bytes of the part as they are copied, in order, for instance to compute a
+    /// checksum of them. Each block is valid only during the call, which must not change it. The part is stored only if this
+    /// method returns.
+    /// </summary>
     public async ValueTask<UploadPart> CopyPartAsync(
         VirtualPath source,
         ByteRange range,
         VirtualPath destination,
         string uploadId,
         int partNumber,
+        Action<ReadOnlyMemory<byte>>? onContent,
         CancellationToken cancellationToken = default)
     {
         Demand(Permissions.Read | Permissions.Write, AuditAction.Copy, source);
@@ -148,7 +163,8 @@ public sealed partial class TransferSession
             source).ConfigureAwait(false);
         await using (content.ConfigureAwait(false))
         {
-            UploadPart part = await UploadPartAsync(destination, uploadId, partNumber, content, cancellationToken).ConfigureAwait(false);
+            Stream read = onContent is null ? content : new ObservedStream(content, onContent);
+            UploadPart part = await UploadPartAsync(destination, uploadId, partNumber, read, cancellationToken).ConfigureAwait(false);
             Audit(AuditAction.Copy, AuditOutcome.Succeeded, source, destination, "part");
             return part;
         }
@@ -308,6 +324,46 @@ public sealed partial class TransferSession
 
             return record;
         }
+    }
+
+    // Shows each block to a caller as it is read.
+    private sealed class ObservedStream(Stream inner, Action<ReadOnlyMemory<byte>> onContent) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int count = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            onContent(buffer[..count]);
+            return count;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void Flush()
+        {
+        }
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     // Holds a part to the size limit and the quota while the store reads it.

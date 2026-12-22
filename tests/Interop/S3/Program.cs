@@ -2,17 +2,21 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Interop.S3;
 using RecursiveAI.OneFileTransfer.S3;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Stores;
+using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 
 // Drives real S3 clients, as black boxes, against S3Server on loopback:
 //   dotnet run --project tests/Interop/S3 -- --rclone <path> --s3cmd <path to venv> [--aws <path>] [--curl <path>]
-//       [--work <directory>] [--azure <connection string>] [--memory-store] [--serve | --memory <GiB>]
+//       [--work <directory>] [--azure <connection string>] [--memory-store] [--only <part>] [--serve | --memory <GiB>]
+// The parts are aws, rclone, s3cmd, presigned and virtual-host; without --only all of them run. virtual-host uses HTTPS with a
+// certificate made for the run and puts the bucket in the host name, under s3.localhost, which must resolve to loopback.
 // The server stores on local disk under the work directory, in memory with --memory-store, or in Azure Blob containers with
 // --azure (an emulator's connection string).
 // --memory moves one object of that size each way and reports the process's peak resident memory.
@@ -34,7 +38,15 @@ Directory.CreateDirectory(Path.Combine(work, "home"));
 string[] names = ["aws", "rclone", "s3cmd"];
 var keys = names.ToDictionary(n => n, n => (Id: "TEST" + RandomNumberGenerator.GetHexString(16), Secret: RandomNumberGenerator.GetHexString(40)));
 
+string only = Option("--only", "");
+if (only is not ("" or "aws" or "rclone" or "s3cmd" or "presigned" or "virtual-host"))
+{
+    Console.WriteLine("no such part: " + only);
+    return 64;
+}
+
 var uploads = new List<string>();
+var downloads = new List<DownloadEvent>();
 var events = new TransferEvents
 {
     OnUpload = (e, _) =>
@@ -42,6 +54,15 @@ var events = new TransferEvents
         lock (uploads)
         {
             uploads.Add(e.User.Name + e.Path.Value);
+        }
+
+        return default;
+    },
+    OnDownload = (e, _) =>
+    {
+        lock (downloads)
+        {
+            downloads.Add(e);
         }
 
         return default;
@@ -153,10 +174,16 @@ string Large(string name, int mebibytes)
     return path;
 }
 
-await AwsAsync();
-await RcloneAsync();
-await S3cmdAsync();
-await PresignedAsync();
+foreach ((string part, Func<Task> run) in new (string, Func<Task>)[]
+{
+    ("aws", AwsAsync), ("rclone", RcloneAsync), ("s3cmd", S3cmdAsync), ("presigned", PresignedAsync), ("virtual-host", VirtualHostAsync),
+})
+{
+    if (only.Length == 0 || only == part)
+    {
+        await run();
+    }
+}
 
 Console.WriteLine($"onUpload fired {uploads.Count} times, for {uploads.Distinct().Count()} objects");
 Console.WriteLine($"{(failures == 0 ? "all checks passed" : $"{failures} checks FAILED")} in {clock.Elapsed.TotalSeconds:F0} s");
@@ -267,13 +294,162 @@ async Task AwsAsync()
     before = Uploaded("aws");
     Check("aws multipart upload", (await Aws("s3", "cp", large, "s3://aws-bucket/large.bin")).Code == 0);
     Check("aws one event for multipart", Uploaded("aws") - before == 1);
+    lock (downloads)
+    {
+        downloads.Clear();
+    }
+
     Check("aws multipart download", (await Aws("s3", "cp", "s3://aws-bucket/large.bin", "aws-large.down")).Code == 0 && SameFile(large, Path.Combine(work, "aws-large.down")));
+    lock (downloads)
+    {
+        // The client fetches a large object in ranges; each says so.
+        long length = new FileInfo(large).Length;
+        Check("aws ranged download events", downloads.Count > 1 && downloads.All(d => !d.IsWholeFile) && downloads.Sum(d => d.Range.Length!.Value) == length);
+    }
+
+    await AwsChecksumsAsync();
     Check("aws multipart copy", (await Aws("s3", "cp", "s3://aws-bucket/large.bin", "s3://aws-bucket/large.copy")).Code == 0
         && (await Aws("s3", "cp", "s3://aws-bucket/large.copy", "aws-large.copy")).Code == 0 && SameFile(large, Path.Combine(work, "aws-large.copy")));
 
     Check("aws delete", (await Aws("s3", "rm", "--recursive", "s3://aws-bucket/many")).Code == 0
         && (await Aws("s3api", "list-objects-v2", "--bucket", "aws-bucket", "--prefix", "many/", "--query", "length(Contents || `[]`)")).Out.Trim() == "0");
     Check("aws delete one", (await Aws("s3", "rm", "s3://aws-bucket/meta")).Code == 0 && (await Aws("s3api", "head-object", "--bucket", "aws-bucket", "--key", "meta")).Code != 0);
+}
+
+// A multipart upload completed with a checksum of the whole object, of each type, wrong and then right.
+async Task AwsChecksumsAsync()
+{
+    string log = "aws-checksums";
+    Task<(int Code, string Out)> Aws(params string[] a) => RunAsync(aws, log, a);
+    byte[] first = RandomNumberGenerator.GetBytes(5 << 20);
+    byte[] second = RandomNumberGenerator.GetBytes(1000);
+    File.WriteAllBytes(Path.Combine(work, "sum-1"), first);
+    File.WriteAllBytes(Path.Combine(work, "sum-2"), second);
+    File.WriteAllBytes(Path.Combine(work, "sum-whole"), [.. first, .. second]);
+
+    // The client's own full-object value, which the server checks on a single upload.
+    string crc = (await Aws("s3api", "put-object", "--bucket", "aws-bucket", "--key", "sum-single", "--body", "sum-whole", "--checksum-algorithm", "CRC32C",
+        "--query", "ChecksumCRC32C", "--output", "text")).Out.Trim();
+    string sha = Convert.ToBase64String(SHA256.HashData([.. SHA256.HashData(first), .. SHA256.HashData(second)])) + "-2";
+
+    foreach ((string algorithm, string type, string right) in new[] { ("CRC32C", "FULL_OBJECT", crc), ("SHA256", "COMPOSITE", sha) })
+    {
+        string key = "sum-" + type;
+        log = "aws-checksums-" + type;
+        string id = (await Aws("s3api", "create-multipart-upload", "--bucket", "aws-bucket", "--key", key, "--checksum-algorithm", algorithm,
+            "--checksum-type", type, "--query", "UploadId", "--output", "text")).Out.Trim();
+        var listed = new List<string>();
+        foreach (int number in new[] { 1, 2 })
+        {
+            string tag = (await Aws("s3api", "upload-part", "--bucket", "aws-bucket", "--key", key, "--upload-id", id, "--part-number",
+                number.ToString(CultureInfo.InvariantCulture), "--body", "sum-" + number.ToString(CultureInfo.InvariantCulture),
+                "--checksum-algorithm", algorithm, "--query", "ETag", "--output", "text")).Out.Trim().Trim('"');
+            listed.Add($"{{\"PartNumber\":{number},\"ETag\":\"{tag}\"}}");
+        }
+
+        File.WriteAllText(Path.Combine(work, "sum-parts.json"), $"{{\"Parts\":[{string.Join(',', listed)}]}}");
+        Task<(int Code, string Out)> Complete(string value) => Aws("s3api", "complete-multipart-upload", "--bucket", "aws-bucket", "--key", key,
+            "--upload-id", id, "--multipart-upload", "file://sum-parts.json", "--checksum-type", type, algorithm == "CRC32C" ? "--checksum-crc32-c" : "--checksum-sha256", value);
+        string wrong = (right[0] == 'A' ? "B" : "A") + right[1..];
+        Check($"aws {type} {algorithm} mismatch refused", (await Complete(wrong)).Code != 0
+            && File.ReadAllText(Path.Combine(work, log + ".log")).Contains("BadDigest", StringComparison.Ordinal)
+            && (await Aws("s3api", "head-object", "--bucket", "aws-bucket", "--key", key)).Code != 0);
+        Check($"aws {type} {algorithm} verified", (await Complete(right)).Code == 0
+            && (await Aws("s3", "cp", "s3://aws-bucket/" + key, "sum.down")).Code == 0
+            && SameFile(Path.Combine(work, "sum-whole"), Path.Combine(work, "sum.down")));
+    }
+}
+
+// HTTPS with the bucket in the host name: a second server over the same users and storage.
+async Task VirtualHostAsync()
+{
+    const string Domain = "s3.localhost";
+    using var caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var caRequest = new CertificateRequest("CN=S3 interop test CA", caKey, HashAlgorithmName.SHA256);
+    caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+    caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+    caRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caRequest.PublicKey, false));
+    using X509Certificate2 ca = caRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(2));
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var request = new CertificateRequest("CN=" + Domain, key, HashAlgorithmName.SHA256);
+    var names = new SubjectAlternativeNameBuilder();
+    names.AddDnsName(Domain);
+    names.AddDnsName("*." + Domain);
+    request.CertificateExtensions.Add(names.Build());
+    request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], false));
+    request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(ca, true, false));
+    using X509Certificate2 leaf = request.Create(ca, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), RandomNumberGenerator.GetBytes(8));
+    string bundle = Path.Combine(work, "test-ca.pem");
+    File.WriteAllText(bundle, ca.ExportCertificatePem());
+
+    await using S3Server secure = S3Server.Start(new S3ServerSettings
+    {
+        Host = new TransferHost(new TransferHostSettings { Authenticator = users, Events = events }),
+        EndPoint = new IPEndPoint(IPAddress.Loopback, 0),
+        Tls = TlsSettings.FromPem(leaf.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem()),
+        BaseHostName = Domain,
+        OnError = e => Console.WriteLine("server error: " + e),
+    });
+    string port = secure.LocalEndPoint.Port.ToString(CultureInfo.InvariantCulture);
+    string plain = endpoint;
+    endpoint = $"https://{Domain}:{port}";
+    string config = Path.Combine(work, "home", "aws-config");
+    File.WriteAllText(config, "[default]\ns3 =\n    addressing_style = virtual\n");
+    File.WriteAllText(Path.Combine(work, "rclone-vh.conf"), $"""
+        [vh]
+        type = s3
+        provider = Other
+        access_key_id = {keys["rclone"].Id}
+        secret_access_key = {keys["rclone"].Secret}
+        endpoint = {endpoint}
+        region = us-east-1
+        force_path_style = false
+
+        """);
+
+    string small = Path.Combine(work, "vh-small.bin");
+    File.WriteAllBytes(small, RandomNumberGenerator.GetBytes(3000));
+    string large = Large("vh-large.bin", 20);
+
+    // aws: --debug writes the URL of each request to the log.
+    Task<(int Code, string Out)> Aws(params string[] a) => RunAsync(aws, "aws-vhost", ["--debug", "--ca-bundle", bundle, .. a]);
+    Check("virtual host aws make bucket", (await Aws("s3", "mb", "s3://vh-aws")).Code == 0);
+    Check("virtual host aws upload", (await Aws("s3", "cp", small, "s3://vh-aws/dir/small.bin")).Code == 0);
+    Check("virtual host aws list", (await Aws("s3", "ls", "s3://vh-aws/dir/")).Out.Contains("small.bin", StringComparison.Ordinal));
+    Check("virtual host aws download", (await Aws("s3", "cp", "s3://vh-aws/dir/small.bin", "vh-aws-small.down")).Code == 0
+        && SameFile(small, Path.Combine(work, "vh-aws-small.down")));
+    Check("virtual host aws multipart upload", (await Aws("s3", "cp", large, "s3://vh-aws/large.bin")).Code == 0);
+    Check("virtual host aws multipart download", (await Aws("s3", "cp", "s3://vh-aws/large.bin", "vh-aws-large.down")).Code == 0
+        && SameFile(large, Path.Combine(work, "vh-aws-large.down")));
+    string link = (await Aws("s3", "presign", "s3://vh-aws/dir/small.bin")).Out.Trim();
+    Check("virtual host presigned link", link.StartsWith($"https://vh-aws.{Domain}:{port}/", StringComparison.Ordinal)
+        && (await RunAsync(curl, "curl-vhost", "-q", "-sS", "-f", "--noproxy", "*", "--cacert", bundle, "-o", "vh-curl.down", link)).Code == 0
+        && SameFile(small, Path.Combine(work, "vh-curl.down")));
+    Check("virtual host aws delete", (await Aws("s3", "rm", "--recursive", "s3://vh-aws/")).Code == 0
+        && (await Aws("s3", "ls", "s3://vh-aws/", "--recursive")).Out.Trim().Length == 0);
+    string log = File.ReadAllText(Path.Combine(work, "aws-vhost.log"));
+    Check("aws put the bucket in the host name", log.Contains($"https://vh-aws.{Domain}:{port}/", StringComparison.Ordinal)
+        && log.Contains("partNumber=", StringComparison.Ordinal) && !log.Contains($"{Domain}:{port}/vh-aws", StringComparison.Ordinal));
+
+    // rclone: --dump headers writes the Host of each request to the log.
+    Task<(int Code, string Out)> Rclone(params string[] a) => RunAsync(rclone, "rclone-vhost",
+        [.. a, "--config", Path.Combine(work, "rclone-vh.conf"), "--ca-cert", bundle, "--retries", "1", "--low-level-retries", "2", "-vv", "--dump", "headers"]);
+    Check("virtual host rclone make bucket", (await Rclone("mkdir", "vh:vh-rclone")).Code == 0);
+    Check("virtual host rclone upload", (await Rclone("copyto", small, "vh:vh-rclone/dir/small.bin")).Code == 0);
+    Check("virtual host rclone list", (await Rclone("lsf", "vh:vh-rclone/dir")).Out.Contains("small.bin", StringComparison.Ordinal));
+    Check("virtual host rclone download", (await Rclone("copyto", "vh:vh-rclone/dir/small.bin", "vh-rclone-small.down")).Code == 0
+        && SameFile(small, Path.Combine(work, "vh-rclone-small.down")));
+    Check("virtual host rclone multipart upload", (await Rclone("copyto", large, "vh:vh-rclone/large.bin", "--s3-upload-cutoff", "5Mi", "--s3-chunk-size", "5Mi")).Code == 0);
+    Check("virtual host rclone multipart download", (await Rclone("copyto", "vh:vh-rclone/large.bin", "vh-rclone-large.down")).Code == 0
+        && SameFile(large, Path.Combine(work, "vh-rclone-large.down")));
+    Check("virtual host rclone delete", (await Rclone("delete", "vh:vh-rclone")).Code == 0
+        && (await Rclone("lsf", "-R", "--files-only", "vh:vh-rclone")).Out.Trim().Length == 0);
+    log = File.ReadAllText(Path.Combine(work, "rclone-vhost.log"));
+    Check("rclone put the bucket in the host name", log.Contains($"Host: vh-rclone.{Domain}:{port}", StringComparison.Ordinal)
+        && log.Contains("partNumber=", StringComparison.Ordinal) && !log.Contains($"Host: {Domain}:{port}", StringComparison.Ordinal));
+
+    File.Delete(config);
+    endpoint = plain;
 }
 
 async Task RcloneAsync()
@@ -354,6 +530,9 @@ async Task PresignedAsync()
     string Presign(string method, string path, DateTimeOffset at, TimeSpan lifetime) =>
         endpoint + path + "?" + AwsSignatureV4.PresignedQuery(
             credentials, new CredentialScope(at, "us-east-1"), method, path, [], [new("host", host)], lifetime);
+
+    // There already when the aws part ran first.
+    await RunAsync(aws, "curl", "s3", "mb", "s3://aws-bucket");
 
     DateTimeOffset now = DateTimeOffset.UtcNow;
     string file = Path.Combine(source, "plain.txt");

@@ -30,3 +30,5 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - ASP.NET Core hosting (`RecursiveAI.OneFileTransfer.AspNetCore`): `MapS3`, `MapWebDav` and `MapAs2` on the application's own web server, at the root or under a path, FTP and FTPS as a hosted service, users, storage, limits and servers from configuration, audit events through `ILogger`, ASP.NET Core Identity sign-in, and `S3ServerSettings.PathBase`.
 - The FTP, SFTP and WebDAV clients report the same errors for the same refusals; the FTP client no longer replaces a file on rename unless asked to.
 - Hosted SFTP in ASP.NET Core applications, in builds with SFTP. Stopping an application now gives FTP, SFTP and AS2 receipts its whole shutdown timeout, a stopping FTP server still answers about a file just sent, and `FEAT` lists `MFMT` only where times can be set.
+- Download events say which part of the file was sent and whether that was all of it.
+- The S3 server verifies the whole-object checksum of a multipart upload, full-object or composite.

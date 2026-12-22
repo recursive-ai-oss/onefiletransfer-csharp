@@ -26,7 +26,9 @@ is the file `/photos/2030/a.jpg` that the same user sees over every other protoc
 - Each user has their own buckets. Two users share objects only if the application gives them the same storage root.
 
 Path-style addressing always works. With `S3ServerSettings.BaseHostName`, `bucket.<base name>` in the Host field names the
-bucket too.
+bucket too (virtual-hosted style). Every such name has to resolve to the server, and over TLS the certificate has to cover
+`*.<base name>` as well as the base name. A wildcard covers one label, so a bucket with a dot in its name can only be reached
+over TLS in path style.
 
 ## Operations
 
@@ -73,8 +75,33 @@ chunk signatures, hashes and checksums first, so the storage target never holds 
 is published only then, and only if the pre-commit hook accepts it. The upload event fires once per object, after
 publication: never per part, and not for copies.
 
-A checksum sent with CompleteMultipartUpload for the whole object is not verified; each part's is verified when it arrives.
 Checksum parameters in the query of a presigned URL are ignored.
+
+## Checksums of multipart uploads
+
+Each part's checksum is verified as the part arrives. A checksum of the whole object given with CompleteMultipartUpload
+(Amazon S3 User Guide, "Checking object integrity") is verified before the parts are joined:
+
+| Algorithm | `FULL_OBJECT` | `COMPOSITE` |
+|---|---|---|
+| CRC32, CRC32C | yes | yes |
+| CRC64NVME | yes | no |
+| SHA-1, SHA-256 | no | yes |
+
+- A value or a type that does not match is `BadDigest`. No object appears, an existing one is left as it was, and the upload
+  stays pending, to be completed or aborted.
+- The type is the one the completion names, else the one named at creation. An algorithm named at creation without a type is
+  composite, except CRC64NVME. With neither named, a value ending in `-<parts>` is composite, and otherwise a CRC is of the
+  full object and a SHA is composite.
+- The object is never read again for this. The value is worked out from checksums taken as the parts arrived or were copied:
+  of the algorithm named at creation and of the one a part was sent with, or CRC64NVME when there was neither. A completion
+  with an algorithm that was not computed for every part is `InvalidRequest`: a checksum is never accepted unverified.
+  Amazon S3 is laxer for an upload that named no algorithm.
+- Those checksums are held in memory, for up to 100,000 parts per user and 10,000 uploads. After a restart, or beyond those
+  limits, an upload can still be completed without a checksum of the whole object; to give one, upload the parts again.
+- `x-amz-mp-object-size`, when given, has to be the sum of the parts (`InvalidRequest`). A part checksum listed in the
+  completion document has to match the part (`InvalidPart`), where it is known.
+- The result repeats a verified checksum and its type. It is not stored with the object, so later reads do not report it.
 
 ## Keys and paths
 
@@ -137,9 +164,16 @@ the size limit `EntityTooLarge`, and a failure of the storage target `ServiceUna
 ## Tested clients
 
 `tests/Interop/S3` drives the AWS CLI, rclone and s3cmd, fetched by `tools/fetch-s3-clients.sh`, and curl with presigned URLs
-against this server on the local disk, memory and Azure Blob (emulator) targets. Observed with AWS CLI 2.34.44, rclone 1.76.1
-and s3cmd 2.4.0:
+against this server on the local disk, memory and Azure Blob (emulator) targets. Its `virtual-host` part runs the AWS CLI and
+rclone over HTTPS with the bucket in the host name, under `s3.localhost`; `--only` runs one part at a time.
+
+For virtual-hosted style, set `addressing_style = virtual` under `s3` in the AWS CLI's configuration, or
+`force_path_style = false` for rclone. A private certificate authority is given with `--ca-bundle` and `--ca-cert`.
+
+Observed with AWS CLI 2.34.44, rclone 1.76.1 and s3cmd 2.4.0:
 
 - all three upload large files in parts on their own (above 8 MiB, 200 MiB and 15 MiB);
 - the AWS CLI copies large objects with UploadPartCopy;
+- the AWS CLI lists each part's CRC64NVME when it completes an upload, and downloads large objects in ranges; rclone sends no
+  checksum on completion;
 - rclone sends `x-amz-meta-mtime` and rewrites it with a copy onto itself when the time it reads back differs.

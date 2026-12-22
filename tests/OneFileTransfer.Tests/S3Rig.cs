@@ -53,6 +53,7 @@ internal sealed class S3Rig : IAsyncDisposable
             {
                 OnUpload = (e, _) => { lock (Uploads) { Uploads.Add(e.User.Name + e.Path.Value); } return default; },
                 PreCommit = (e, _) => new(!e.Path.Value.Contains("reject", StringComparison.Ordinal)),
+                OnDownload = (e, _) => { lock (Downloads) { Downloads.Add(e); } return default; },
             },
             Audit = e => { lock (Audit) { Audit.Add(e); } },
         });
@@ -75,6 +76,8 @@ internal sealed class S3Rig : IAsyncDisposable
     public S3Server Server { get; }
 
     public List<string> Uploads { get; } = [];
+
+    public List<DownloadEvent> Downloads { get; } = [];
 
     public List<AuditEvent> Audit { get; } = [];
 

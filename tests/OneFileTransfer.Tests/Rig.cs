@@ -36,7 +36,11 @@ internal sealed class Rig
             {
                 PreCommit = preCommit is null ? null : (e, _) => preCommit(e),
                 OnUpload = (e, _) => Record("upload " + e.Path),
-                OnDownload = (e, _) => Record($"download {e.Entry.Path} {e.BytesRead}"),
+                OnDownload = (e, _) =>
+                {
+                    Downloads.Add(e);
+                    return Record($"download {e.Entry.Path} {e.BytesRead}");
+                },
                 OnDelete = (e, _) => Record("delete " + e.Path),
                 OnRename = (e, _) => Record($"rename {e.Path} {e.NewPath}"),
                 OnLogin = (e, _) => Record("login " + e.User.Name),
@@ -62,6 +66,8 @@ internal sealed class Rig
     public long? Quota { get; set; }
 
     public List<string> Events { get; } = [];
+
+    public List<DownloadEvent> Downloads { get; } = [];
 
     public List<AuditEvent> Audit { get; } = [];
 
