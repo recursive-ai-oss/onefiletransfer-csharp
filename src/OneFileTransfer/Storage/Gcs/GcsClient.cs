@@ -52,7 +52,7 @@ public sealed class GcsClient
         _root = $"{Endpoint.Scheme}://{Endpoint.Authority}{Endpoint.AbsolutePath.TrimEnd('/')}";
         _credentials = Settings.Credentials
             ?? GoogleCredentialProviders.Default(new GoogleCredentialChainSettings { TimeProvider = Settings.TimeProvider });
-        _http = new CloudHttp(Settings.HttpHandler, Settings.Retry, Settings.TimeProvider);
+        _http = new CloudHttp(CloudHttp.Trusting(Settings.TrustedRoots, Settings.HttpHandler), Settings.Retry, Settings.TimeProvider);
     }
 
     /// <summary>The settings.</summary>

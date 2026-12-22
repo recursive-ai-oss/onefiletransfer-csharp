@@ -2,6 +2,8 @@ using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Xml;
 
@@ -111,8 +113,11 @@ internal sealed class CloudHttp
                     || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
                 {
                     // The message is not passed on: it can name the request URI.
+                    string problem = e is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
+                        ? "the TLS handshake failed or the service's certificate was not accepted"
+                        : "the service could not be reached or the connection broke";
                     failure = new CloudFailure(
-                        new RemoteStorageException($"{operation} failed: the service could not be reached or the connection broke ({e.GetType().Name})."),
+                        new RemoteStorageException($"{operation} failed: {problem} ({e.GetType().Name})."),
                         Transient: true);
                 }
                 finally
@@ -211,6 +216,33 @@ internal sealed class CloudHttp
     private static class Shared
     {
         public static readonly HttpMessageInvoker Invoker = new(Handler(useProxy: true));
+    }
+
+    // Clients given the same roots share one handler, and with it its connections.
+    private static readonly ConditionalWeakTable<X509Certificate2Collection, SocketsHttpHandler> TrustingHandlers = [];
+
+    /// <summary>The handler a client's settings ask for: its own, one that trusts the given roots, or null for the shared one.</summary>
+    public static HttpMessageHandler? Trusting(X509Certificate2Collection? roots, HttpMessageHandler? handler)
+    {
+        if (roots is null)
+        {
+            return handler;
+        }
+
+        return handler is null
+            ? TrustingHandlers.GetValue(roots, static roots =>
+            {
+                var policy = new X509ChainPolicy
+                {
+                    TrustMode = X509ChainTrustMode.CustomRootTrust,
+                    RevocationMode = X509RevocationMode.NoCheck,
+                };
+                policy.CustomTrustStore.AddRange(roots);
+                SocketsHttpHandler trusting = Handler(useProxy: true);
+                trusting.SslOptions.CertificateChainPolicy = policy;
+                return trusting;
+            })
+            : throw new ArgumentException("Set TrustedRoots or HttpHandler, not both; a handler of your own decides what it trusts.");
     }
 
     /// <summary>A handler that follows no redirects and keeps no cookies, so a signed request only goes where it was signed for.</summary>

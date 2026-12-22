@@ -61,7 +61,7 @@ public sealed class S3Client
         }
 
         _credentials = Settings.Credentials ?? AwsCredentialProviders.Default(configuration);
-        _http = new CloudHttp(Settings.HttpHandler, Settings.Retry, Settings.TimeProvider);
+        _http = new CloudHttp(CloudHttp.Trusting(Settings.TrustedRoots, Settings.HttpHandler), Settings.Retry, Settings.TimeProvider);
     }
 
     /// <summary>The settings.</summary>

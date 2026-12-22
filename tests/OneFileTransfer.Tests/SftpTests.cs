@@ -405,7 +405,7 @@ public sealed class SftpTests
         await using RawSftp again = await RawSftp.StartAsync(rig);
         Assert.Equal(StatusCode.BadMessage, await again.CloseAsync(await again.OpenAsync("f", OpenFlags.Write | OpenFlags.Create)));
         Assert.False(await rig.ExistsAsync("f"));
-        Assert.Equal(4, await rig.Store.GetSuspendedLengthAsync(Rig.P("f")));
+        Assert.Equal(4, await rig.Store.GetSuspendedLengthAsync(Rig.P("f"), "alice"));
     }
 
     [Fact]
@@ -681,7 +681,7 @@ public sealed class SftpTests
         await using RawSftp sftp = await RawSftp.StartAsync(rig, settings: new SftpServerSettings { IdleTimeout = TimeSpan.FromMilliseconds(200) });
         await sftp.WriteAsync(await sftp.OpenAsync("f", Put), 0, "half");
         await Assert.ThrowsAsync<TransferProtocolException>(() => sftp.Serving.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(4, await rig.Store.GetSuspendedLengthAsync(Rig.P("f")));
+        Assert.Equal(4, await rig.Store.GetSuspendedLengthAsync(Rig.P("f"), "alice"));
     }
 
     // Set ONEFILETRANSFER_SFTP_LARGE_MB and run this test alone to measure the memory a large transfer takes.

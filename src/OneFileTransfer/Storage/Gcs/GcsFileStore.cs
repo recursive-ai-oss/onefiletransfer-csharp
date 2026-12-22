@@ -18,7 +18,7 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
     private static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(7);
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, Upload> _suspended = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Key, string Owner), Upload> _suspended = [];
     private readonly Dictionary<string, Multipart> _multipart = new(StringComparer.Ordinal);
 
     /// <summary>Creates a store over a bucket.</summary>
@@ -48,20 +48,20 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
     private GcsClientSettings Settings => Client.Settings;
 
     /// <inheritdoc/>
-    public ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            return new(_suspended.TryGetValue(KeyOf(path), out Upload? upload) ? upload.Length : null);
+            return new(_suspended.TryGetValue((KeyOf(path), owner), out Upload? upload) ? upload.Length : null);
         }
     }
 
     /// <inheritdoc/>
-    public ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            if (!_suspended.Remove(KeyOf(path), out Upload? upload) || upload.SessionExpired)
+            if (!_suspended.Remove((KeyOf(path), owner), out Upload? upload) || upload.SessionExpired)
             {
                 return new((IResumableUpload?)null);
             }
@@ -72,12 +72,12 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
     }
 
     /// <inheritdoc/>
-    public async ValueTask DiscardSuspendedAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public async ValueTask DiscardSuspendedAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         Upload? upload;
         lock (_lock)
         {
-            _suspended.Remove(KeyOf(path), out upload);
+            _suspended.Remove((KeyOf(path), owner), out upload);
         }
 
         if (upload is not null)
@@ -549,7 +549,7 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
             return store.Entry(key, Length, published.Generation);
         }
 
-        public async ValueTask SuspendAsync(CancellationToken cancellationToken = default)
+        public async ValueTask SuspendAsync(string owner, CancellationToken cancellationToken = default)
         {
             Require();
 
@@ -579,9 +579,9 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
             Upload? previous;
             lock (store._lock)
             {
-                store._suspended.Remove(key, out previous);
+                store._suspended.Remove((key, owner), out previous);
                 State = UploadState.Suspended;
-                store._suspended[key] = this;
+                store._suspended[(key, owner)] = this;
             }
 
             if (previous is not null)

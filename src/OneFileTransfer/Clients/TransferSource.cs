@@ -4,7 +4,8 @@ namespace RecursiveAI.OneFileTransfer.Clients;
 
 /// <summary>
 /// The local side of an upload: a stream, a local file or a file in a storage target. A protocol client calls
-/// <see cref="GetLengthAsync"/>, then <see cref="OpenAsync"/> once, then <see cref="ReadAsync"/> until it returns 0.
+/// <see cref="GetLengthAsync"/>, then <see cref="OpenAsync"/>, then <see cref="ReadAsync"/> until it returns 0. A resumed upload
+/// that has to start over opens it again.
 /// </summary>
 public abstract class TransferSource : IAsyncDisposable
 {
@@ -40,10 +41,19 @@ public abstract class TransferSource : IAsyncDisposable
     /// <exception cref="PathNotFoundException">There is no such file.</exception>
     public abstract ValueTask<long?> GetLengthAsync(CancellationToken cancellationToken = default);
 
+    // Whether OpenAsync can be called again and read the same bytes.
+    internal virtual bool CanRewind => true;
+
     /// <summary>Prepares reading, leaving out the first <paramref name="offset"/> bytes.</summary>
     public async ValueTask OpenAsync(long offset = 0, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        if (_stream is { } previous && _ownsStream)
+        {
+            _stream = null;
+            await previous.DisposeAsync().ConfigureAwait(false);
+        }
+
         (_stream, _ownsStream) = await OpenStreamAsync(offset, cancellationToken).ConfigureAwait(false);
     }
 
@@ -68,6 +78,8 @@ public abstract class TransferSource : IAsyncDisposable
     private sealed class StreamSource(Stream stream) : TransferSource
     {
         private readonly long _start = stream.CanSeek ? stream.Position : 0;
+
+        internal override bool CanRewind => stream.CanSeek;
 
         public override ValueTask<long?> GetLengthAsync(CancellationToken cancellationToken = default) =>
             new(stream.CanSeek ? Math.Max(0, stream.Length - _start) : null);

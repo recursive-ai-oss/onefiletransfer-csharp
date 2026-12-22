@@ -213,12 +213,12 @@ public class GcsClientFailureTests
         var store = new GcsFileStore("bucket", Settings(handler) with { ChunkSize = 256 * 1024, TimeProvider = time });
         var upload = (IResumableUpload)await store.BeginWriteAsync(P("f"), new FileWriteOptions());
         await upload.WriteAsync(new byte[256 * 1024]);
-        await upload.SuspendAsync();
-        Assert.Equal(256 * 1024, await store.GetSuspendedLengthAsync(P("f")));
+        await upload.SuspendAsync("o");
+        Assert.Equal(256 * 1024, await store.GetSuspendedLengthAsync(P("f"), "o"));
 
         time.Now += TimeSpan.FromDays(7);
 
-        Assert.Null(await store.ResumeWriteAsync(P("f")));
+        Assert.Null(await store.ResumeWriteAsync(P("f"), "o"));
     }
 
     [Theory]

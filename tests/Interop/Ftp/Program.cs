@@ -152,7 +152,7 @@ async Task CurlAsync(string mode, int port, bool isImplicit)
     // Cut an upload off by killing the client, then let it carry on.
     await KilledAsync(curl, [.. common, "--limit-rate", "4M", "-T", source, url + "cut.bin"], log);
     Check("a killed upload is not published", await store.StatAsync(VirtualPath.Parse($"{user}/cut.bin")) is null && !Uploaded("/cut.bin", user));
-    long? kept = await store.GetSuspendedLengthAsync(VirtualPath.Parse($"{user}/cut.bin"));
+    long? kept = await store.GetSuspendedLengthAsync(VirtualPath.Parse($"{user}/cut.bin"), user);
     Check($"a killed upload is kept ({kept} bytes)", kept is > 0);
     Check("resume upload", (await Curl("-C", "-", "-T", source, url + "cut.bin")).Code == 0 && await StoredAsync(user, "cut.bin", content));
 
@@ -226,7 +226,7 @@ async Task LftpAsync(string mode, int port, bool isImplicit)
     File.WriteAllText(slow, setup + $"set net:limit-rate 4000000\nput \"{source}\" -o cut.bin\n");
     await KilledAsync(lftp, ["-f", slow], log);
     Check("a killed upload is not published", await store.StatAsync(VirtualPath.Parse($"{user}/cut.bin")) is null && !Uploaded("/cut.bin", user));
-    long? kept = await store.GetSuspendedLengthAsync(VirtualPath.Parse($"{user}/cut.bin"));
+    long? kept = await store.GetSuspendedLengthAsync(VirtualPath.Parse($"{user}/cut.bin"), user);
     Check($"a killed upload is kept ({kept} bytes)", kept is > 0);
     Check("resume upload", (await Lftp($"put -c \"{source}\" -o cut.bin")).Code == 0 && await StoredAsync(user, "cut.bin", content));
 

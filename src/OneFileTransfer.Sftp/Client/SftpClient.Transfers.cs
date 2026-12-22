@@ -96,12 +96,16 @@ public sealed partial class SftpClient
     /// <param name="resume">
     /// Send only what the server's file is short of; if it is longer than the source, send the whole file. It trusts that the
     /// file there is the start of the source. Where the server already has all of it, an empty write is still made, because
-    /// an SFTP server may be waiting for the close that publishes the file.
+    /// an SFTP server may be waiting for the close that publishes the file. Where the server
+    /// will not write at that position, because it no longer has the cut upload, the whole file is sent again (the result's
+    /// <c>StartOffset</c> is then 0) if that loses nothing: the source can be read again, and there is no file at the path or it
+    /// is the start of the source, which is checked by reading it. Otherwise nothing is replaced and the call fails.
     /// </param>
     /// <param name="cancellationToken">Cancels.</param>
     /// <exception cref="TransferProtocolException">The source changed length while it was being sent.</exception>
     /// <exception cref="PathConflictException">
-    /// A resumed source that cannot seek or tell its length turned out shorter than the server's file.
+    /// A resumed source that cannot seek or tell its length turned out shorter than the server's file, or the server will not
+    /// carry on and the file there could not be replaced safely.
     /// </exception>
     public async Task<TransferResult> UploadAsync(TransferSource source, string remotePath, bool resume = false, CancellationToken cancellationToken = default)
     {
@@ -152,7 +156,12 @@ public sealed partial class SftpClient
         }
     }
 
-    private async Task<TransferResult> DownloadCoreAsync(string remotePath, TransferSink sink, bool resume, CancellationToken cancellationToken)
+    private async Task<TransferResult> DownloadCoreAsync(
+        string remotePath,
+        TransferSink sink,
+        bool resume,
+        CancellationToken cancellationToken,
+        bool report = true)
     {
         byte[] handle = await OpenAsync(remotePath, OpenFlags.Read, cancellationToken).ConfigureAwait(false);
         long offset;
@@ -213,7 +222,10 @@ public sealed partial class SftpClient
                     }
 
                     await sink.WriteAsync(data, cancellationToken).ConfigureAwait(false);
-                    _settings.Progress?.Report(new TransferProgress(remotePath, received, size));
+                    if (report)
+                    {
+                        _settings.Progress?.Report(new TransferProgress(remotePath, received, size));
+                    }
                     if (got == _blockBytes)
                     {
                         break;
@@ -276,42 +288,58 @@ public sealed partial class SftpClient
         var window = new Queue<Task<Reply>>();
         long position = offset;
         bool first = true;
-        while (true)
+        int accepted = 0;
+        try
         {
-            int read = 0;
-            int more;
-            while (read < block.Length && (more = await source.ReadAsync(block.AsMemory(read), cancellationToken).ConfigureAwait(false)) > 0)
+            while (true)
             {
-                read += more;
+                int read = 0;
+                int more;
+                while (read < block.Length && (more = await source.ReadAsync(block.AsMemory(read), cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    read += more;
+                }
+
+                // A resumed upload with nothing left still writes once, empty, so that the server knows it was carried on.
+                if (read == 0 && !(first && offset > 0))
+                {
+                    break;
+                }
+
+                first = false;
+                long at = position;
+                window.Enqueue(await SendAsync(
+                    id => new PacketWriter(PacketType.Write, read + 64).UInt32(id).Bytes(handle).UInt64((ulong)at).Bytes(block.AsSpan(0, read)),
+                    cancellationToken).ConfigureAwait(false));
+                position += read;
+                _settings.Progress?.Report(new TransferProgress(remotePath, position, length));
+                while (window.Count >= _settings.MaxPendingRequests || (read == 0 && window.Count > 0))
+                {
+                    await CheckWriteAsync(handle, window.Dequeue(), cancellationToken).ConfigureAwait(false);
+                    accepted++;
+                }
+
+                if (read == 0)
+                {
+                    break;
+                }
             }
 
-            // A resumed upload with nothing left still writes once, empty, so that the server knows it was carried on.
-            if (read == 0 && !(first && offset > 0))
-            {
-                break;
-            }
-
-            first = false;
-            long at = position;
-            window.Enqueue(await SendAsync(
-                id => new PacketWriter(PacketType.Write, read + 64).UInt32(id).Bytes(handle).UInt64((ulong)at).Bytes(block.AsSpan(0, read)),
-                cancellationToken).ConfigureAwait(false));
-            position += read;
-            _settings.Progress?.Report(new TransferProgress(remotePath, position, length));
-            while (window.Count >= _settings.MaxPendingRequests || (read == 0 && window.Count > 0))
+            while (window.Count > 0)
             {
                 await CheckWriteAsync(handle, window.Dequeue(), cancellationToken).ConfigureAwait(false);
-            }
-
-            if (read == 0)
-            {
-                break;
+                accepted++;
             }
         }
-
-        while (window.Count > 0)
+        catch (OperationNotSupportedException refusal) when (offset > 0 && accepted == 0)
         {
-            await CheckWriteAsync(handle, window.Dequeue(), cancellationToken).ConfigureAwait(false);
+            // The server would not write at the position: it no longer has the upload it was cut from.
+            foreach (Task<Reply> pending in window)
+            {
+                await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
+            return await StartOverAsync(source, remotePath, length, refusal, cancellationToken).ConfigureAwait(false);
         }
 
         // Not closed, for the same reason as after a failed read.
@@ -322,6 +350,36 @@ public sealed partial class SftpClient
 
         (await RequestAsync(id => Request(PacketType.Close, id).Bytes(handle), cancellationToken).ConfigureAwait(false)).EnsureOk();
         return new TransferResult(remotePath, position - offset, offset);
+    }
+
+    // Sends the whole file instead, where that loses nothing: there is no file, or it is the start of the source.
+    private async Task<TransferResult> StartOverAsync(
+        TransferSource source,
+        string remotePath,
+        long? length,
+        FileTransferException refusal,
+        CancellationToken cancellationToken)
+    {
+        if (!source.CanRewind)
+        {
+            throw TransferSink.StartCheck.Refused(refusal);
+        }
+
+        if ((await GetEntryAsync(remotePath, cancellationToken).ConfigureAwait(false))?.Length is { } there and > 0)
+        {
+            var check = new TransferSink.StartCheck(source);
+            if (there <= length)
+            {
+                await DownloadCoreAsync(remotePath, check, resume: false, cancellationToken, report: false).ConfigureAwait(false);
+            }
+
+            if (!(there <= length) || !check.Matches)
+            {
+                throw TransferSink.StartCheck.Refused(refusal);
+            }
+        }
+
+        return await UploadCoreAsync(source, remotePath, resume: false, cancellationToken).ConfigureAwait(false);
     }
 
     // A refused write ends the upload; the handle is closed to free it, and the server decides what becomes of the file.
