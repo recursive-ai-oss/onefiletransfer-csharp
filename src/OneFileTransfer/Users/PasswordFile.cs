@@ -84,6 +84,8 @@ internal static class PasswordFile
         long? quota = null;
         bool? enabled = null;
         var keys = new List<AccessKeyConfiguration>();
+        var publicKeys = new List<string>();
+        var certificates = new List<CertificateMatch>();
         foreach (string token in tokens.AsSpan(1))
         {
             int equals = token.IndexOf('=', StringComparison.Ordinal);
@@ -128,11 +130,32 @@ internal static class PasswordFile
 
                     keys.Add(new AccessKeyConfiguration { AccessKeyId = value[..split], SecretAccessKey = value[(split + 1)..] });
                     break;
+                case "publickey":
+                    // An authorized_keys line without options or comment, with ':' where its blank would be.
+                    int colonAt = value.IndexOf(':', StringComparison.Ordinal);
+                    if (colonAt < 0 || value.AsSpan(0, colonAt).Contains('='))
+                    {
+                        throw problem("publickey", "expected publickey=<key type>:<base64 key>");
+                    }
+
+                    publicKeys.Add(string.Concat(value.AsSpan(0, colonAt), " ", value.AsSpan(colonAt + 1)));
+                    break;
+                case "certificate":
+                    try
+                    {
+                        certificates.Add(CertificateMatch.Fingerprint(value));
+                    }
+                    catch (FormatException)
+                    {
+                        throw problem("certificate", "expected the SHA-256 fingerprint of the certificate, 64 hex digits");
+                    }
+
+                    break;
                 case "password":
                     throw problem("password", "a password in clear is not accepted; put the result of PasswordHash.Create after the name");
                 default:
                     throw new UserConfigurationException(
-                        "unknown option; expected storage=, directory=, permissions=, quota=, enabled= or key=", number);
+                        "unknown option; expected storage=, directory=, permissions=, quota=, enabled=, key=, publickey= or certificate=", number);
             }
 
             if (repeated)
@@ -145,6 +168,8 @@ internal static class PasswordFile
         {
             PasswordHash = tokens[0] == "*" ? null : tokens[0],
             AccessKeys = keys,
+            AuthorizedKeys = publicKeys,
+            Certificates = certificates,
             Permissions = permissions ?? Permissions.All,
             QuotaBytes = quota,
             Enabled = enabled ?? true,

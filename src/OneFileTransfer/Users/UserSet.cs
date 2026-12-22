@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer.Stores;
 
 namespace RecursiveAI.OneFileTransfer.Users;
@@ -43,10 +44,78 @@ internal sealed class UserSet
     }
 
     /// <summary>
+    /// The user a credential belongs to, or null. Refusals for an unknown name, a disabled user and a credential that is not
+    /// theirs look the same.
+    /// </summary>
+    public User? Authenticate(
+        Credential credential, TransferConnection connection, TimeProvider time, Action<HashAlgorithmName, long>? workDone) =>
+        credential switch
+        {
+            PasswordCredential password => CheckPassword(password, workDone),
+            PublicKeyCredential key => CheckPublicKey(key, connection, time),
+            ClientCertificateCredential certificate => CheckCertificate(certificate, time.GetUtcNow()),
+            _ => null,
+        };
+
+    /// <summary>The user of a name, or null when there is none or it is disabled.</summary>
+    public User? Find(string name) => _users.TryGetValue(name, out Entry? entry) && entry.Enabled ? entry.User : null;
+
+    private User? CheckPublicKey(PublicKeyCredential credential, TransferConnection connection, TimeProvider time)
+    {
+        if (!_users.TryGetValue(credential.UserName!, out Entry? entry) || !entry.Enabled)
+        {
+            return null;
+        }
+
+        foreach (AuthorizedKey key in entry.Keys)
+        {
+            if (credential.KeyBlob.Span.SequenceEqual(key.Blob) && key.Allows(connection, time.GetUtcNow(), time.LocalTimeZone))
+            {
+                return entry.User;
+            }
+        }
+
+        return null;
+    }
+
+    // Without a name the certificate must belong to exactly one user.
+    private User? CheckCertificate(ClientCertificateCredential credential, DateTimeOffset now)
+    {
+        X509Certificate2 certificate = credential.Certificate;
+        if (!ClientCertificates.IsUsable(certificate, now))
+        {
+            return null;
+        }
+
+        IEnumerable<Entry> candidates = credential.UserName is null ? _users.Values
+            : _users.TryGetValue(credential.UserName, out Entry? named) ? [named]
+            : [];
+        Entry? found = null;
+        foreach (Entry entry in candidates)
+        {
+            foreach (CertificateMatch match in entry.Certificates)
+            {
+                if (match.Matches(certificate, now))
+                {
+                    if (found is not null)
+                    {
+                        return null;
+                    }
+
+                    found = entry;
+                    break;
+                }
+            }
+        }
+
+        return found is { Enabled: true } ? found.User : null;
+    }
+
+    /// <summary>
     /// Checks a password. An unknown name, a disabled user, a user without a password and a wrong password all return null after
     /// the same PBKDF2 work as a success, so that neither the result nor the time says which it was.
     /// </summary>
-    public User? Authenticate(PasswordCredential credential, Action<HashAlgorithmName, long>? workDone)
+    public User? CheckPassword(PasswordCredential credential, Action<HashAlgorithmName, long>? workDone)
     {
         _users.TryGetValue(credential.UserName!, out Entry? entry);
 
@@ -135,6 +204,28 @@ internal sealed class UserSet
             throw problem("permissions", "unknown permission");
         }
 
+        var keys = new List<AuthorizedKey>();
+        foreach (string? line in definition.AuthorizedKeys)
+        {
+            if (line is null || line.AsSpan().IndexOfAny('\r', '\n') >= 0)
+            {
+                throw problem("authorizedKeys", "each entry is one line of an authorized_keys file");
+            }
+
+            if (!AuthorizedKey.TryParse(line, out AuthorizedKey? parsed, out string? refusal))
+            {
+                throw problem("authorizedKeys", refusal);
+            }
+
+            keys.Add(parsed);
+        }
+
+        CertificateMatch[] certificates = [.. definition.Certificates];
+        if (Array.IndexOf(certificates, null) >= 0)
+        {
+            throw problem("certificates", "expected a certificate match");
+        }
+
         User user;
         try
         {
@@ -145,7 +236,7 @@ internal sealed class UserSet
             throw problem("storage", "the storage target cannot give this user a directory", e);
         }
 
-        if (!_users.TryAdd(name, new Entry(user, hash, definition.Enabled)))
+        if (!_users.TryAdd(name, new Entry(user, hash, keys, certificates, definition.Enabled)))
         {
             throw problem("name", "another user has the same name");
         }
@@ -205,11 +296,16 @@ internal sealed class UserSet
         return true;
     }
 
-    private sealed class Entry(User user, ParsedPasswordHash? hash, bool enabled)
+    private sealed class Entry(
+        User user, ParsedPasswordHash? hash, List<AuthorizedKey> keys, CertificateMatch[] certificates, bool enabled)
     {
         public User User { get; } = user;
 
         public ParsedPasswordHash? Hash { get; } = hash;
+
+        public List<AuthorizedKey> Keys { get; } = keys;
+
+        public CertificateMatch[] Certificates { get; } = certificates;
 
         public bool Enabled { get; } = enabled;
     }

@@ -42,6 +42,35 @@ var configured = StaticUserProvider.FromJson(
     new Dictionary<string, Storage> { ["default"] = storage });
 Require(await configured.AuthenticateAsync(new PasswordCredential("bob", "smoke-test"), Connection(), default) is not null, "configured user");
 
+// A public key and a certificate name, which take an ASN.1 reader and a chain build.
+byte[] publicKey = Convert.FromBase64String("AAAAC3NzaC1lZDI1NTE5AAAAIFqJa5BvNjKprSGWVDlzOjT976ie/f9QnOOBwcErvTGj");
+var keyed = new StaticUserProvider(
+[
+    new StaticUser("carol", storage) { AuthorizedKeys = ["restrict ssh-ed25519 " + Convert.ToBase64String(publicKey)] },
+]);
+Require(await keyed.AuthenticateAsync(new PublicKeyCredential("carol", "ssh-ed25519", publicKey), Connection(), default) is not null, "public key");
+using (var authorityKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+using (var clientKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+{
+    var authorityRequest = new CertificateRequest("CN=smoke CA", authorityKey, HashAlgorithmName.SHA256);
+    authorityRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+    using X509Certificate2 root = authorityRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+    var clientRequest = new CertificateRequest("CN=dave", clientKey, HashAlgorithmName.SHA256);
+    clientRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.2")], false));
+    var names = new SubjectAlternativeNameBuilder();
+    names.AddEmailAddress("dave@example.com");
+    clientRequest.CertificateExtensions.Add(names.Build());
+    using X509Certificate2 client = clientRequest.Create(root, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(1), [1, 2, 3]);
+    var certified = new StaticUserProvider(
+    [
+        new StaticUser("dave", storage)
+        {
+            Certificates = [CertificateMatch.EmailAddress(new ClientCertificateAuthority([root]), "dave@example.com")],
+        },
+    ]);
+    Require(await certified.AuthenticateAsync(new ClientCertificateCredential(client), Connection(), default) is not null, "certificate");
+}
+
 byte[] content = Encoding.UTF8.GetBytes(new string('a', 200_000));
 using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 var request = new CertificateRequest("CN=smoke test", key, HashAlgorithmName.SHA256);
