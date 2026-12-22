@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer.Stores;
 
@@ -58,6 +60,23 @@ public abstract class TransferSink : IAsyncDisposable
     /// <param name="cancellationToken">Cancels.</param>
     public abstract ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// After <see cref="BeginAsync"/> and before any write: throws away what was there and takes the file from the start.
+    /// </summary>
+    public abstract ValueTask RestartAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What a client recorded about the version of the file a partial copy is the start of, or null. A local file keeps it in
+    /// <c>&lt;path&gt;.partial.validator</c>; for a stream or a storage target it is remembered only while the process runs.
+    /// </summary>
+    public abstract ValueTask<string?> GetValidatorAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// After <see cref="BeginAsync"/>: records the version of the file now arriving. It is forgotten on commit, and whenever a
+    /// copy is begun from the start.
+    /// </summary>
+    public abstract ValueTask SetValidatorAsync(string validator, CancellationToken cancellationToken = default);
+
     /// <summary>Appends data.</summary>
     public abstract ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default);
 
@@ -69,10 +88,34 @@ public abstract class TransferSink : IAsyncDisposable
 
     private sealed class StreamSink(Stream stream) : TransferSink
     {
+        private static readonly ConditionalWeakTable<Stream, string> Validators = [];
+
+        public override ValueTask RestartAsync(CancellationToken cancellationToken = default)
+        {
+            Validators.Remove(stream);
+            if (stream.CanSeek)
+            {
+                stream.SetLength(0);
+                stream.Position = 0;
+            }
+
+            return default;
+        }
+
+        public override ValueTask<string?> GetValidatorAsync(CancellationToken cancellationToken = default) =>
+            new(Validators.TryGetValue(stream, out string? validator) ? validator : null);
+
+        public override ValueTask SetValidatorAsync(string validator, CancellationToken cancellationToken = default)
+        {
+            Validators.AddOrUpdate(stream, validator);
+            return default;
+        }
+
         public override ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default)
         {
             if (!continuePartial)
             {
+                Validators.Remove(stream);
                 return new(0);
             }
 
@@ -95,6 +138,7 @@ public abstract class TransferSink : IAsyncDisposable
         public override async ValueTask<FileEntry?> CommitAsync(CancellationToken cancellationToken = default)
         {
             await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            Validators.Remove(stream);
             return null;
         }
 
@@ -106,6 +150,33 @@ public abstract class TransferSink : IAsyncDisposable
         private FileStream? _file;
         private string? _temporary;
         private bool _keep = keepPartial;
+
+        private string ValidatorPath => path + ".partial.validator";
+
+        public override ValueTask RestartAsync(CancellationToken cancellationToken = default)
+        {
+            File.Delete(ValidatorPath);
+            _file!.SetLength(0);
+            _file.Position = 0;
+            return default;
+        }
+
+        public override async ValueTask<string?> GetValidatorAsync(CancellationToken cancellationToken = default)
+        {
+            var file = new FileInfo(ValidatorPath);
+            return file.Exists && file.LinkTarget is null && file.Length <= 64 * 1024
+                ? await File.ReadAllTextAsync(file.FullName, cancellationToken).ConfigureAwait(false)
+                : null;
+        }
+
+        public override async ValueTask SetValidatorAsync(string validator, CancellationToken cancellationToken = default)
+        {
+            File.Delete(ValidatorPath); // Never write through a link left at this name.
+            if (_keep)
+            {
+                await File.WriteAllTextAsync(ValidatorPath, validator, cancellationToken).ConfigureAwait(false);
+            }
+        }
 
         public override ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default)
         {
@@ -119,6 +190,11 @@ public abstract class TransferSink : IAsyncDisposable
             }
 
             bool append = continuePartial && existing.Exists && !(existing.Length > totalLength);
+            if (_keep && !append)
+            {
+                File.Delete(ValidatorPath);
+            }
+
             _file = new FileStream(
                 _temporary,
                 append ? FileMode.Open : _keep ? FileMode.Create : FileMode.CreateNew,
@@ -137,6 +213,11 @@ public abstract class TransferSink : IAsyncDisposable
             await _file!.DisposeAsync().ConfigureAwait(false);
             File.Move(_temporary!, path, overwrite: true);
             _temporary = null;
+            if (_keep)
+            {
+                File.Delete(ValidatorPath);
+            }
+
             return null;
         }
 
@@ -158,10 +239,49 @@ public abstract class TransferSink : IAsyncDisposable
         private IFileUpload? _upload;
         private bool _keep = keepPartial;
         private bool _commitTried;
+        private long? _length;
+
+        private static readonly ConditionalWeakTable<IFileStore, ConcurrentDictionary<VirtualPath, string>> Validators = [];
+
+        public override async ValueTask RestartAsync(CancellationToken cancellationToken = default)
+        {
+            Forget();
+            await _upload!.DisposeAsync().ConfigureAwait(false);
+            _upload = null;
+            if (store is IResumableFileStore resumable)
+            {
+                await resumable.DiscardSuspendedAsync(path, cancellationToken).ConfigureAwait(false);
+            }
+
+            _upload = await store.BeginWriteAsync(path, new FileWriteOptions { LengthHint = _length }, cancellationToken).ConfigureAwait(false);
+        }
+
+        public override ValueTask<string?> GetValidatorAsync(CancellationToken cancellationToken = default) =>
+            new(Validators.TryGetValue(store, out var known) && known.TryGetValue(path, out string? validator) ? validator : null);
+
+        public override ValueTask SetValidatorAsync(string validator, CancellationToken cancellationToken = default)
+        {
+            Validators.GetValue(store, static _ => new())[path] = validator;
+            return default;
+        }
+
+        private void Forget()
+        {
+            if (Validators.TryGetValue(store, out var known))
+            {
+                known.TryRemove(path, out _);
+            }
+        }
 
         public override async ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default)
         {
             _keep |= continuePartial;
+            _length = totalLength;
+            if (!continuePartial)
+            {
+                Forget();
+            }
+
             if (store is IResumableFileStore resumable)
             {
                 if (continuePartial && await resumable.ResumeWriteAsync(path, cancellationToken).ConfigureAwait(false) is { } suspended)
@@ -190,7 +310,9 @@ public abstract class TransferSink : IAsyncDisposable
         public override async ValueTask<FileEntry?> CommitAsync(CancellationToken cancellationToken = default)
         {
             _commitTried = true;
-            return await _upload!.CommitAsync(cancellationToken).ConfigureAwait(false);
+            FileEntry entry = await _upload!.CommitAsync(cancellationToken).ConfigureAwait(false);
+            Forget();
+            return entry;
         }
 
         public override async ValueTask DisposeAsync()
