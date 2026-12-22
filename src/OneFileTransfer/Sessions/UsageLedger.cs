@@ -18,8 +18,8 @@ internal sealed class UsageLedger
     /// <summary>Committed bytes. Read and written while holding <see cref="Gate"/>; reservation checks read it under the lock.</summary>
     public long Used { get; private set; }
 
-    /// <summary>Suspended uploads by store path. Guarded by <see cref="SyncRoot"/>.</summary>
-    public Dictionary<VirtualPath, (string UserName, long Charge)> Suspended { get; } = [];
+    /// <summary>The quota reserved for each suspended upload. Guarded by <see cref="SyncRoot"/>.</summary>
+    public Dictionary<(VirtualPath StorePath, string UserName), long> Suspended { get; } = [];
 
     /// <summary>Multipart uploads by id. Guarded by <see cref="SyncRoot"/>.</summary>
     public Dictionary<string, MultipartRecord> Multipart { get; } = new(StringComparer.Ordinal);
@@ -75,7 +75,7 @@ internal sealed class UsageLedger
         lock (_lock)
         {
             int count = 0;
-            foreach ((string owner, _) in Suspended.Values)
+            foreach ((_, string owner) in Suspended.Keys)
             {
                 count += owner == userName ? 1 : 0;
             }

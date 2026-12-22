@@ -33,7 +33,7 @@ A client is one program fetching and sending, so a target it is handed is used a
 
 A target stores and streams files; no operation needs a whole file in memory. It may also:
 
-- keep interrupted uploads for resuming (one per path);
+- keep interrupted uploads for resuming (one per path and user; see [kept uploads](events-and-commits.md#kept-uploads));
 - take multipart uploads, numbered parts in any order, assembled at completion;
 - set modification times (`CanSetLastModified`, false unless the store says so).
 

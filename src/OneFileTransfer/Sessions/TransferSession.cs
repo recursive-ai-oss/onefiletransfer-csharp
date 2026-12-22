@@ -209,22 +209,23 @@ public sealed partial class TransferSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// False when the storage target can lose a suspended upload and keep the file it was going to replace
-    /// (<see cref="IResumableFileStore.KeepsSuspendedUploads"/>).
+    /// False when an interrupted upload over a file can be gone while the file stays: the storage target loses suspended
+    /// uploads (<see cref="IResumableFileStore.KeepsSuspendedUploads"/>) or cannot keep any. A position a peer asks to carry
+    /// on from may then belong to the lost upload and not to the file.
     /// </summary>
-    public bool KeepsSuspendedUploads => Store is not IResumableFileStore store || store.KeepsSuspendedUploads;
+    public bool KeepsSuspendedUploads => Store is IResumableFileStore { KeepsSuspendedUploads: true };
 
-    /// <summary>The length of the suspended upload for a path, or null. Needs <see cref="Permissions.Write"/>.</summary>
+    /// <summary>The length of this user's suspended upload for a path, or null. Needs <see cref="Permissions.Write"/>.</summary>
     public async ValueTask<long?> GetResumeLengthAsync(VirtualPath path, CancellationToken cancellationToken = default)
     {
         Demand(Permissions.Write, AuditAction.Upload, path);
         return Store is IResumableFileStore store
-            ? await StoreCallAsync(() => store.GetSuspendedLengthAsync(StorePath(path), cancellationToken), AuditAction.Upload, path).ConfigureAwait(false)
+            ? await StoreCallAsync(() => store.GetSuspendedLengthAsync(StorePath(path), User.Name, cancellationToken), AuditAction.Upload, path).ConfigureAwait(false)
             : null;
     }
 
     /// <summary>
-    /// The kept uploads of files directly in a directory, by name, with the bytes each holds: what a listing shows a client that
+    /// This user's kept uploads of files directly in a directory, by name, with the bytes each holds: what a listing shows a client that
     /// decides from it where to resume. Only uploads kept since this host started are known; <see cref="GetResumeLengthAsync"/>
     /// also finds older ones that the storage target kept. Needs <see cref="Permissions.Write"/>.
     /// </summary>
@@ -241,12 +242,14 @@ public sealed partial class TransferSession : IAsyncDisposable
         VirtualPath[] kept;
         lock (Ledger.SyncRoot)
         {
-            kept = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Where(Ledger.Suspended.Keys, path => path.Parent == parent));
+            kept = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(
+                System.Linq.Enumerable.Where(Ledger.Suspended.Keys, key => key.UserName == User.Name && key.StorePath.Parent == parent),
+                key => key.StorePath));
         }
 
         foreach (VirtualPath path in kept)
         {
-            if (await StoreCallAsync(() => store.GetSuspendedLengthAsync(path, cancellationToken), AuditAction.Upload, directory).ConfigureAwait(false) is { } length)
+            if (await StoreCallAsync(() => store.GetSuspendedLengthAsync(path, User.Name, cancellationToken), AuditAction.Upload, directory).ConfigureAwait(false) is { } length)
             {
                 lengths.Add(path.Name, length);
             }
@@ -256,14 +259,14 @@ public sealed partial class TransferSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Drops the kept upload of a path, leaving any committed file as it is; false when there is none. Needs
+    /// Drops this user's kept upload of a path, leaving any committed file as it is; false when there is none. Needs
     /// <see cref="Permissions.Delete"/>.
     /// </summary>
     public async ValueTask<bool> DiscardResumableUploadAsync(VirtualPath path, CancellationToken cancellationToken = default)
     {
         Demand(Permissions.Delete, AuditAction.Delete, path);
         if (Store is not IResumableFileStore store
-            || await StoreCallAsync(() => store.GetSuspendedLengthAsync(StorePath(path), cancellationToken), AuditAction.Delete, path).ConfigureAwait(false) is null)
+            || await StoreCallAsync(() => store.GetSuspendedLengthAsync(StorePath(path), User.Name, cancellationToken), AuditAction.Delete, path).ConfigureAwait(false) is null)
         {
             return false;
         }
@@ -273,7 +276,7 @@ public sealed partial class TransferSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Continues a suspended upload, or returns null. Carry on from <see cref="FileUpload.Length"/>. Needs
+    /// Continues this user's suspended upload, or returns null. Carry on from <see cref="FileUpload.Length"/>. Needs
     /// <see cref="Permissions.Write"/>.
     /// </summary>
     /// <param name="path">The destination.</param>
@@ -301,7 +304,7 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
 
         VirtualPath storePath = StorePath(path);
-        IResumableUpload? inner = await StoreCallAsync(() => store.ResumeWriteAsync(storePath, cancellationToken), AuditAction.Upload, path).ConfigureAwait(false);
+        IResumableUpload? inner = await StoreCallAsync(() => store.ResumeWriteAsync(storePath, User.Name, cancellationToken), AuditAction.Upload, path).ConfigureAwait(false);
         if (inner is null)
         {
             return null;
@@ -310,9 +313,9 @@ public sealed partial class TransferSession : IAsyncDisposable
         long charge = 0;
         lock (Ledger.SyncRoot)
         {
-            if (Ledger.Suspended.Remove(storePath, out (string UserName, long Charge) kept))
+            if (Ledger.Suspended.Remove((storePath, User.Name), out long kept))
             {
-                charge = kept.Charge;
+                charge = kept;
             }
         }
 
@@ -678,12 +681,12 @@ public sealed partial class TransferSession : IAsyncDisposable
     {
         lock (Ledger.SyncRoot)
         {
-            if (Ledger.Suspended.Remove(StorePath(path), out (string UserName, long Charge) previous))
+            if (Ledger.Suspended.Remove((StorePath(path), User.Name), out long previous))
             {
-                Ledger.Release(previous.Charge);
+                Ledger.Release(previous);
             }
 
-            Ledger.Suspended.Add(StorePath(path), (User.Name, charge));
+            Ledger.Suspended.Add((StorePath(path), User.Name), charge);
         }
     }
 
@@ -1091,12 +1094,12 @@ public sealed partial class TransferSession : IAsyncDisposable
             return;
         }
 
-        await StoreAsync(() => store.DiscardSuspendedAsync(storePath, cancellationToken), AuditAction.Upload, storePath.RelativeTo(User.Root)).ConfigureAwait(false);
+        await StoreAsync(() => store.DiscardSuspendedAsync(storePath, User.Name, cancellationToken), AuditAction.Upload, storePath.RelativeTo(User.Root)).ConfigureAwait(false);
         lock (Ledger.SyncRoot)
         {
-            if (Ledger.Suspended.Remove(storePath, out (string UserName, long Charge) kept))
+            if (Ledger.Suspended.Remove((storePath, User.Name), out long kept))
             {
-                Ledger.Release(kept.Charge);
+                Ledger.Release(kept);
             }
         }
     }

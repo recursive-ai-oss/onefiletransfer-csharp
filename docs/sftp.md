@@ -190,7 +190,8 @@ a user who may write, even where an older file is still in place; that is what a
 and downloads show only committed files. A client resumes by opening without truncation and writing from the reported
 length; closing then commits.
 
-While an upload is suspended, a write that does not append, from any other position but the start, never fills what comes
+While an upload is suspended, a write that appends from another position than its length is refused. A write that does
+not append, from any other position but the start, never fills what comes
 before it from the older file: a position short of the suspended length is refused, and one beyond it (the older file's
 size as a listing shows it, say) fails the upload unless the bytes between arrive. The older file and the suspended
 upload both stay.
@@ -199,8 +200,22 @@ If everything arrived and only the close was lost, the two sides have the same l
 with an empty write and the file is committed, while OpenSSH `sftp` declines to resume (observed with 10.2p1) and the
 file has to be sent again.
 
-Resuming assumes, as SFTP clients do, that the bytes already held are the start of the file being sent. Where nothing
-was suspended and an older file is in place, a client that resumes adds the tail of its file to the old content.
+A suspended upload belongs to the user who sent it. Another user of the same directory sees only the committed file, or
+none, and cannot resume or drop it; see [events-and-commits.md](events-and-commits.md#kept-uploads).
+
+S3, Azure Blob and GCS lose suspended uploads when the server restarts, and the file the upload was going to replace
+stays. A client that resumes then takes that older file for its own cut upload, and would add the tail of one file to the
+other. SFTP has nothing that tells this apart from appending to a file, or editing it from some position on (OpenSSH
+`reput` opens with the append flag and writes at the length `STAT` gave; observed with 10.2p1). So on these targets, on
+custom targets that do not set `KeepsSuspendedUploads` or cannot keep uploads at all, and whenever
+`ResumeInterruptedUploads` is off, a write that appends, or starts inside the file, to an existing file that is not empty
+and has no suspended upload is refused with `SSH_FX_OP_UNSUPPORTED`, and the file stays as it was. Writing the whole file
+from its start works, with or without truncating. This gives up appending and in-place editing on those targets.
+
+On targets that keep uploads (local disk, memory) a client may append and edit as before. That assumes, as SFTP clients
+do, that the bytes already held are the start of the file being sent: if nothing was suspended (the server process was
+killed, or a kept upload expired) and an older file is in place, a client that resumes adds the tail of its file to the
+old content.
 
 ## Attributes
 
@@ -247,7 +262,11 @@ cancelled, the remote file is not closed, so that a server which publishes on cl
 in place, as OpenSSH's does, keeps what arrived.
 
 Resuming an upload asks for the remote length and writes from there without truncating; a remote file longer than the
-source is replaced. Where the server already has every byte, one empty write and the close are still sent. Resuming a
+source is replaced. Where the server already has every byte, one empty write and the close are still sent. A server that
+refuses to write at that position as unsupported, as this library's does once it has lost the cut upload, gets the whole
+file instead if that loses nothing: the source can be read again, and there is no file at the path or the file is the
+start of the source, which the client checks by downloading it. The result's `StartOffset` is then 0. Otherwise the call
+fails with a path conflict and nothing is replaced; upload without resuming to replace the file. Resuming a
 download continues a kept partial copy, and starts again if that is longer than the remote file.
 
 Failures are the library's typed errors with the SFTP status code. Version 3 has one general failure status, and some

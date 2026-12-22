@@ -34,6 +34,11 @@ public sealed partial record SftpServerSettings
     /// Keep an upload that was cut off, on storage targets that can (true). A client then sees its length when it asks for the
     /// file's attributes, and can resume it; the file is not listed or readable until it is complete. When false a cut-off
     /// upload is discarded.
+    /// <para>
+    /// Where the storage target can lose a kept upload (S3, Azure Blob, GCS and custom targets), and when this is false, a
+    /// client that appends to a file, or writes from a position inside it, is refused: it cannot be told apart from one resuming
+    /// a lost upload, whose data would be joined to the older file.
+    /// </para>
     /// </summary>
     public bool ResumeInterruptedUploads { get; init; } = true;
 

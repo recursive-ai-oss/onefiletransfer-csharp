@@ -38,7 +38,7 @@ curl --cacert server.pem -u alice:sample-password -T README.md https://localhost
 # S3Server
 dotnet run --project S3Server
 AWS_ACCESS_KEY_ID=SAMPLEALICE AWS_SECRET_ACCESS_KEY=sample-secret-alice-not-for-real-use AWS_DEFAULT_REGION=us-east-1 \
-  aws --endpoint-url http://127.0.0.1:9100 s3 cp README.md s3://uploads/
+  aws --endpoint-url https://127.0.0.1:9100 --ca-bundle server.pem s3 cp README.md s3://uploads/
 
 # S3StorageServer (start S3Server first: it is the S3 service)
 dotnet run --project S3StorageServer

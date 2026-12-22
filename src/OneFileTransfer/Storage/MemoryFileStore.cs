@@ -19,7 +19,7 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     private readonly Lock _lock = new();
     private readonly SortedSet<string> _keys = new(KeyOrder);
     private readonly Dictionary<string, Blob> _objects = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Upload> _suspended = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Key, string Owner), Upload> _suspended = [];
     private readonly Dictionary<string, Multipart> _multipart = new(StringComparer.Ordinal);
     private readonly long _capacity;
     private readonly TimeProvider _time;
@@ -63,20 +63,20 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     }
 
     /// <inheritdoc/>
-    public ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            return new(_suspended.TryGetValue(KeyOf(path), out Upload? upload) ? upload.Length : null);
+            return new(_suspended.TryGetValue((KeyOf(path), owner), out Upload? upload) ? upload.Length : null);
         }
     }
 
     /// <inheritdoc/>
-    public ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            if (_suspended.Remove(KeyOf(path), out Upload? upload))
+            if (_suspended.Remove((KeyOf(path), owner), out Upload? upload))
             {
                 upload.State = UploadState.Writing;
                 return new(upload);
@@ -87,11 +87,11 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     }
 
     /// <inheritdoc/>
-    public ValueTask DiscardSuspendedAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public ValueTask DiscardSuspendedAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            Discard(KeyOf(path));
+            Discard((KeyOf(path), owner));
         }
 
         return default;
@@ -411,9 +411,9 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
         _keys.Add(key);
     }
 
-    private void Discard(string key)
+    private void Discard((string Key, string Owner) suspended)
     {
-        if (_suspended.Remove(key, out Upload? upload))
+        if (_suspended.Remove(suspended, out Upload? upload))
         {
             _used -= upload.Length;
             upload.State = UploadState.Done;
@@ -536,14 +536,14 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
             return default;
         }
 
-        public ValueTask SuspendAsync(CancellationToken cancellationToken = default)
+        public ValueTask SuspendAsync(string owner, CancellationToken cancellationToken = default)
         {
             lock (store._lock)
             {
                 Require(UploadState.Writing);
-                store.Discard(key);
+                store.Discard((key, owner));
                 State = UploadState.Suspended;
-                store._suspended[key] = this;
+                store._suspended[(key, owner)] = this;
             }
 
             return default;

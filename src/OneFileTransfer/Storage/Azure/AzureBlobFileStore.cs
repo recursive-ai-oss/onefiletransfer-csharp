@@ -16,7 +16,7 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
     private const int MaxParts = 10_000;
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, Upload> _suspended = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Key, string Owner), Upload> _suspended = [];
     private readonly Dictionary<string, Multipart> _multipart = new(StringComparer.Ordinal);
 
     /// <summary>Creates a store over a container.</summary>
@@ -46,21 +46,21 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
     private AzureBlobClientSettings Settings => Client.Settings;
 
     /// <inheritdoc/>
-    public ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            return new(_suspended.TryGetValue(KeyOf(path), out Upload? upload) ? upload.Length : null);
+            return new(_suspended.TryGetValue((KeyOf(path), owner), out Upload? upload) ? upload.Length : null);
         }
     }
 
     /// <inheritdoc/>
-    public async ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public async ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         Upload? upload;
         lock (_lock)
         {
-            if (!_suspended.Remove(KeyOf(path), out upload))
+            if (!_suspended.Remove((KeyOf(path), owner), out upload))
             {
                 return null;
             }
@@ -77,7 +77,7 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
             // Not known either way, so it stays suspended for another try.
             lock (_lock)
             {
-                _suspended.TryAdd(KeyOf(path), upload);
+                _suspended.TryAdd((KeyOf(path), owner), upload);
             }
 
             throw;
@@ -93,12 +93,12 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
     }
 
     /// <inheritdoc/>
-    public async ValueTask DiscardSuspendedAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    public async ValueTask DiscardSuspendedAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default)
     {
         Upload? upload;
         lock (_lock)
         {
-            _suspended.Remove(KeyOf(path), out upload);
+            _suspended.Remove((KeyOf(path), owner), out upload);
         }
 
         if (upload is not null)
@@ -537,7 +537,7 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
             return store.Entry(key, Length, etag);
         }
 
-        public async ValueTask SuspendAsync(CancellationToken cancellationToken = default)
+        public async ValueTask SuspendAsync(string owner, CancellationToken cancellationToken = default)
         {
             Require();
 
@@ -555,9 +555,9 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
             Upload? previous;
             lock (store._lock)
             {
-                store._suspended.Remove(key, out previous);
+                store._suspended.Remove((key, owner), out previous);
                 State = UploadState.Suspended;
-                store._suspended[key] = this;
+                store._suspended[(key, owner)] = this;
             }
 
             if (previous is not null)

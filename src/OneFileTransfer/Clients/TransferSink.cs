@@ -86,6 +86,64 @@ public abstract class TransferSink : IAsyncDisposable
     /// <inheritdoc/>
     public abstract ValueTask DisposeAsync();
 
+    // A sink that stores nothing: it reads the remote file against the start of an upload's source.
+    internal sealed class StartCheck(TransferSource source) : TransferSink
+    {
+        private byte[] _expected = [];
+
+        /// <summary>
+        /// What a resume fails with when the server will not carry on and sending the whole file could destroy one that nobody
+        /// asked to replace.
+        /// </summary>
+        public static PathConflictException Refused(Exception refusal) => new(
+            "The server cannot carry on this upload, and the file at the path is not known to be the start of the source. "
+            + "Upload the whole file to replace it.",
+            refusal);
+
+        /// <summary>False once the file has differed from the source or gone on past its end.</summary>
+        public bool Matches { get; private set; } = true;
+
+        public override async ValueTask<long> BeginAsync(bool continuePartial, long? totalLength, CancellationToken cancellationToken = default)
+        {
+            await source.OpenAsync(0, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+        {
+            // The rest of a file that differs is still taken, so that the transfer ends in the ordinary way.
+            if (!Matches)
+            {
+                return;
+            }
+
+            if (_expected.Length < data.Length)
+            {
+                _expected = new byte[data.Length];
+            }
+
+            Memory<byte> expected = _expected.AsMemory(0, data.Length);
+            int read = 0;
+            int more;
+            while (read < expected.Length && (more = await source.ReadAsync(expected[read..], cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                read += more;
+            }
+
+            Matches = read == data.Length && data.Span.SequenceEqual(expected.Span);
+        }
+
+        public override ValueTask RestartAsync(CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+
+        public override ValueTask<string?> GetValidatorAsync(CancellationToken cancellationToken = default) => default;
+
+        public override ValueTask SetValidatorAsync(string validator, CancellationToken cancellationToken = default) => default;
+
+        public override ValueTask<FileEntry?> CommitAsync(CancellationToken cancellationToken = default) => default;
+
+        public override ValueTask DisposeAsync() => default;
+    }
+
     private sealed class StreamSink(Stream stream) : TransferSink
     {
         private static readonly ConditionalWeakTable<Stream, string> Validators = [];
@@ -236,6 +294,9 @@ public abstract class TransferSink : IAsyncDisposable
 
     private sealed class StorageSink(IFileStore store, VirtualPath path, bool keepPartial) : TransferSink
     {
+        // Under whom a partial download is suspended. No user has an empty name, so a server sharing the store never sees it.
+        private const string ClientOwner = "";
+
         private IFileUpload? _upload;
         private bool _keep = keepPartial;
         private bool _commitTried;
@@ -250,7 +311,7 @@ public abstract class TransferSink : IAsyncDisposable
             _upload = null;
             if (store is IResumableFileStore resumable)
             {
-                await resumable.DiscardSuspendedAsync(path, cancellationToken).ConfigureAwait(false);
+                await resumable.DiscardSuspendedAsync(path, ClientOwner, cancellationToken).ConfigureAwait(false);
             }
 
             _upload = await store.BeginWriteAsync(path, new FileWriteOptions { LengthHint = _length }, cancellationToken).ConfigureAwait(false);
@@ -284,7 +345,7 @@ public abstract class TransferSink : IAsyncDisposable
 
             if (store is IResumableFileStore resumable)
             {
-                if (continuePartial && await resumable.ResumeWriteAsync(path, cancellationToken).ConfigureAwait(false) is { } suspended)
+                if (continuePartial && await resumable.ResumeWriteAsync(path, ClientOwner, cancellationToken).ConfigureAwait(false) is { } suspended)
                 {
                     if (!(suspended.Length > totalLength))
                     {
@@ -296,7 +357,7 @@ public abstract class TransferSink : IAsyncDisposable
                 }
                 else
                 {
-                    await resumable.DiscardSuspendedAsync(path, cancellationToken).ConfigureAwait(false);
+                    await resumable.DiscardSuspendedAsync(path, ClientOwner, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -324,7 +385,7 @@ public abstract class TransferSink : IAsyncDisposable
 
             if (!_commitTried && _keep && _upload is IResumableUpload { Length: > 0 } resumable)
             {
-                await resumable.SuspendAsync(CancellationToken.None).ConfigureAwait(false);
+                await resumable.SuspendAsync(ClientOwner, CancellationToken.None).ConfigureAwait(false);
             }
 
             await _upload.DisposeAsync().ConfigureAwait(false);
