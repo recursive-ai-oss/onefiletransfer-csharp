@@ -358,7 +358,9 @@ run_row() {
         if dll Interop/Store/Store.csproj; then export STORE_DLL=$dll; else status=1; fi
     fi
     if [ $status -eq 0 ]; then
-        timeout -k 20 "${OFT_ROW_MINUTES:-20}m" bash "$here/target.sh" run "$target" "$run/target" -- "${command[@]}" >"$log" 2>&1 </dev/null
+        # A private home: no peer reads the caller's own settings or keys.
+        mkdir -p "$run/home"
+        HOME=$run/home timeout -k 20 "${OFT_ROW_MINUTES:-20}m" bash "$here/target.sh" run "$target" "$run/target" -- "${command[@]}" >"$log" 2>&1 </dev/null
         status=$?
         [ -z "$version" ] || peer=$(eval "$version" 2>&1 | head -n 1)
         [ -z "$seen" ] || peer=$(grep -ao -m 1 "$seen" "$log" | head -n 1)
