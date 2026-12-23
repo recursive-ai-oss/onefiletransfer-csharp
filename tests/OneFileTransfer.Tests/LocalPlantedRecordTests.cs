@@ -16,10 +16,7 @@ public sealed class LocalPlantedRecordTests : IDisposable
     [Fact]
     public async Task ALinkAtTheNameOfALostUploadRecordIsNotWrittenThrough()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            Assert.Skip("needs a symbolic link");
-        }
+        Assert.SkipUnless(LocalWriteWalkTests.CanLinkFiles, "needs a symbolic link");
 
         string root = Directory.CreateDirectory(Path.Join(_base, "root")).FullName;
         string outside = Path.Join(Directory.CreateDirectory(Path.Join(_base, "outside")).FullName, "created-by-the-server");

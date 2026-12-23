@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 
@@ -22,7 +23,28 @@ public sealed class LocalWriteWalkTests : IDisposable
         Directory.CreateDirectory(Path.Join(_root, "d"));
     }
 
-    public void Dispose() => Directory.Delete(_base, recursive: true);
+    public void Dispose()
+    {
+        // For a user who is not elevated, the runtime's recursive delete on Windows reports "access denied" for a junction
+        // below, so each link is removed by itself first.
+        RemoveLinks(new DirectoryInfo(_base));
+        Directory.Delete(_base, recursive: true);
+    }
+
+    private static void RemoveLinks(DirectoryInfo directory)
+    {
+        foreach (DirectoryInfo child in directory.GetDirectories("*", new EnumerationOptions { AttributesToSkip = 0 }))
+        {
+            if ((child.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                child.Delete();
+            }
+            else
+            {
+                RemoveLinks(child);
+            }
+        }
+    }
 
     private static VirtualPath P(string path) => VirtualPath.Parse(path);
 
@@ -38,7 +60,28 @@ public sealed class LocalWriteWalkTests : IDisposable
         Directory.Move(Path.Join(_base, "aside"), Path.Join(_root, "d"));
     }
 
-    private static void NeedsLinks() => Assert.SkipWhen(OperatingSystem.IsWindows(), "needs a symbolic link to a file");
+    private static void NeedsLinks() => Assert.SkipUnless(CanLinkFiles, "needs a symbolic link to a file");
+
+    // Windows lets only an elevated user, or anyone in developer mode, make one.
+    internal static bool CanLinkFiles { get; } = ProbeFileLinks();
+
+    private static bool ProbeFileLinks()
+    {
+        string directory = Directory.CreateTempSubdirectory("link-").FullName;
+        try
+        {
+            File.CreateSymbolicLink(Path.Join(directory, "link"), Path.Join(directory, "target"));
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 
     [Theory]
     [InlineData(false)]
@@ -103,13 +146,18 @@ public sealed class LocalWriteWalkTests : IDisposable
     [InlineData("directory")]
     public async Task ALinkAtARecordsNameIsReplacedByTheRecord(string target)
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows() && target != "directory", "needs a symbolic link to a file");
+        if (target != "directory")
+        {
+            NeedsLinks();
+        }
+
         await _store.RecordLostUploadAsync(P("/f"));
         string record = Assert.Single(Directory.GetFiles(_root));
         File.Delete(record);
         string other = Path.Join(_outside, "other");
         if (target == "directory")
         {
+            await File.WriteAllTextAsync(other, "theirs");
             LocalFileStoreTests.DirectoryLink(record, _outside);
         }
         else
@@ -123,6 +171,81 @@ public sealed class LocalWriteWalkTests : IDisposable
 
         Assert.Null(new FileInfo(record).LinkTarget);
         Assert.True(File.Exists(record));
-        Assert.Equal(target == "directory" ? 0 : 1, Directory.GetFileSystemEntries(_outside).Length);
+        AssertOutsideUntouched();
+    }
+
+    [Fact]
+    public async Task ADirectoryAtARecordsNameIsKeptAndTheRecordFails()
+    {
+        await _store.RecordLostUploadAsync(P("/f"));
+        string record = Assert.Single(Directory.GetFiles(_root));
+        File.Delete(record);
+        Directory.CreateDirectory(record);
+        string inside = Path.Join(record, "inside");
+        await File.WriteAllTextAsync(inside, "theirs");
+
+        await Assert.ThrowsAnyAsync<FileTransferException>(async () => await _store.RecordLostUploadAsync(P("/f")));
+
+        Assert.Equal("theirs", await File.ReadAllTextAsync(inside));
+        Assert.Equal([record], Directory.GetFileSystemEntries(_root).Where(e => e != Path.Join(_root, "d")));
+    }
+
+    [Fact]
+    public async Task ALinkAtAKeptUploadsNameIsReplacedByTheUpload()
+    {
+        var first = (IResumableUpload)await _store.BeginWriteAsync(P("/d/f"), new FileWriteOptions());
+        await first.SuspendAsync("alice");
+        string kept = Assert.Single(Directory.GetFiles(Path.Join(_root, "d")));
+        File.Delete(kept);
+        await LinkToOutsideAsync(kept);
+
+        var second = (IResumableUpload)await _store.BeginWriteAsync(P("/d/f"), new FileWriteOptions());
+        await second.WriteAsync("mine"u8.ToArray());
+        await second.SuspendAsync("alice");
+
+        Assert.Equal(4, await _store.GetSuspendedLengthAsync(P("/d/f"), "alice"));
+        AssertOutsideUntouched();
+    }
+
+    [Theory]
+    [InlineData("part")]
+    [InlineData("part note")]
+    [InlineData("upload note")]
+    public async Task ALinkAtAMultipartNameIsReplacedAndGoesWithTheUpload(string name)
+    {
+        byte[] content = "mine"u8.ToArray();
+#pragma warning disable CA5351 // The store names a part for the MD5 of its content, as S3 clients expect of its tag.
+        string tag = Convert.ToHexStringLower(MD5.HashData(content));
+#pragma warning restore CA5351
+        string id = await _store.CreateMultipartUploadAsync(P("/d/f"), new FileWriteOptions());
+        string directory = Assert.Single(Directory.GetDirectories(Path.Join(_root, "d")));
+        string at = Path.Join(directory, name switch { "part" => "p00001-" + tag, "part note" => "n00001-" + tag, _ => "n" });
+        await LinkToOutsideAsync(at);
+        // And one that nothing is renamed onto.
+        LocalFileStoreTests.DirectoryLink(Path.Join(directory, "p00002-" + tag), _outside);
+
+        UploadPart part = await _store.UploadPartAsync(P("/d/f"), id, 1, new MemoryStream(content));
+        await _store.SetMultipartNoteAsync(P("/d/f"), id, part, [1]);
+        await _store.SetMultipartNoteAsync(P("/d/f"), id, null, [2]);
+
+        Assert.Equal([part], await _store.ListPartsAsync(P("/d/f"), id));
+        MultipartNotes notes = (await _store.GetMultipartNotesAsync(P("/d/f"), id))!;
+        Assert.Equal([2], notes.Upload);
+        Assert.Equal([1], Assert.Single(notes.Parts).Note);
+        await _store.AbortMultipartUploadAsync(P("/d/f"), id);
+        Assert.False(Path.Exists(directory));
+        AssertOutsideUntouched();
+    }
+
+    private async Task LinkToOutsideAsync(string link)
+    {
+        await File.WriteAllTextAsync(Path.Join(_outside, "other"), "theirs");
+        LocalFileStoreTests.DirectoryLink(link, _outside);
+    }
+
+    private void AssertOutsideUntouched()
+    {
+        string only = Assert.Single(Directory.GetFileSystemEntries(_outside));
+        Assert.Equal("theirs", File.ReadAllText(only));
     }
 }
