@@ -1,64 +1,85 @@
 name: ci
 
-# Build, test and pack on Linux x64; build, test and the NativeAOT smoke app on Linux arm64.
-# Pushes to main and to ci-check/** (where a release commit is checked before it is tagged), and every pull request.
-# The linux-arm64 job runs on main, pull requests and manual runs; ci-check/** pushes skip it.
+# Build, test, publish the NativeAOT smoke app and run it, on Linux (x64 and arm64), Windows and macOS. Linux x64 also packs.
+# Runs on main, on ci-check/** (where a release commit is checked before it is tagged), on pull requests and once a week.
 on:
   push:
     branches: [main, 'ci-check/**']
+    paths-ignore: ['README.md', 'docs/**']
   pull_request:
+    paths-ignore: ['README.md', 'docs/**']
+  schedule:
+    - cron: '37 4 * * 3'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Every commit on main keeps its own run, because a release needs one for exactly the tagged commit.
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   DOTNET_NOLOGO: '1'
+  # The SFTP package is built on OneSsh, which is not on nuget.org yet: it is packed here from its public source.
+  IncludeSftp: 'true'
+  # A package that depends on a preview has to be a preview itself.
+  VERSION: 1.0.0-ci
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  quick:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, rid: linux-x64 }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64 }
+          - { os: windows-latest, rid: win-x64 }
+          - { os: macos-latest, rid: osx-arm64 }
+    name: ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Build output goes outside the checkout, as it does locally; the runner context is only available inside steps.
-      - name: Artifacts directory
-        shell: bash
-        run: echo "ONEFILETRANSFER_ARTIFACTS=$RUNNER_TEMP/artifacts" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: recursive-ai-oss/onessh-csharp
+          ref: a04a9d182148936a4f077f6d199b9ebe1541c505 # 0.1.0-preview.9
+          path: .onessh
+          persist-credentials: false
+      # Build output goes outside the checkout; the runner context is only available inside steps.
+      - name: Directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/feed"
+          {
+            echo "ONEFILETRANSFER_ARTIFACTS=$RUNNER_TEMP/artifacts"
+            echo "ONESSH_ARTIFACTS=$RUNNER_TEMP/onessh-artifacts"
+            echo "RestoreAdditionalProjectSources=$RUNNER_TEMP/feed"
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json
+      - name: Pack OneSsh
+        run: dotnet pack .onessh/src/OneSsh -c Release -o "$RUNNER_TEMP/feed"
       - name: Build
-        run: dotnet build -c Release
+        run: dotnet build -c Release -p:Version=$VERSION
       - name: Test
         run: dotnet test -c Release --no-build
       - name: Pack
-        run: dotnet pack -c Release --no-build -o "$RUNNER_TEMP/packages"
-
-  linux-arm64:
-    runs-on: ubuntu-24.04-arm
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Artifacts directory
-        shell: bash
-        run: echo "ONEFILETRANSFER_ARTIFACTS=$RUNNER_TEMP/artifacts" >> "$GITHUB_ENV"
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with:
-          global-json-file: global.json
-      - name: Build
-        run: dotnet build -c Release
-      - name: Test
-        run: dotnet test -c Release --no-build
+        if: matrix.rid == 'linux-x64'
+        run: dotnet pack -c Release --no-build -p:Version=$VERSION -o "$RUNNER_TEMP/packages"
       - name: Native AOT toolchain
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
       - name: Publish AOT smoke app (warnings are errors)
-        run: dotnet publish tests/AotSmoke -c Release -r linux-arm64 -o "$RUNNER_TEMP/smoke" -warnaserror
+        run: dotnet publish tests/AotSmoke -c Release -r ${{ matrix.rid }} -p:Version=$VERSION -o "$RUNNER_TEMP/smoke" -warnaserror
       - name: Run AOT smoke app
         run: '"$RUNNER_TEMP/smoke/OneFileTransfer.AotSmoke"'
