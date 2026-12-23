@@ -398,6 +398,13 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
 
     private static bool IsSpelledOnDisk(string directory, string name)
     {
+        // An ASCII name without letters has no second case. The other spellings a mounted Windows file system can offer, short
+        // names, all hold a '~', so such a name is spelled as given and reading a large directory is spared.
+        if (!OperatingSystem.IsWindows() && Ascii.IsValid(name) && !name.Contains('~') && !name.Any(char.IsAsciiLetter))
+        {
+            return true;
+        }
+
         // Where the same name in the other case does not exist, the file system is telling them apart and there is nothing
         // more to check. This spares reading the directory for most names outside Windows.
         if (!OperatingSystem.IsWindows() && Ascii.IsValid(name) && name.Any(char.IsAsciiLetter))
