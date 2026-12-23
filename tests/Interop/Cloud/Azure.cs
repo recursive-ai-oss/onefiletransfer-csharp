@@ -1,342 +1,170 @@
 using System.Security.Cryptography;
-using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 
 /// <summary>
-/// Azure Blob Storage: a storage account of its own, so that even its shared key reaches nothing else, one container, and
-/// an app registration whose secret lasts three hours and whose one role is on that container.
+/// Azure Blob Storage: one container and a shared access signature for it. An account key and an application's client
+/// credentials are used too when they are given, for the checks that need them.
 /// </summary>
 internal sealed class AzureService : Service
 {
-    private const string Arm = "https://management.azure.com";
-    private const string Graph = "https://graph.microsoft.com/v1.0";
-    private const string StorageVersion = "2023-05-01";
-    private const string BlobVersion = "2021-12-02";
+    private readonly string _account;
+    private readonly string _container;
+    private readonly Uri _endpoint;
+    private readonly string _sas;
+    private readonly string? _key;
+    private readonly (string Tenant, string Id, string Secret)? _application;
 
-    // Storage Blob Data Contributor.
-    private const string Role = "ba92f5b4-2d11-453d-a403-e96b0029c9fe";
-
-    private readonly string _tenant = Env.Required("OFT_GATE_AZURE_TENANT_ID");
-    private readonly string _clientId = Env.Required("OFT_GATE_AZURE_CLIENT_ID");
-    private readonly string _clientSecret = Env.Secret("OFT_GATE_AZURE_CLIENT_SECRET");
-    private readonly string _subscription = Env.Required("OFT_GATE_AZURE_SUBSCRIPTION_ID");
-    private readonly string _group = Env.Required("OFT_GATE_AZURE_RESOURCE_GROUP");
-    private readonly string _location = Env.Optional("OFT_GATE_AZURE_LOCATION") ?? "eastus";
-    private readonly Dictionary<string, string> _tokens = [];
-    private string _key = "";
-    private string _appId = "";
-    private string _appSecret = "";
-
-    public override string Pattern => "^oftgate[0-9a-f]{16}$";
-
-    public override string NewName(string random) => "oftgate" + random;
-
-    private static string Container(string name) => "oft-gate-" + name["oftgate".Length..];
-
-    // An emulator has its one development account; the containers there carry the run's name.
-    private static string AccountName(string name) => Net.Emulator is null ? name : "devstoreaccount1";
-
-    private static Uri Endpoint(string name) => Net.Emulator is { } emulator
-        ? new Uri(emulator, "devstoreaccount1")
-        : new Uri($"https://{name}.blob.core.windows.net");
-
-    private string Accounts => $"{Arm}/subscriptions/{_subscription}/resourceGroups/{_group}/providers/Microsoft.Storage/storageAccounts";
-
-    public override IEnumerable<string> Plan(string name) =>
-    [
-        $"the storage account {name} (Standard_LRS) in resource group {_group}, {_location}",
-        $"in it the container {Container(name)}",
-        $"the app registration {name} with its service principal, a client secret valid 3 hours, and the role Storage Blob Data Contributor on that container only",
-        "shared access signatures for that container, valid at most 1 hour",
-    ];
-
-    public override async Task CreateAsync(string name, CancellationToken stop)
+    public AzureService()
     {
-        var account = new JsonObject
+        // An emulator has its one development account.
+        _account = Net.Emulator is null ? Env.Required("OFT_GATE_AZURE_ACCOUNT") : "devstoreaccount1";
+        _container = Env.Required("OFT_GATE_AZURE_CONTAINER");
+        _sas = Env.Secret("OFT_GATE_AZURE_SAS").TrimStart('?');
+        Out.Hide(_sas);
+        foreach (string part in _sas.Split('&').Where(p => p.StartsWith("sig=", StringComparison.Ordinal)))
         {
-            ["location"] = _location,
-            ["kind"] = "StorageV2",
-            ["sku"] = new JsonObject { ["name"] = "Standard_LRS" },
-            ["properties"] = new JsonObject
-            {
-                ["minimumTlsVersion"] = "TLS1_2",
-                ["allowBlobPublicAccess"] = false,
-                ["allowSharedKeyAccess"] = true,
-                ["supportsHttpsTrafficOnly"] = true,
-            },
-        };
-        (await ArmAsync(HttpMethod.Put, $"{Accounts}/{name}?api-version={StorageVersion}", account)).Require("create storage account");
-        await Rest.EventuallyAsync(async () =>
-        {
-            JsonNode state = (await ArmAsync(HttpMethod.Get, $"{Accounts}/{name}?api-version={StorageVersion}")).Require("get storage account").Json;
-            return (string?)state["properties"]?["provisioningState"] == "Succeeded" ? true : throw new GateException("The account is not ready.");
-        });
-        stop.ThrowIfCancellationRequested();
-        _key = await AccountKeyAsync(name);
-        await Rest.EventuallyAsync(async () => (await ContainerAsync(HttpMethod.Put, name, _key)).Require("create container"));
-        stop.ThrowIfCancellationRequested();
-
-        JsonNode app = (await GraphAsync(HttpMethod.Post, "/applications", new JsonObject { ["displayName"] = name })).Require("create application").Json;
-        _appId = (string)app["appId"]!;
-        var password = new JsonObject
-        {
-            ["passwordCredential"] = new JsonObject
-            {
-                ["displayName"] = name,
-                ["endDateTime"] = DateTime.UtcNow.AddHours(3).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture),
-            },
-        };
-        JsonNode secret = (await Rest.EventuallyAsync(async () =>
-            (await GraphAsync(HttpMethod.Post, $"/applications/{app["id"]}/addPassword", password.DeepClone())).Require("add client secret"))).Json;
-        _appSecret = Out.Hide((string)secret["secretText"]!);
-        JsonNode principal = (await Rest.EventuallyAsync(async () =>
-            (await GraphAsync(HttpMethod.Post, "/servicePrincipals", new JsonObject { ["appId"] = _appId })).Require("create service principal"))).Json;
-        stop.ThrowIfCancellationRequested();
-
-        var assignment = new JsonObject
-        {
-            ["properties"] = new JsonObject
-            {
-                ["roleDefinitionId"] = $"/subscriptions/{_subscription}/providers/Microsoft.Authorization/roleDefinitions/{Role}",
-                ["principalId"] = (string)principal["id"]!,
-                ["principalType"] = "ServicePrincipal",
-            },
-        };
-        await Rest.EventuallyAsync(async () =>
-            (await ArmAsync(HttpMethod.Put, Assignment(name), assignment.DeepClone())).Require("assign the role"));
-    }
-
-    // The assignment's ID follows from the run's name, so that it can be deleted without searching.
-    private string Assignment(string name) =>
-        $"{Accounts}/{name}/blobServices/default/containers/{Container(name)}/providers/Microsoft.Authorization/roleAssignments/"
-        + $"{new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(name)).AsSpan(0, 16))}?api-version=2022-04-01";
-
-    private async Task<string> TokenAsync(string scope)
-    {
-        if (!_tokens.TryGetValue(scope, out string? token))
-        {
-            Answer answer = (await Rest.SendAsync(
-                HttpMethod.Post, $"https://login.microsoftonline.com/{_tenant}/oauth2/v2.0/token",
-                Rest.Form(("grant_type", "client_credentials"), ("client_id", _clientId), ("client_secret", _clientSecret), ("scope", scope))))
-                .Require("sign in as the administrator");
-            _tokens[scope] = token = Out.Hide((string)answer.Json["access_token"]!);
+            Out.Hide(Uri.UnescapeDataString(part[4..]));
         }
 
-        return token;
-    }
-
-    private async Task<Answer> ArmAsync(HttpMethod method, string url, JsonNode? body = null) =>
-        await Rest.SendAsync(method, url, body is null ? null : Rest.JsonBody(body), await TokenAsync(Arm + "/.default"));
-
-    private async Task<Answer> GraphAsync(HttpMethod method, string path, JsonNode? body = null) =>
-        await Rest.SendAsync(
-            method, path.StartsWith("https://", StringComparison.Ordinal) ? path : Graph + path,
-            body is null ? null : Rest.JsonBody(body), await TokenAsync("https://graph.microsoft.com/.default"));
-
-    private async Task<string> AccountKeyAsync(string name) =>
-        Out.Hide((string)(await ArmAsync(HttpMethod.Post, $"{Accounts}/{name}/listKeys?api-version={StorageVersion}"))
-            .Require("list the account's keys").Json["keys"]![0]!["value"]!);
-
-    // Create Container, Delete Container and Get Container Properties, signed with Shared Key. The empty lines are the
-    // headers these requests do not have.
-    private static Task<Answer> ContainerAsync(HttpMethod method, string name, string key)
-    {
-        var uri = new Uri($"{Endpoint(name).AbsoluteUri.TrimEnd('/')}/{Container(name)}?restype=container");
-        string date = DateTime.UtcNow.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-        string toSign = $"{method.Method}{new string('\n', 12)}x-ms-date:{date}\nx-ms-version:{BlobVersion}\n"
-            + $"/{AccountName(name)}{uri.AbsolutePath}\nrestype:container";
-        string signature = Convert.ToBase64String(HMACSHA256.HashData(Convert.FromBase64String(key), Encoding.UTF8.GetBytes(toSign)));
-        return Rest.SendAsync(method, uri.AbsoluteUri, method == HttpMethod.Put ? new ByteArrayContent([]) : null, prepare: request =>
+        _key = Env.Optional("OFT_GATE_AZURE_ACCOUNT_KEY") is { } key ? Out.Hide(key) : null;
+        if (Env.Optional("OFT_GATE_AZURE_CLIENT_SECRET") is { } secret)
         {
-            request.Headers.Add("x-ms-date", date);
-            request.Headers.Add("x-ms-version", BlobVersion);
-            request.Headers.TryAddWithoutValidation("Authorization", $"SharedKey {AccountName(name)}:{signature}");
-        });
+            _application = (Env.Required("OFT_GATE_AZURE_TENANT_ID"), Env.Required("OFT_GATE_AZURE_CLIENT_ID"), Out.Hide(secret));
+        }
+
+        _endpoint = Net.Emulator is { } emulator ? new Uri(emulator, _account) : new Uri($"https://{_account}.blob.core.windows.net");
+        Net.Allow(_application is null ? [$"{_account}.blob.core.windows.net"] : [$"{_account}.blob.core.windows.net", "login.microsoftonline.com"]);
     }
 
-    private static AzureBlobClientSettings Settings(string name, IAzureCredentialProvider credentials) => new()
+    public override string Noun => "container";
+
+    public override string Name => _container;
+
+    private AzureBlobClientSettings Settings(IAzureCredentialProvider credentials, string prefix = "") => new()
     {
-        AccountName = AccountName(name),
-        Endpoint = Net.Emulator is null ? null : Endpoint(name),
+        AccountName = _account,
+        Endpoint = Net.Emulator is null ? null : _endpoint,
         Credentials = credentials,
         AllowInsecureHttp = Net.Emulator is not null,
         BlockSize = Checks.PartSize,
+        StagingPrefix = Staging(prefix),
         HttpHandler = Net.Handler(),
         EnvironmentVariables = _ => null,
     };
 
-    private static AzureBlobClient Client(string name, AzureCredential credential) =>
-        new(Settings(name, AzureCredentialProviders.Static(credential)));
+    private AzureBlobClient Client(AzureCredential credential, string prefix = "") =>
+        new(Settings(AzureCredentialProviders.Static(credential), prefix));
 
-    public override async Task CheckAsync(string name, Report report, CancellationToken stop)
+    // List Blobs with include=uncommittedblobs, which the client does not ask for. A blob that only has uploaded blocks is an
+    // unfinished upload: it is listed with no length, and it has no properties to get.
+    public override async IAsyncEnumerable<(string Key, string? UploadId)> ListAsync(string prefix)
     {
-        string container = Container(name);
-        AzureBlobClient client = Client(name, AzureCredential.SharedKey(AccountName(name), _key));
-        var store = new AzureBlobFileStore(client, container);
+        string? marker = null;
+        do
+        {
+            string url = $"{_endpoint.AbsoluteUri.TrimEnd('/')}/{Uri.EscapeDataString(_container)}?restype=container&comp=list&include=uncommittedblobs"
+                + $"&prefix={Uri.EscapeDataString(prefix)}" + (marker is null ? "" : "&marker=" + Uri.EscapeDataString(marker)) + "&" + _sas;
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Add("x-ms-version", "2021-12-02");
+            using HttpResponseMessage response = await Net.Client.SendAsync(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                response.Headers.TryGetValues("x-ms-error-code", out var code);
+                throw new GateException($"List Blobs: HTTP {(int)response.StatusCode} {code?.FirstOrDefault()}");
+            }
+
+            XElement page = XElement.Parse(await response.Content.ReadAsStringAsync());
+            foreach (XElement blob in page.Elements("Blobs").Elements("Blob"))
+            {
+                string name = (string)blob.Element("Name")!;
+                bool committed = (string?)blob.Element("Properties")?.Element("Content-Length") is not (null or "0")
+                    || await Client(AzureCredential.Sas(_sas)).GetPropertiesAsync(_container, name) is not null;
+                yield return (name, committed ? null : "uncommitted");
+            }
+
+            marker = (string?)page.Element("NextMarker");
+        }
+        while (!string.IsNullOrEmpty(marker));
+    }
+
+    public override async Task DeleteAsync(string key, string? uploadId)
+    {
+        AzureBlobClient client = Client(AzureCredential.Sas(_sas));
+        if (uploadId is not null)
+        {
+            // Uncommitted blocks cannot be deleted by themselves: writing the blob discards them.
+            await client.PutBlobAsync(_container, key, default);
+        }
+
+        await client.DeleteBlobAsync(_container, key);
+    }
+
+    public override async Task CheckAsync(string prefix, Report report, CancellationToken stop)
+    {
+        var client = Client(AzureCredential.Sas(_sas), prefix);
+        var store = new AzureBlobFileStore(client, _container);
+        string root = "/" + prefix;
+
         await Checks.RunStoreAsync(
-            store, report,
+            store, report, prefix,
             Net.Emulator is null ? null : "Azurite refuses the small create (409) while blocks of that name are uncommitted");
-        await Checks.SignedUrlsAsync(
-            report, store,
-            async (method, blob) => await client.CreateSasUriAsync(container, blob, method == HttpMethod.Put ? "cw" : "r", TimeSpan.FromMinutes(10)),
-            "", putHeader: ("x-ms-blob-type", "BlockBlob"), serviceVerifies: true);
         await Checks.ThroughFtpServerAsync(
             report,
-            Storage.AzureBlob(container, "users/{user}", Settings(name, AzureCredentialProviders.Static(AzureCredential.SharedKey(AccountName(name), _key)))),
-            store);
+            Storage.AzureBlob(_container, prefix + "/users/{user}", Settings(AzureCredentialProviders.Static(AzureCredential.Sas(_sas)), prefix)),
+            store, prefix);
 
-        await report.CheckAsync("a container SAS as the only credential", async () =>
+        await report.CheckAsync("wrong shared access signature is a typed error", () =>
         {
-            Uri sas = await client.CreateSasUriAsync(container, null, "racwdl", TimeSpan.FromHours(1));
-            Out.Hide(sas.Query.TrimStart('?'));
-            var limited = new AzureBlobFileStore(Client(name, AzureCredential.Sas(sas.Query)), container);
-            byte[] content = RandomNumberGenerator.GetBytes(2 * Checks.PartSize + 1);
-            await Checks.WriteAsync(limited, "/sas/large.bin", content);
-            await Checks.SameAsync(limited, "/sas/large.bin", content);
-            Checks.Expect((await limited.ListAsync(VirtualPath.Parse("/sas"), new ListRequest())).Entries.Count == 1, "the listing is not the one file");
-            await limited.DeleteFileAsync(VirtualPath.Parse("/sas/large.bin"));
-        });
-        await report.CheckAsync("client credentials of the container's own identity", async () =>
-        {
-            var environment = new Dictionary<string, string>
-            {
-                ["AZURE_TENANT_ID"] = _tenant,
-                ["AZURE_CLIENT_ID"] = _appId,
-                ["AZURE_CLIENT_SECRET"] = _appSecret,
-            };
-            var chain = AzureCredentialProviders.Default(new AzureCredentialChainSettings
-            {
-                EnvironmentVariables = environment.GetValueOrDefault,
-                HttpHandler = Net.Handler(),
-            });
-            var limited = new AzureBlobFileStore(new AzureBlobClient(Settings(name, chain)), container);
-
-            // A new secret and role assignment take a while to apply.
-            await Rest.EventuallyAsync(async () =>
-            {
-                await Checks.RoundTripAsync(limited, "/identity.bin");
-                return true;
-            });
+            string forged = string.Join('&', _sas.Split('&').Select(p => p.StartsWith("sig=", StringComparison.Ordinal)
+                ? "sig=" + Uri.EscapeDataString(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)))
+                : p));
+            var wrong = new AzureBlobFileStore(Client(AzureCredential.Sas(forged), prefix), _container);
+            return Checks.DeniedAsync(() => Checks.RoundTripAsync(wrong, root + "/wrong.bin"))!;
         });
 
-        await report.CheckAsync("wrong account key is a typed error", () =>
+        if (_key is null)
         {
-            var wrong = AzureCredential.SharedKey(AccountName(name), Convert.ToBase64String(RandomNumberGenerator.GetBytes(64)));
-            // The emulator answers a wrong key with 400, having gone on to look for a bearer token.
-            Func<Func<Task>, Task<string>> refused = Net.Emulator is null ? Checks.DeniedAsync : call => Checks.RefusedAsync(call, FailureKind.RemoteStorage);
-            return refused(
-                () => Checks.RoundTripAsync(new AzureBlobFileStore(Client(name, wrong), container), "/wrong.bin"))!;
-        });
-        await report.CheckAsync("missing container is a typed error", async () =>
+            report.Skip("shared key and signed URLs", "need OFT_GATE_AZURE_ACCOUNT_KEY");
+        }
+        else
         {
-            var missing = new AzureBlobFileStore(client, container + "-absent");
-            string write = await Checks.RefusedAsync(() => Checks.RoundTripAsync(missing, "/missing.bin"));
-            string list = await Checks.RefusedAsync(() => missing.ListAsync(VirtualPath.Root, new ListRequest()).AsTask());
-            return (string?)$"writing: {write}; listing: {list}";
-        });
-    }
-
-    public override async Task LeaveUnfinishedUploadAsync(string name) =>
-        await UnfinishedAsync(new AzureBlobFileStore(Client(name, AzureCredential.SharedKey(AccountName(name), _key)), Container(name)));
-
-    private async Task<bool> AccountExistsAsync(string name)
-    {
-        Answer answer = await ArmAsync(HttpMethod.Get, $"{Accounts}/{name}?api-version={StorageVersion}");
-        if (answer.Missing)
-        {
-            return false;
+            AzureBlobClient owner = Client(AzureCredential.SharedKey(_account, _key), prefix);
+            await report.CheckAsync("shared key", () =>
+                Checks.RoundTripAsync(new AzureBlobFileStore(owner, _container), root + "/shared-key.bin"));
+            await Checks.SignedUrlsAsync(
+                report, store,
+                async (method, blob) => await owner.CreateSasUriAsync(_container, blob, method == HttpMethod.Put ? "cw" : "r", TimeSpan.FromMinutes(10)),
+                prefix, putHeader: ("x-ms-blob-type", "BlockBlob"), serviceVerifies: true);
         }
 
-        answer.Require("get storage account");
-        return true;
-    }
-
-    private async Task<List<(string Id, string Name)>> ApplicationsAsync()
-    {
-        var apps = new List<(string, string)>();
-        string? next = "/applications?$filter=startswith(displayName,'oftgate')&$select=id,displayName&$top=100";
-        while (next is not null)
+        const string Credentials = "client credentials";
+        if (_application is not { } application)
         {
-            JsonNode page = (await GraphAsync(HttpMethod.Get, next)).Require("list applications").Json;
-            apps.AddRange(page["value"]!.AsArray().Select(a => ((string)a!["id"]!, (string)a["displayName"]!)));
-            next = (string?)page["@odata.nextLink"];
+            report.Skip(Credentials, "need OFT_GATE_AZURE_TENANT_ID, CLIENT_ID and CLIENT_SECRET");
         }
-
-        return apps;
-    }
-
-    public override async Task<IReadOnlyCollection<string>> DiscoverAsync()
-    {
-        var names = new List<string>();
-        string? next = $"{Accounts}?api-version={StorageVersion}";
-        while (next is not null)
+        else
         {
-            JsonNode page = (await ArmAsync(HttpMethod.Get, next)).Require("list storage accounts").Json;
-            names.AddRange(page["value"]!.AsArray().Select(a => (string)a!["name"]!));
-            next = (string?)page["nextLink"];
-        }
-
-        return [.. names.Concat((await ApplicationsAsync()).Select(a => a.Name)).Where(Matches).Distinct()];
-    }
-
-    public override Task DeleteAsync(string name) => EachAsync(
-        async () =>
-        {
-            if (await AccountExistsAsync(name))
+            await report.CheckAsync(Credentials, async () =>
             {
-                (await ArmAsync(HttpMethod.Delete, Assignment(name))).RequireGone("delete the role assignment");
-            }
-        },
-        async () =>
-        {
-            foreach ((string id, _) in (await ApplicationsAsync()).Where(a => a.Name == name))
-            {
-                // Deleting an application keeps it for 30 days; the second request removes it for good.
-                (await GraphAsync(HttpMethod.Delete, "/applications/" + id)).RequireGone("delete application");
-                await Rest.EventuallyAsync(async () =>
+                var environment = new Dictionary<string, string>
                 {
-                    Answer purged = await GraphAsync(HttpMethod.Delete, "/directory/deletedItems/" + id);
-                    return purged.Require("delete the deleted application for good");
+                    ["AZURE_TENANT_ID"] = application.Tenant,
+                    ["AZURE_CLIENT_ID"] = application.Id,
+                    ["AZURE_CLIENT_SECRET"] = application.Secret,
+                };
+                var chain = AzureCredentialProviders.Default(new AzureCredentialChainSettings
+                {
+                    EnvironmentVariables = environment.GetValueOrDefault,
+                    HttpHandler = Net.Handler(),
                 });
-            }
-        },
-        async () =>
-        {
-            if (!await AccountExistsAsync(name))
-            {
-                return;
-            }
-
-            // The container goes with the account; deleting it first also empties an emulator.
-            string key = _key = await AccountKeyAsync(name);
-            await EachAsync(
-                async () => (await ContainerAsync(HttpMethod.Delete, name, key)).RequireGone("delete container"),
-                async () => (await ArmAsync(HttpMethod.Delete, $"{Accounts}/{name}?api-version={StorageVersion}")).RequireGone("delete storage account"));
-        });
-
-    public override async Task<IReadOnlyList<string>> LeftoversAsync(string name)
-    {
-        var left = new List<string>();
-        if (await AccountExistsAsync(name))
-        {
-            left.Add("the storage account");
-            if (!(await ContainerAsync(HttpMethod.Get, name, await AccountKeyAsync(name))).Missing)
-            {
-                left.Add("the container");
-            }
+                await Checks.RoundTripAsync(
+                    new AzureBlobFileStore(new AzureBlobClient(Settings(chain, prefix)), _container), root + "/identity.bin");
+            });
         }
-        else if (Net.Emulator is not null && _key.Length > 0 && !(await ContainerAsync(HttpMethod.Get, name, _key)).Missing)
-        {
-            // On an emulator the account is made up, and the development account's containers outlive it.
-            left.Add("the container");
-        }
-
-        if ((await ApplicationsAsync()).Any(a => a.Name == name))
-        {
-            left.Add("the app registration");
-        }
-
-        return left;
     }
+
+    public override Task LeaveUnfinishedUploadAsync(string prefix) =>
+        UnfinishedAsync(new AzureBlobFileStore(Client(AzureCredential.Sas(_sas), prefix), _container), prefix);
 }

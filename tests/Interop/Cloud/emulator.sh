@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Runs one service's script against its emulator on loopback, with a stand-in for the management APIs: a whole run, a run
-# interrupted with Ctrl+C, and a run that is killed and then cleaned up. One emulator at a time.
+# Runs one service's script against its emulator on loopback. It makes the bucket or container and the limited key, as a
+# person would for the real service, then: refuses a bucket that is not empty; a whole run; runs interrupted with Ctrl+C;
+# a killed run followed by cleanup. An object outside the run's prefix must survive all of it. One emulator at a time.
 # Usage: emulator.sh aws|r2|azure|gcs
-#   OFT_GATE_DLL   tests/Interop/Cloud, built
-#   OFT_GATE_CAP   optional, a lower transfer cap, to see a run stop at it and delete everything
-#   WORK           a directory for the emulator's data and the logs
-#   PEERS          for aws and r2: the directory tools/fetch-s3-peers.sh filled (MinIO)
-# azure and gcs need Docker (tools/run-cloud-peer.sh); azure also openssl. Ports BASE_PORT (14500) and BASE_PORT+1.
+#   OFT_GATE_DLL       tests/Interop/Cloud, built
+#   WORK               a directory for the emulator's data and the logs
+#   PEERS              aws and r2: the directory tools/fetch-s3-peers.sh filled (MinIO). Needs curl 8 or newer.
+#   OFT_GATE_CAP       optional, a lower transfer cap
+#   EMULATOR_POLICY    aws: a session policy to use instead of the one in README.md
+#   EMULATOR_SAS       azure: container permissions to use instead of README.md's rwdl
+#   EMULATOR_RUN_ONLY  optional, stop after the first whole run
+# azure and gcs need Docker (tools/run-cloud-peer.sh); azure also openssl and python3. Ports BASE_PORT (14500) and +1.
 set -euo pipefail
 umask 077
 : "${OFT_GATE_DLL:?}" "${WORK:?}"
@@ -14,59 +18,127 @@ service=$1
 here=$(cd "$(dirname "$0")" && pwd -P)
 tools=$(cd "$here/../../../tools" && pwd -P)
 port=${BASE_PORT:-14500}
-admin_port=$((port + 1))
+endpoint=http://127.0.0.1:$port
+bucket=oft-gate-target
 rm -rf "$WORK/$service"
 mkdir -p "$WORK/$service/data"
 log=$WORK/$service
 container=oft-gate-emulator-$$
-emulator_pid= admin_pid=
+emulator_pid=
 stop() {
-    [ -z "$admin_pid" ] || kill "$admin_pid" 2>/dev/null || true
     [ -z "$emulator_pid" ] || kill "$emulator_pid" 2>/dev/null || true
     case $service in azure | gcs) docker rm -f "$container" >/dev/null 2>&1 || true ;; esac
     wait 2>/dev/null || true
 }
 trap stop EXIT
 
+wait_for() {
+    for _ in $(seq 150); do
+        [ "$(curl -sk -o /dev/null -w '%{http_code}' "$1")" != 000 ] && return
+        sleep 0.2
+    done
+    echo "the emulator did not start" >&2
+    exit 1
+}
+
 for name in $(compgen -e); do [[ $name == OFT_GATE_* && $name != OFT_GATE_DLL && $name != OFT_GATE_CAP ]] && unset "$name"; done
-export OFT_GATE_WORK=$log OFT_GATE_EMULATOR=http://127.0.0.1:$port OFT_GATE_FAKE_ADMIN=http://127.0.0.1:$admin_port
-export EMULATOR_ACCESS_KEY=oft-test-access-key EMULATOR_SECRET_KEY=oft-test-secret-key-not-a-real-one
+export OFT_GATE_WORK=$log OFT_GATE_EMULATOR=$endpoint
+
+# Each service defines: outside_put, outside_there (prints the HTTP status), outside_delete, and, where an unfinished
+# upload can be listed, pending_put and pending_delete. They work on an object no run made.
+pending_put= 
 case $service in
     aws | r2)
         : "${PEERS:?}"
-        if [ "$service" = r2 ]; then
-            export EMULATOR_TOKEN_VALUE=emulated-token-value
-            EMULATOR_SECRET_KEY=$(printf %s "$EMULATOR_TOKEN_VALUE" | sha256sum | cut -d' ' -f1)
-            region=()
-        else
-            region=(MINIO_SITE_REGION=us-east-1)
-        fi
+        # Throwaway keys of the emulator. curl reads them from a file, not from its command line.
+        root_id=oft-test-access-key root_secret=oft-test-secret-key-not-a-real-one
+        printf 'user = "%s:%s"\n' "$root_id" "$root_secret" >"$log/root.curl"
         (
-            export MINIO_ROOT_USER=$EMULATOR_ACCESS_KEY MINIO_ROOT_PASSWORD=$EMULATOR_SECRET_KEY MINIO_BROWSER=off MINIO_UPDATE=off
-            export HOME=$log/data "${region[@]}"
+            export MINIO_ROOT_USER=$root_id MINIO_ROOT_PASSWORD=$root_secret
+            [ "$service" = r2 ] || export MINIO_SITE_REGION=us-east-1
+            export MINIO_BROWSER=off MINIO_UPDATE=off HOME=$log/data
             exec "$PEERS/minio/bin/minio" server --quiet --address "127.0.0.1:$port" --certs-dir "$log/data/certs" "$log/data/files"
         ) >"$log/emulator.log" 2>&1 &
         emulator_pid=$!
-        # The administrator's requests to the S3 endpoint itself are verified by MinIO, so they use its key.
-        export OFT_GATE_AWS_ACCESS_KEY_ID=$EMULATOR_ACCESS_KEY OFT_GATE_AWS_SECRET_ACCESS_KEY=$EMULATOR_SECRET_KEY
-        export OFT_GATE_R2_ACCOUNT_ID=emulatoraccount OFT_GATE_R2_API_TOKEN=emulator-admin-token
+        wait_for "$endpoint/minio/health/live"
+        sleep 1
+        s3() { curl -sS --aws-sigv4 aws:amz:us-east-1:s3 -K "$log/root.curl" "$@"; }
+        s3 -f -X PUT "$endpoint/$bucket"
+        outside=$endpoint/$bucket/someone-elses.txt
+        outside_put() { s3 -f -X PUT --data-binary 'not from a run' "$outside"; }
+        outside_there() { s3 -o /dev/null -w '%{http_code}' "$outside"; }
+        outside_delete() { s3 -f -X DELETE "$outside"; }
+        pending_put() { pending=$(s3 -f -X POST "$outside?uploads=" | tr -d '\n' | sed 's/.*<UploadId>\([^<]*\).*/\1/'); }
+        pending_delete() { s3 -f -X DELETE "$outside?uploadId=$pending"; }
+        if [ "$service" = aws ]; then
+            # A key limited by the policy README.md gives, as an STS session policy. The missing bucket's name is added,
+            # for the optional check of it.
+            policy=${EMULATOR_POLICY:-$(sed -n '/^### Amazon S3/,/^### Cloudflare/p' "$here/README.md" | sed -n '/^```json/,/^```$/p' | sed '1d;$d')}
+            policy=${policy//BUCKET/$bucket}
+            policy=${policy//\"arn:aws:s3:::$bucket\"/\"arn:aws:s3:::$bucket\", \"arn:aws:s3:::oft-gate-absent\"}
+            printf '%s' "$policy" >"$log/policy.json"
+            answer=$(curl -sS -f --aws-sigv4 aws:amz:us-east-1:sts -K "$log/root.curl" "$endpoint/" \
+                --data 'Action=AssumeRole&Version=2011-06-15&DurationSeconds=3600' --data-urlencode "Policy@$log/policy.json")
+            element() { sed "s/.*<$1>\([^<]*\).*/\1/" <<<"${answer//$'\n'/}"; }
+            export OFT_GATE_AWS_BUCKET=$bucket OFT_GATE_AWS_ACCESS_KEY_ID=$(element AccessKeyId)
+            export OFT_GATE_AWS_SECRET_ACCESS_KEY=$(element SecretAccessKey) OFT_GATE_AWS_SESSION_TOKEN=$(element SessionToken)
+            export OFT_GATE_AWS_ABSENT_BUCKET=oft-gate-absent OFT_GATE_AWS_OTHER_REGION=eu-west-1
+        else
+            export OFT_GATE_R2_ACCOUNT_ID=emulatoraccount OFT_GATE_R2_BUCKET=$bucket
+            export OFT_GATE_R2_ACCESS_KEY_ID=$root_id OFT_GATE_R2_SECRET_ACCESS_KEY=$root_secret
+        fi
         ;;
     azure)
         "$tools/run-cloud-peer.sh" azurite-oauth "$container" "$log/data" "$port" 1g
-        export OFT_GATE_EMULATOR=https://127.0.0.1:$port OFT_GATE_EMULATOR_CERTIFICATE=$log/data/test-cert.pem
-        # Azurite's documented development account key.
-        export EMULATOR_SECRET_KEY='Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=='
-        export OFT_GATE_AZURE_TENANT_ID=emulator-tenant OFT_GATE_AZURE_CLIENT_ID=emulator-admin
-        export OFT_GATE_AZURE_CLIENT_SECRET=emulator-admin-secret OFT_GATE_AZURE_SUBSCRIPTION_ID=emulator-subscription
-        export OFT_GATE_AZURE_RESOURCE_GROUP=emulator-group
+        endpoint=https://127.0.0.1:$port
+        export OFT_GATE_EMULATOR=$endpoint OFT_GATE_EMULATOR_CERTIFICATE=$log/data/test-cert.pem
+        wait_for "$endpoint/"
+        # Makes the container and a signature for it, with Azurite's documented development account key.
+        account_key='Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=='
+        sas=$(ACCOUNT_KEY=$account_key ENDPOINT=$endpoint CA=$log/data/test-cert.pem CONTAINER=$bucket \
+            PERMISSIONS=${EMULATOR_SAS:-rwdl} python3 - <<'PY'
+import base64, datetime, email.utils, hashlib, hmac, os, ssl, urllib.parse, urllib.request
+key = base64.b64decode(os.environ['ACCOUNT_KEY'])
+name, account = os.environ['CONTAINER'], 'devstoreaccount1'
+sign = lambda text: base64.b64encode(hmac.new(key, text.encode(), hashlib.sha256).digest()).decode()
+date, version = email.utils.formatdate(usegmt=True), '2021-12-02'
+toSign = 'PUT' + '\n' * 12 + f'x-ms-date:{date}\nx-ms-version:{version}\n/{account}/{account}/{name}\nrestype:container'
+urllib.request.urlopen(urllib.request.Request(
+    f"{os.environ['ENDPOINT']}/{account}/{name}?restype=container", method='PUT', data=b'',
+    headers={'x-ms-date': date, 'x-ms-version': version, 'Content-Type': '', 'Authorization': f'SharedKey {account}:{sign(toSign)}'}),
+    context=ssl.create_default_context(cafile=os.environ['CA']))
+expiry = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+permissions = os.environ['PERMISSIONS']
+fields = [permissions, '', expiry, f'/blob/{account}/{name}', '', '', '', version, 'c'] + [''] * 7
+print(urllib.parse.urlencode({'sv': version, 'se': expiry, 'sr': 'c', 'sp': permissions, 'sig': sign('\n'.join(fields))}))
+PY
+        )
+        export OFT_GATE_AZURE_CONTAINER=$bucket OFT_GATE_AZURE_SAS=$sas
+        outside=$endpoint/devstoreaccount1/$bucket/someone-elses.txt
+        # The setting up and looking use a full signature of their own.
+        full=$(sed "s/^/url = \"/;s/\$/\"/" <<<"$outside?$sas")
+        printf '%s\n' "$full" >"$log/outside.curl"
+        printf 'url = "%s?comp=block&blockid=MDAwMQ%%3D%%3D&%s"\n' "$outside" "$sas" >"$log/block.curl"
+        az() { curl -sS --cacert "$log/data/test-cert.pem" -H 'x-ms-version: 2021-12-02' "$@"; }
+        outside_put() { az -f -X PUT -H 'x-ms-blob-type: BlockBlob' --data-binary 'not from a run' -K "$log/outside.curl"; }
+        outside_there() { az -o /dev/null -w '%{http_code}' -K "$log/outside.curl"; }
+        outside_delete() { az -f -X DELETE -K "$log/outside.curl"; }
+        pending_put() { az -f -X PUT --data-binary 'a block' -K "$log/block.curl"; }
+        pending_delete() { outside_put && outside_delete; }
         ;;
     gcs)
         "$tools/run-cloud-peer.sh" fake-gcs "$container" "$log/data" "$port" 1g
-        openssl genrsa -out "$log/admin-key.pem" 2048 2>/dev/null
-        { printf '{"type":"service_account","project_id":"emulator","client_email":"admin@emulator.iam.gserviceaccount.com","private_key":"'
-          awk '{printf "%s\\n", $0}' "$log/admin-key.pem"
-          printf '"}'; } >"$log/admin-key.json"
-        export OFT_GATE_GCS_KEY_FILE=$log/admin-key.json
+        wait_for "$endpoint/"
+        curl -sS -f -o /dev/null -H 'Content-Type: application/json' -d "{\"name\":\"$bucket\"}" "$endpoint/storage/v1/b?project=emulator"
+        openssl genrsa -out "$log/key.pem" 2048 2>/dev/null
+        { printf '{"type":"service_account","project_id":"emulator","client_email":"limited@emulator.iam.gserviceaccount.com","private_key":"'
+          awk '{printf "%s\\n", $0}' "$log/key.pem"
+          printf '"}'; } >"$log/key.json"
+        export OFT_GATE_GCS_BUCKET=$bucket OFT_GATE_GCS_KEY_FILE=$log/key.json
+        outside=$endpoint/storage/v1/b/$bucket/o/someone-elses.txt
+        outside_put() { curl -sS -f -o /dev/null --data-binary 'not from a run' "$endpoint/upload/storage/v1/b/$bucket/o?uploadType=media&name=someone-elses.txt"; }
+        outside_there() { curl -sS -o /dev/null -w '%{http_code}' "$outside"; }
+        outside_delete() { curl -sS -f -X DELETE "$outside"; }
         ;;
     *)
         echo "unknown service: $service" >&2
@@ -74,45 +146,101 @@ case $service in
         ;;
 esac
 
-dotnet "$OFT_GATE_DLL" fake-admin "$admin_port" >"$log/admin.log" 2>&1 &
-admin_pid=$!
-for p in $port $admin_port; do
-    for _ in $(seq 150); do
-        [ "$(curl -sk -o /dev/null -w '%{http_code}' "${OFT_GATE_EMULATOR%:*}:$p/")" != 000 ] && break
-        [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p/")" != 000 ] && break
-        sleep 0.2
-    done
-done
-
 status=0
-echo "== $service: whole run"
-bash "$here/$service.sh" run 2>&1 | tee "$log/run.log" || status=1
+gate() { bash "$here/$service.sh" "$@"; }
+# expect <what> <text that must be in the file> <file>
+expect() {
+    if grep -qF -- "$2" "$3"; then echo "ok: $1"; else echo "NOT SHOWN: $1"; status=1; fi
+}
+survived() {
+    if [ "$(outside_there)" = 200 ]; then echo "ok: the object outside the prefix is still there"; else echo "NOT SHOWN: the outside object is gone"; status=1; fi
+}
+refused() {
+    if gate run >"$log/refused.log" 2>&1; then echo "NOT SHOWN: it started"; status=1; fi
+    expect "$1" 'Refusing to start' "$log/refused.log"
+    grep -F 'Refusing' "$log/refused.log" || true
+}
 
-# Starts a run that stops half way, with objects and an unfinished upload there, and sends it a signal.
+if [ -z "${EMULATOR_RUN_ONLY:-}" ]; then
+    echo "== $service: not empty"
+    outside_put
+    refused "$service: refuses a target that holds an object"
+    survived
+    outside_delete
+    if [ -n "$(type -t pending_put)" ]; then
+        pending_put
+        refused "refuses one that holds only an unfinished upload"
+        expect "and says it is an upload" '0 objects and 1 unfinished uploads' "$log/refused.log"
+        pending_delete
+    fi
+fi
+
+echo "== $service: whole run"
+gate run 2>&1 | tee "$log/run.log" || status=1
+[ -z "${EMULATOR_RUN_ONLY:-}" ] || exit $status
+
+if [ "$service" = azure ]; then
+    echo "== $service: whole run with an account key and client credentials as well"
+    OFT_GATE_AZURE_ACCOUNT_KEY=$account_key OFT_GATE_AZURE_TENANT_ID=emulator-tenant OFT_GATE_AZURE_CLIENT_ID=emulator-app \
+        OFT_GATE_AZURE_CLIENT_SECRET=emulator-client-secret gate run 2>&1 | tee "$log/optional.log" || status=1
+fi
+
+# Starts a run that stops half way, with objects and an unfinished upload there.
 half_way() {
-    local out=$log/$1.log
+    out=$log/$1.log
     set -m
     bash "$here/gate.sh" "$service" run --hold >"$out" 2>&1 &
-    local pid=$!
+    pid=$!
     set +m
     for _ in $(seq 600); do
         grep -qx holding "$out" && break
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.2
     done
-    grep -qx holding "$out" || { echo "the run did not get half way"; tail -20 "$out"; return 1; }
-    kill "-$2" "$pid"
+    grep -qx holding "$out" || { echo "the run did not get half way"; tail -20 "$out"; exit 1; }
+    prefix=$(sed -n 's/^Run prefix: //p' "$out")
+}
+signal() {
+    kill "-$1" "$pid"
     wait "$pid" 2>/dev/null || true
 }
 
-echo "== $service: interrupted with Ctrl+C (SIGINT)"
-half_way interrupted INT || status=1
-sed -n '/^holding/,$p' "$log/interrupted.log"
-echo "== $service: killed (SIGKILL), then cleanup"
-half_way killed KILL || status=1
-tail -2 "$log/killed.log"
-bash "$here/$service.sh" cleanup 2>&1 | tee "$log/cleanup.log" || status=1
-echo "== $service: cleanup again"
-bash "$here/$service.sh" cleanup || status=1
+echo "== $service: Ctrl+C"
+half_way interrupted
+signal INT
+sed -n '/^holding/,$p' "$out"
+expect "empty again after Ctrl+C" 'is empty again' "$out"
+
+echo "== $service: Ctrl+C while something else appears in the bucket"
+half_way beside
+outside_put
+signal INT
+sed -n '/^holding/,$p' "$out"
+expect "says what it did not touch" "outside this run's prefix, not touched" "$out"
+survived
+outside_delete
+
+echo "== $service: killed, then cleanup"
+half_way killed
+outside_put
+signal KILL
+gate cleanup >"$log/list.log" 2>&1 || status=1
+gate cleanup >"$log/list-again.log" 2>&1 || status=1
+cat "$log/list.log"
+expect "cleanup without a prefix lists the run" "Left by a run: $prefix" "$log/list.log"
+cmp -s "$log/list.log" "$log/list-again.log" && echo "ok: and deletes nothing" || { echo "NOT SHOWN: the listing changed"; status=1; }
+gate cleanup "$prefix" >"$log/cleanup.log" 2>&1 && { echo "NOT SHOWN: success although the bucket is not empty"; status=1; }
+cat "$log/cleanup.log"
+expect "cleanup removes the prefix only" "Nothing of $prefix is left" "$log/cleanup.log"
+survived
+outside_delete
+gate cleanup "$prefix" >"$log/cleanup-again.log" 2>&1 || status=1
+expect "empty again after cleanup" 'is empty again' "$log/cleanup-again.log"
+gate cleanup >"$log/list-empty.log" 2>&1 || status=1
+expect "nothing left to list" 'Nothing matches' "$log/list-empty.log"
+for bad in '' oft-gate- 'oft-gate-0123456789abcdef/data' someone-elses.txt; do
+    gate cleanup "$bad" >"$log/bad.log" 2>&1 && { echo "NOT SHOWN: cleanup took '$bad'"; status=1; }
+    grep -qF 'Nothing was deleted' "$log/bad.log" || { echo "NOT SHOWN: cleanup '$bad'"; status=1; }
+done
 echo "== $service: exit $status"
 exit $status

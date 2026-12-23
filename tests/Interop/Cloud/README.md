@@ -1,88 +1,133 @@
 # A check against the real services
 
-One script each for Amazon S3, Cloudflare R2, Azure Blob Storage and Google Cloud Storage. It creates a bucket or
-container with a random name, and a key or identity that reaches only that and expires, runs the checks with that key
-only, deletes everything, looks that nothing is left and says so.
+One script each for Amazon S3, Cloudflare R2, Azure Blob Storage and Google Cloud Storage. It takes an **existing, empty**
+bucket or container and a key limited to it, runs the checks, and deletes what it wrote. It creates and deletes nothing
+but objects and unfinished uploads: a person makes the bucket and the key beforehand and deletes them afterwards.
 
 ```sh
-bash tests/Interop/Cloud/aws.sh            # or r2.sh, azure.sh, gcs.sh
-bash tests/Interop/Cloud/aws.sh cleanup    # removes what a killed run left behind
+bash tests/Interop/Cloud/aws.sh                               # or r2.sh, azure.sh, gcs.sh
+bash tests/Interop/Cloud/aws.sh cleanup                       # after a killed run: lists what runs left, deletes nothing
+bash tests/Interop/Cloud/aws.sh cleanup oft-gate-0123456789abcdef  # deletes what lies under that run's prefix
 ```
 
-Needs the .NET SDK and bash. The administrator's credentials come only from the `OFT_GATE_*` variables below; the usual
-credential variables and files are not read, and the script starts with an empty `HOME`. Set the variables in the
-environment (for example with `read -rs`), never on a command line.
+Needs the .NET SDK and bash. Credentials come only from the `OFT_GATE_*` variables below; the usual credential variables
+and files are not read, and the script starts with an empty `HOME`. Set the variables in the environment (for example with
+`read -rs`), never on a command line.
 
-Deletion also happens when a check fails and on Ctrl+C, SIGTERM or a closed terminal. After `kill -9`, a crash or a lost
-machine, run `cleanup`. It finds buckets and identities **by name pattern only** (`oft-gate-` and 16 hex digits; on Azure,
-storage accounts and app registrations named `oftgate` and 16 hex digits), so do not run it while another run is under
-way in the same account.
+- It **refuses to start** unless the bucket or container is empty, counting unfinished uploads where they can be listed.
+- Every object goes under one random prefix, `oft-gate-` and 16 hex digits, which it prints.
+- At the end, when a check fails, and on Ctrl+C, SIGTERM or a closed terminal, it deletes what lies under that prefix and
+  nothing else, then looks that the bucket is empty again. After `kill -9`, a crash or a lost machine, use `cleanup` with
+  the printed prefix, and only when that run is over.
+- It contacts only the storage host of the bucket, and the token host where a credential needs one.
+- A run transfers about 150 MB and is stopped at 2 GB (2,000,000,000 bytes sent and received). It stores less than that,
+  only while it runs. `OFT_GATE_CAP` lowers the cap.
 
-A run transfers about 150 MB and is stopped at 2 GB (2,000,000,000 bytes, everything sent and received by the clients and
-the set-up). It stores less than that, only while it runs. `OFT_GATE_CAP` lowers the cap.
+When you make the bucket, leave versioning and soft delete off, so that deleted objects do not stay.
 
 ## What is checked
 
 Single and multipart or block upload, ranged download, listing over several pages with awkward names, copy, rename,
-delete, conditional create, replace, an aborted replacement, wrong credentials and a missing bucket as typed errors,
-signed URLs, and uploads and downloads through `FtpServer` over FTPS with a prefix per user. All compare bytes. Also: on
-AWS a profile file, temporary credentials with a session token and a client set to the wrong region; on Azure a shared key,
-a container SAS and client credentials; on Google a service account key.
+delete, conditional create, replace, an aborted replacement, wrong credentials as a typed error, signed URLs, and uploads
+and downloads through `FtpServer` over FTPS with a prefix per user. All compare bytes. On AWS also a profile file and,
+if the key is temporary, its session token. Optional, by variable: a missing bucket and another region on AWS; on Azure a
+shared key with signed URLs, and client credentials.
 
-## What the administrator credentials need
-
-Use an account, resource group or project that holds nothing else.
+## The key for each service
 
 ### Amazon S3
 
-`OFT_GATE_AWS_ACCESS_KEY_ID`, `OFT_GATE_AWS_SECRET_ACCESS_KEY`; optional `OFT_GATE_AWS_SESSION_TOKEN`,
-`OFT_GATE_AWS_REGION` (us-east-1), `OFT_GATE_AWS_OTHER_REGION` (eu-west-1).
+Make a general purpose bucket (Block Public Access on, versioning off), an IAM user with no other permissions, this as the
+user's inline policy with `BUCKET` replaced, and an access key for it. Afterwards delete the access key, the user and the
+bucket.
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     { "Effect": "Allow",
-      "Action": ["iam:CreateUser", "iam:GetUser", "iam:DeleteUser", "iam:PutUserPolicy", "iam:DeleteUserPolicy",
-                 "iam:CreateAccessKey", "iam:ListAccessKeys", "iam:DeleteAccessKey"],
-      "Resource": "arn:aws:iam::*:user/oft-gate-*" },
-    { "Effect": "Allow", "Action": ["iam:ListUsers", "s3:ListAllMyBuckets"], "Resource": "*" },
+      "Action": ["s3:ListBucket", "s3:ListBucketMultipartUploads"],
+      "Resource": ["arn:aws:s3:::BUCKET"] },
     { "Effect": "Allow",
-      "Action": ["s3:CreateBucket", "s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketMultipartUploads"],
-      "Resource": "arn:aws:s3:::oft-gate-*" },
-    { "Effect": "Allow", "Action": ["s3:DeleteObject", "s3:AbortMultipartUpload"], "Resource": "arn:aws:s3:::oft-gate-*/*" }
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::BUCKET/*" }
   ]
 }
 ```
 
-An administrator who can write user policies can grant such a user anything: that is why the account should be empty.
-The run's own user may use its one bucket (and ask about one name that is never created, to see the missing-bucket
-error), and its policy stops allowing anything after 3 hours.
+| Variable | |
+|---|---|
+| `OFT_GATE_AWS_BUCKET`, `OFT_GATE_AWS_ACCESS_KEY_ID`, `OFT_GATE_AWS_SECRET_ACCESS_KEY` | required |
+| `OFT_GATE_AWS_REGION` | the bucket's region, if not us-east-1 |
+| `OFT_GATE_AWS_SESSION_TOKEN` | only for temporary credentials |
+| `OFT_GATE_AWS_OTHER_REGION` | any region that is not the bucket's, such as eu-west-1: checks the error |
+| `OFT_GATE_AWS_ABSENT_BUCKET` | a name of no bucket, added to the first statement's `Resource`: checks the error |
+
+| Permission | Calls that need it |
+|---|---|
+| `s3:ListBucket` | ListObjectsV2: the emptiness check, listings, the clean-up. It also makes a HEAD of a missing object answer 404, not 403 |
+| `s3:ListBucketMultipartUploads` | ListMultipartUploads: the emptiness check, the clean-up |
+| `s3:GetObject` | GetObject, ranged and signed too; HeadObject; the source of CopyObject |
+| `s3:PutObject` | PutObject, also signed; CreateMultipartUpload, UploadPart, CompleteMultipartUpload; the target of CopyObject |
+| `s3:DeleteObject` | DeleteObject: delete, rename, the clean-up |
+| `s3:AbortMultipartUpload` | AbortMultipartUpload: aborted uploads, the clean-up |
+
+No other call is made (no ListParts, HeadBucket, tagging or ACL request). On MinIO the run fails when any one of the six
+is left out.
 
 ### Cloudflare R2
 
-`OFT_GATE_R2_ACCOUNT_ID`, `OFT_GATE_R2_API_TOKEN`: an API token of the account with **Account API Tokens: Edit** and
-**Workers R2 Storage: Edit**. The run's token is scoped to its bucket (object read and write) and expires after 3 hours.
+Make a bucket in the default jurisdiction, then an R2 API token with the permission **Object Read & Write**, applied to
+that bucket only, with a short expiry. Take its Access Key ID and Secret Access Key. Afterwards delete the token and the
+bucket.
+
+`OFT_GATE_R2_ACCOUNT_ID`, `OFT_GATE_R2_BUCKET`, `OFT_GATE_R2_ACCESS_KEY_ID`, `OFT_GATE_R2_SECRET_ACCESS_KEY`.
+
+The calls are those in the AWS table. Object Read & Write is the narrowest token that writes; Cloudflare describes it as
+reading, writing and listing objects in the chosen buckets. That it covers listing and aborting unfinished uploads can
+only be confirmed by the real service.
 
 ### Azure Blob Storage
 
-`OFT_GATE_AZURE_TENANT_ID`, `OFT_GATE_AZURE_CLIENT_ID`, `OFT_GATE_AZURE_CLIENT_SECRET` (an app registration for the
-administrator), `OFT_GATE_AZURE_SUBSCRIPTION_ID`, `OFT_GATE_AZURE_RESOURCE_GROUP` (must exist; the
-`Microsoft.Storage` provider registered); optional `OFT_GATE_AZURE_LOCATION` (eastus).
+Make a storage account (blob soft delete and versioning off) and a container in it. On the container, generate a shared
+access token signed with the account key, HTTPS only, expiring in a few hours, with exactly **Read, Write, Delete, List**
+(`rwdl`). Afterwards delete the container, and the account if it was made for this; rotating the account key also ends
+the token.
 
-- On the resource group: **Contributor** and **Role Based Access Control Administrator**.
-- Microsoft Graph application permission **Application.ReadWrite.OwnedBy**, with admin consent.
+| Variable | |
+|---|---|
+| `OFT_GATE_AZURE_ACCOUNT`, `OFT_GATE_AZURE_CONTAINER`, `OFT_GATE_AZURE_SAS` | required. The SAS is the token, the part after `?` |
+| `OFT_GATE_AZURE_ACCOUNT_KEY` | optional: shared key, and signed URLs, which the client can only make with the key |
+| `OFT_GATE_AZURE_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET` | optional: an app registration that has **Storage Blob Data Contributor** on the container |
 
-A shared key cannot be limited to a container, so each run makes a storage account of its own and deletes it: its keys
-reach only the run's container. The run's app registration has a 3 hour secret and one role, on the container.
+| Letter | Calls that need it |
+|---|---|
+| `r` | Get Blob, also ranged; Get Blob Properties; the source of Copy Blob |
+| `w` | Put Blob, Put Block, Put Block List; the target of Copy Blob |
+| `d` | Delete Blob: delete, rename, the clean-up |
+| `l` | List Blobs, with uncommitted blobs: the emptiness check, listings, the clean-up |
+
+On Azurite the run fails when any one of the four is left out. Create (`c`) and Add (`a`) are not needed: Write covers new blobs, and there are no append blobs.
 
 ### Google Cloud Storage
 
-`OFT_GATE_GCS_KEY_FILE`: the path of a JSON key of the administrator's service account; optional `OFT_GATE_GCS_PROJECT`
-(the key's), `OFT_GATE_GCS_LOCATION` (us-central1). On the project: **roles/storage.admin**,
-**roles/iam.serviceAccountAdmin**, **roles/iam.serviceAccountKeyAdmin**; the Cloud Storage and IAM APIs enabled; no
-organization policy that forbids service account keys. The run's account has one role, on its bucket, ending after 3
-hours. Its key does not expire by itself; it is deleted with the account.
+Make a bucket (uniform access, soft delete off), a service account with no project roles, grant it **Storage Object
+User** (`roles/storage.objectUser`) on that bucket only, and create a JSON key. Afterwards delete the key, the service
+account and the bucket.
+
+`OFT_GATE_GCS_BUCKET`, `OFT_GATE_GCS_KEY_FILE` (the path of the JSON key; keep it readable by you alone).
+
+| Permission | Calls that need it |
+|---|---|
+| `storage.objects.create` | objects.insert, resumable uploads, compose, rewrite (target), signed PUT |
+| `storage.objects.get` | objects.get with and without the content, signed GET, compose and rewrite (sources) |
+| `storage.objects.delete` | objects.delete; replacing an existing object |
+| `storage.objects.list` | objects.list: the emptiness check, listings, the clean-up |
+
+A custom role with these four permissions is narrower than Storage Object User, which also allows changing metadata and
+managing XML multipart uploads and managed folders. Signing a URL needs no permission: it is done with the key. The
+emulator checks no permissions, so only the real service can confirm this list. Unfinished resumable uploads cannot be
+listed, so neither the emptiness check nor the clean-up sees them; the service drops them after a week.
 
 ## Prices
 
@@ -109,14 +154,23 @@ Sources:
 
 ## On the emulators
 
-`emulator.sh aws|r2|azure|gcs` runs a script against MinIO, Azurite or fake-gcs-server, with a small stand-in
-(`FakeAdmin.cs`) for the management APIs none of them has: a whole run, a run stopped with Ctrl+C, and a killed run
-followed by `cleanup`. The stand-in verifies nothing, so only a run against the real service shows:
+`emulator.sh aws|r2|azure|gcs` runs a script against MinIO, Azurite or fake-gcs-server. It makes the bucket or container
+and the key, then shows: a bucket that is not empty is refused; a whole run; Ctrl+C; an object outside the run's prefix
+left alone; a killed run and `cleanup`.
 
-- that the management requests (IAM, STS, Cloudflare's API, Resource Manager, Graph, Google IAM and bucket policies) are
-  accepted with the rights listed above, and that the run's key is as limited and as short-lived as intended;
-- how long new keys and roles take to work;
+- **aws**: the key is an STS session limited by the policy above, taken from this file, with the absent bucket added.
+  MinIO enforces it.
+- **azure**: a container SAS with `rwdl`, which Azurite enforces; a second run adds the account key and client credentials.
+- **r2** and **gcs**: no limited key; neither emulator has the service's kind.
+- MinIO lists unfinished uploads for a whole bucket or an exact name, not under a prefix; the scripts list the whole
+  bucket and pick.
+
+Only a run against the real service shows:
+
+- that each service accepts exactly the permissions above: AWS's own policy evaluation, the R2 token, the Azure SAS and
+  the Google role;
 - TLS to the real addresses, the addressing the clients choose there, and what a wrong region answers;
 - on Google, that signed URLs verify, a changed one is refused, and wrong credentials are refused;
 - on Azure, whether a small create succeeds while a block upload of the same name is under way (Azurite says no);
+- on Azure, client credentials against Entra ID (the emulator run answers the token request itself);
 - each service's own answers to the awkward names, conditional writes and error cases.

@@ -124,33 +124,34 @@ internal static class Checks
         return refusal;
     }
 
-    public static async Task RunStoreAsync(IFileStore store, Report report, string? overlapNotShown = null)
+    public static async Task RunStoreAsync(IFileStore store, Report report, string prefix, string? overlapNotShown = null)
     {
+        string root = "/" + prefix;
         byte[] small = RandomNumberGenerator.GetBytes(64 * 1024);
         byte[] large = RandomNumberGenerator.GetBytes(2 * PartSize + 12345);
 
         await report.CheckAsync("single upload and download", async () =>
         {
-            await WriteAsync(store, "/data/small.bin", small);
-            await SameAsync(store, "/data/small.bin", small);
+            await WriteAsync(store, root + "/data/small.bin", small);
+            await SameAsync(store, root + "/data/small.bin", small);
         });
         await report.CheckAsync("multipart or block upload and download", async () =>
         {
-            await WriteAsync(store, "/data/large.bin", large);
-            await SameAsync(store, "/data/large.bin", large);
+            await WriteAsync(store, root + "/data/large.bin", large);
+            await SameAsync(store, root + "/data/large.bin", large);
         });
         await report.CheckAsync("ranged download across a part boundary", async () =>
         {
-            byte[] range = await ReadAsync(store, "/data/large.bin", new ByteRange(PartSize - 100, 300));
+            byte[] range = await ReadAsync(store, root + "/data/large.bin", new ByteRange(PartSize - 100, 300));
             Expect(range.AsSpan().SequenceEqual(large.AsSpan(PartSize - 100, 300)), "the range holds other bytes");
-            byte[] tail = await ReadAsync(store, "/data/large.bin", new ByteRange(large.Length - 7));
+            byte[] tail = await ReadAsync(store, root + "/data/large.bin", new ByteRange(large.Length - 7));
             Expect(tail.AsSpan().SequenceEqual(large.AsSpan(large.Length - 7)), "the tail holds other bytes");
         });
         await report.CheckAsync("listing over several pages, awkward names", async () =>
         {
             foreach (string name in AwkwardNames)
             {
-                await WriteAsync(store, "/list/" + name, Encoding.UTF8.GetBytes(name));
+                await WriteAsync(store, root + "/list/" + name, Encoding.UTF8.GetBytes(name));
             }
 
             var seen = new List<string>();
@@ -158,7 +159,7 @@ internal static class Checks
             string? token = null;
             do
             {
-                ListPage page = await store.ListAsync(VirtualPath.Parse("/list"), new ListRequest { PageSize = 5, ContinuationToken = token });
+                ListPage page = await store.ListAsync(VirtualPath.Parse(root + "/list"), new ListRequest { PageSize = 5, ContinuationToken = token });
                 seen.AddRange(page.Entries.Select(e => e.Name));
                 token = page.ContinuationToken;
                 pages++;
@@ -172,49 +173,49 @@ internal static class Checks
             Expect(pages > 1, "everything came on one page");
             foreach (string name in AwkwardNames)
             {
-                await SameAsync(store, "/list/" + name, Encoding.UTF8.GetBytes(name));
+                await SameAsync(store, root + "/list/" + name, Encoding.UTF8.GetBytes(name));
             }
 
             return $"{seen.Count} names on {pages} pages";
         });
         await report.CheckAsync("copy, and a copy that may not replace", async () =>
         {
-            await store.CopyFileAsync(VirtualPath.Parse("/data/large.bin"), VirtualPath.Parse("/data/copy of #1+.bin"), overwrite: false);
-            await SameAsync(store, "/data/copy of #1+.bin", large);
+            await store.CopyFileAsync(VirtualPath.Parse(root + "/data/large.bin"), VirtualPath.Parse(root + "/data/copy of #1+.bin"), overwrite: false);
+            await SameAsync(store, root + "/data/copy of #1+.bin", large);
             await RefusedAsync(
-                () => store.CopyFileAsync(VirtualPath.Parse("/data/small.bin"), VirtualPath.Parse("/data/copy of #1+.bin"), overwrite: false).AsTask(),
+                () => store.CopyFileAsync(VirtualPath.Parse(root + "/data/small.bin"), VirtualPath.Parse(root + "/data/copy of #1+.bin"), overwrite: false).AsTask(),
                 FailureKind.Conflict);
-            await SameAsync(store, "/data/copy of #1+.bin", large);
+            await SameAsync(store, root + "/data/copy of #1+.bin", large);
         });
         await report.CheckAsync("rename", async () =>
         {
-            await store.MoveAsync(VirtualPath.Parse("/data/copy of #1+.bin"), VirtualPath.Parse("/data/renamed ü.bin"), overwrite: false);
-            await SameAsync(store, "/data/renamed ü.bin", large);
-            Expect(await store.StatAsync(VirtualPath.Parse("/data/copy of #1+.bin")) is null, "the old name is still there");
+            await store.MoveAsync(VirtualPath.Parse(root + "/data/copy of #1+.bin"), VirtualPath.Parse(root + "/data/renamed ü.bin"), overwrite: false);
+            await SameAsync(store, root + "/data/renamed ü.bin", large);
+            Expect(await store.StatAsync(VirtualPath.Parse(root + "/data/copy of #1+.bin")) is null, "the old name is still there");
         });
         await report.CheckAsync("delete", async () =>
         {
-            await store.DeleteFileAsync(VirtualPath.Parse("/data/renamed ü.bin"));
-            Expect(await store.StatAsync(VirtualPath.Parse("/data/renamed ü.bin")) is null, "the file is still there");
+            await store.DeleteFileAsync(VirtualPath.Parse(root + "/data/renamed ü.bin"));
+            Expect(await store.StatAsync(VirtualPath.Parse(root + "/data/renamed ü.bin")) is null, "the file is still there");
         });
         var create = new FileWriteOptions { Overwrite = false };
         await report.CheckAsync("conditional create: the second of two commits is refused by the service", async () =>
         {
-            VirtualPath path = VirtualPath.Parse("/data/once.bin");
+            VirtualPath path = VirtualPath.Parse(root + "/data/once.bin");
             await using IFileUpload first = await store.BeginWriteAsync(path, create);
             await using IFileUpload second = await store.BeginWriteAsync(path, create);
             await first.WriteAsync(small);
             await second.WriteAsync(small);
             await first.CommitAsync();
             await RefusedAsync(() => second.CommitAsync().AsTask(), FailureKind.Conflict);
-            await RefusedAsync(() => WriteAsync(store, "/data/once.bin", large, overwrite: false), FailureKind.Conflict);
-            await SameAsync(store, "/data/once.bin", small);
+            await RefusedAsync(() => WriteAsync(store, root + "/data/once.bin", large, overwrite: false), FailureKind.Conflict);
+            await SameAsync(store, root + "/data/once.bin", small);
         });
         await report.CheckAsync("conditional create by multipart or blocks, refused when the name was taken meanwhile", async () =>
         {
-            VirtualPath path = VirtualPath.Parse("/data/taken.bin");
+            VirtualPath path = VirtualPath.Parse(root + "/data/taken.bin");
             await using IFileUpload late = await store.BeginWriteAsync(path, create);
-            await WriteAsync(store, "/data/taken.bin", small, overwrite: false);
+            await WriteAsync(store, root + "/data/taken.bin", small, overwrite: false);
             await RefusedAsync(
                 async () =>
                 {
@@ -222,7 +223,7 @@ internal static class Checks
                     await late.CommitAsync();
                 },
                 FailureKind.Conflict);
-            await SameAsync(store, "/data/taken.bin", small);
+            await SameAsync(store, root + "/data/taken.bin", small);
         });
         const string Overlap = "a small create while a multipart or block upload of the same name is under way";
         if (overlapNotShown is not null)
@@ -233,31 +234,31 @@ internal static class Checks
         {
             await report.CheckAsync(Overlap, async () =>
             {
-                VirtualPath path = VirtualPath.Parse("/data/overlap.bin");
+                VirtualPath path = VirtualPath.Parse(root + "/data/overlap.bin");
                 await using IFileUpload pending = await store.BeginWriteAsync(path, create);
                 await pending.WriteAsync(large);
-                await WriteAsync(store, "/data/overlap.bin", small, overwrite: false);
+                await WriteAsync(store, root + "/data/overlap.bin", small, overwrite: false);
                 await RefusedAsync(() => pending.CommitAsync().AsTask(), FailureKind.Conflict);
-                await SameAsync(store, "/data/overlap.bin", small);
+                await SameAsync(store, root + "/data/overlap.bin", small);
             });
         }
 
         await report.CheckAsync("replace", async () =>
         {
-            await WriteAsync(store, "/data/once.bin", large);
-            await SameAsync(store, "/data/once.bin", large);
-            await WriteAsync(store, "/data/once.bin", small);
-            await SameAsync(store, "/data/once.bin", small);
+            await WriteAsync(store, root + "/data/once.bin", large);
+            await SameAsync(store, root + "/data/once.bin", large);
+            await WriteAsync(store, root + "/data/once.bin", small);
+            await SameAsync(store, root + "/data/once.bin", small);
         });
         await report.CheckAsync("aborted replacement leaves the old object whole", async () =>
         {
-            await using (IFileUpload upload = await store.BeginWriteAsync(VirtualPath.Parse("/data/large.bin"), new FileWriteOptions()))
+            await using (IFileUpload upload = await store.BeginWriteAsync(VirtualPath.Parse(root + "/data/large.bin"), new FileWriteOptions()))
             {
                 await upload.WriteAsync(RandomNumberGenerator.GetBytes(PartSize + 1));
                 await upload.AbortAsync();
             }
 
-            await SameAsync(store, "/data/large.bin", large);
+            await SameAsync(store, root + "/data/large.bin", large);
         });
     }
 
@@ -269,7 +270,7 @@ internal static class Checks
         byte[] content = RandomNumberGenerator.GetBytes(32 * 1024);
         await report.CheckAsync("signed URL upload", async () =>
         {
-            using var request = new HttpRequestMessage(HttpMethod.Put, await sign(HttpMethod.Put, prefix + "signed.bin")) { Content = new ByteArrayContent(content) };
+            using var request = new HttpRequestMessage(HttpMethod.Put, await sign(HttpMethod.Put, prefix + "/signed.bin")) { Content = new ByteArrayContent(content) };
             if (putHeader is { } header)
             {
                 request.Headers.Add(header.Name, header.Value);
@@ -277,12 +278,12 @@ internal static class Checks
 
             using HttpResponseMessage response = await Net.Client.SendAsync(request);
             Expect(response.IsSuccessStatusCode, $"HTTP {(int)response.StatusCode}");
-            await SameAsync(store, "/signed.bin", content);
+            await SameAsync(store, "/" + prefix + "/signed.bin", content);
         });
         await report.CheckAsync("signed URL download", async () =>
         {
-            await WriteAsync(store, "/signed.bin", content);
-            using HttpResponseMessage response = await Net.Client.GetAsync(await sign(HttpMethod.Get, prefix + "signed.bin"));
+            await WriteAsync(store, "/" + prefix + "/signed.bin", content);
+            using HttpResponseMessage response = await Net.Client.GetAsync(await sign(HttpMethod.Get, prefix + "/signed.bin"));
             Expect(response.IsSuccessStatusCode, $"HTTP {(int)response.StatusCode}");
             Expect((await response.Content.ReadAsByteArrayAsync()).AsSpan().SequenceEqual(content), "other bytes");
         });
@@ -294,14 +295,14 @@ internal static class Checks
 
         await report.CheckAsync("changed signed URL is refused", async () =>
         {
-            string url = (await sign(HttpMethod.Get, prefix + "signed.bin")).AbsoluteUri.Replace("signed.bin", "other.bin", StringComparison.Ordinal);
+            string url = (await sign(HttpMethod.Get, prefix + "/signed.bin")).AbsoluteUri.Replace("signed.bin", "other.bin", StringComparison.Ordinal);
             using HttpResponseMessage response = await Net.Client.GetAsync(url);
             Expect(response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized, $"HTTP {(int)response.StatusCode}");
         });
     }
 
     /// <summary>An FTPS server on loopback over the service, two users with a prefix each.</summary>
-    public static Task ThroughFtpServerAsync(Report report, Storage storage, IFileStore bucket) =>
+    public static Task ThroughFtpServerAsync(Report report, Storage storage, IFileStore bucket, string prefix) =>
         report.CheckAsync("upload and download through FtpServer (FTPS), a prefix per user", async () =>
         {
             using var key = RSA.Create(2048);
@@ -332,67 +333,39 @@ internal static class Checks
             var back = new MemoryStream();
             await alice.DownloadAsync("report.bin", back);
             Expect(back.ToArray().AsSpan().SequenceEqual(content), "other bytes came back");
-            await SameAsync(bucket, "/users/alice/report.bin", content);
+            await SameAsync(bucket, "/" + prefix + "/users/alice/report.bin", content);
 
             await using FtpClient bob = await ConnectAsync("bob");
             await RefusedAsync(() => bob.DownloadAsync("report.bin", new MemoryStream()));
             await RefusedAsync(() => bob.DownloadAsync("../alice/report.bin", new MemoryStream()));
-            Expect(await bucket.StatAsync(VirtualPath.Parse("/users/bob/report.bin")) is null, "the file is under bob's prefix too");
+            Expect(await bucket.StatAsync(VirtualPath.Parse("/" + prefix + "/users/bob/report.bin")) is null, "the file is under bob's prefix too");
         });
 }
 
-/// <summary>One service: what to create, what to check, and how to find and delete it again.</summary>
+/// <summary>One service's bucket or container, which someone else made: what is in it, and the checks on it.</summary>
 internal abstract class Service
 {
-    /// <summary>What names the clean-up treats as left behind by a run.</summary>
-    public abstract string Pattern { get; }
+    public abstract string Noun { get; }
 
-    public virtual string NewName(string random) => "oft-gate-" + random;
+    public abstract string Name { get; }
 
-    protected bool Matches(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, Pattern);
+    /// <summary>Objects (no upload ID) and, where the key can see them, unfinished uploads whose names start so.</summary>
+    public abstract IAsyncEnumerable<(string Key, string? UploadId)> ListAsync(string prefix);
 
-    public abstract IEnumerable<string> Plan(string name);
+    /// <summary>Deletes one object, or gives up one unfinished upload.</summary>
+    public abstract Task DeleteAsync(string key, string? uploadId);
 
-    public abstract Task CreateAsync(string name, CancellationToken stop);
+    public abstract Task CheckAsync(string prefix, Report report, CancellationToken stop);
 
-    public abstract Task CheckAsync(string name, Report report, CancellationToken stop);
+    public abstract Task LeaveUnfinishedUploadAsync(string prefix);
 
-    public abstract Task LeaveUnfinishedUploadAsync(string name);
+    /// <summary>The storage targets keep the files of uploads under way here, so that they stay under the run's prefix.</summary>
+    protected static string Staging(string prefix) => prefix + "/:staging/";
 
-    public abstract Task<IReadOnlyCollection<string>> DiscoverAsync();
-
-    /// <summary>Deletes everything of one run. Each part that is already gone is passed over.</summary>
-    public abstract Task DeleteAsync(string name);
-
-    public abstract Task<IReadOnlyList<string>> LeftoversAsync(string name);
-
-    /// <summary>Runs every step even when one fails, so that one refusal does not leave the rest behind.</summary>
-    protected static async Task EachAsync(params Func<Task>[] steps)
+    protected static async Task UnfinishedAsync(IMultipartFileStore store, string prefix)
     {
-        var failures = new List<string>();
-        foreach (Func<Task> step in steps)
-        {
-            try
-            {
-                await step();
-            }
-            catch (Exception exception)
-            {
-                failures.Add(Out.Describe(exception));
-            }
-        }
-
-        if (failures.Count > 0)
-        {
-            throw new GateException(string.Join("; ", failures));
-        }
-    }
-
-    protected static async Task<string> UnfinishedAsync(IMultipartFileStore store)
-    {
-        VirtualPath path = VirtualPath.Parse("/unfinished.bin");
+        VirtualPath path = VirtualPath.Parse("/" + prefix + "/unfinished.bin");
         string id = await store.CreateMultipartUploadAsync(path, new FileWriteOptions());
         await store.UploadPartAsync(path, id, 1, new MemoryStream(new byte[Checks.PartSize]));
-        return id;
     }
 }
