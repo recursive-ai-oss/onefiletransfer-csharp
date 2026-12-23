@@ -56,9 +56,12 @@ public sealed class SftpServer : IAsyncDisposable
                 // they are from, so one address could turn everybody away. The limits above are the ones that apply.
                 MaxStartupsBegin = host.Limits.MaxConnections,
                 MaxStartupsFull = host.Limits.MaxConnections,
+
+                // The limit on logins in progress from one address is the host's too.
+                MaxStartupsPerSource = host.Limits.MaxConnections,
                 MaxSessionsPerPrincipal = host.Limits.MaxSessionsPerUser,
             },
-            Audit = settings.SshAudit,
+            Audit = new NegotiationAudit(this, settings.SshAudit),
         };
         _accepting = AcceptAsync();
     }
@@ -345,6 +348,7 @@ public sealed class SftpServer : IAsyncDisposable
     {
         Connection connection = _current.Value!;
         var peer = new TransferConnection(Subsystem, connection.RemoteEndPoint, isEncrypted: true) { ConnectionId = info.ConnectionId };
+        connection.Peer = peer;
         connection.Exchange = Host.BeginLoginExchange(peer);
         try
         {
@@ -377,6 +381,23 @@ public sealed class SftpServer : IAsyncDisposable
         }
     }
 
+    // The key exchange comes before the login, so the login's audit record can say what was agreed. Every record goes on to
+    // the application's sink.
+    private sealed class NegotiationAudit(SftpServer server, ISshAuditSink? next) : ISshAuditSink
+    {
+        public void Record(SshAuditEvent auditEvent)
+        {
+            if (auditEvent is SshKeyExchangeAudit { IsInitial: true, Transport.Algorithms: var agreed }
+                && server._current.Value?.Peer is { } peer)
+            {
+                string mac = agreed.MacClientToServer is { } name ? " " + name : "";
+                peer.Negotiated = $"{agreed.KeyExchange} {agreed.HostKey} {agreed.CipherClientToServer}{mac}";
+            }
+
+            next?.Record(auditEvent);
+        }
+    }
+
     // What one TCP connection has going on. Its token cuts it off: when the server is disposed, when no SFTP channel has been
     // open for the idle timeout, or when the server is stopping and there is nothing left to finish.
     private sealed class Connection : IDisposable
@@ -400,6 +421,8 @@ public sealed class SftpServer : IAsyncDisposable
 
         // Set when the connection is admitted, before anyone can try to log in.
         public LoginExchange? Exchange { get; set; }
+
+        public TransferConnection? Peer { get; set; }
 
         public CancellationToken Closing { get; }
 

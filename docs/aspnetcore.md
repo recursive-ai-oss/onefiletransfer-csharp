@@ -250,7 +250,7 @@ ssh-keygen -t ed25519 -N "" -f ssh_host_ed25519_key
 ```
 
 A key with a passphrase takes it from `passphrase`, which belongs with the other secrets. Ed25519, ECDSA and RSA keys are
-accepted, one of each type. Startup stops, naming the setting and nothing of the file, when a key file is missing, cannot
+accepted, one of each type, in OpenSSH's format or PEM (see [sftp.md](sftp.md) for the one PEM form that is not read). Startup stops, naming the setting and nothing of the file, when a key file is missing, cannot
 be read, is not a private key, needs another passphrase, or on Unix gives its group or others any permission. On Windows
 the file's access list is not checked.
 

@@ -105,6 +105,7 @@ public sealed record AuditEvent
 
     /// <summary>
     /// A short explanation or the kind of failure. For a failed handshake it includes the platform's error text.
+    /// For an SFTP login that succeeded it names the key exchange, host key algorithm, cipher and MAC that were agreed.
     /// </summary>
     public string? Detail { get; init; }
 

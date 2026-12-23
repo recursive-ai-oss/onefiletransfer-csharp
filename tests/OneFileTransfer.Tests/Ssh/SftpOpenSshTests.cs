@@ -359,7 +359,7 @@ public sealed class SftpOpenSshTests
             }
 
             _ = daemon.StandardError.ReadToEndAsync();
-            using var key = (IDisposable)SshCredential.ReadPrivateKey(await File.ReadAllBytesAsync(home.At("id")));
+            using var key = (IDisposable)SshKeyFile.Read(await File.ReadAllBytesAsync(home.At("id")));
             await File.WriteAllTextAsync(home.At("known_hosts"), $"[127.0.0.1]:{port} {hostKey}\n");
             var connection = new SftpConnectionSettings
             {

@@ -3,11 +3,11 @@ using System.Text;
 using RecursiveAI.OneCrypto.Keys;
 using RecursiveAI.OneCrypto.Pkcs;
 using RecursiveAI.OneCrypto.Wire.Ssh;
-using RecursiveAI.OneSsh.Client;
+using RecursiveAI.OneSsh;
 
 namespace RecursiveAI.OneFileTransfer.Sftp;
 
-/// <summary>A server's host key kept in an OpenSSH private key file.</summary>
+/// <summary>A server's host key kept in a private key file.</summary>
 public static class SftpHostKey
 {
     private const int MaxFileBytes = 64 * 1024;
@@ -38,12 +38,15 @@ public static class SftpHostKey
         return Load(full);
     }
 
-    /// <summary>Reads the key in a file. On Unix, a file that others than its owner can get at is refused.</summary>
+    /// <summary>
+    /// Reads the key in a file: OpenSSH's format, or PEM as OpenSSL writes it (PKCS #1, PKCS #8 and SEC 1, encrypted or not).
+    /// On Unix, a file that others than its owner can get at is refused.
+    /// </summary>
     /// <param name="path">The key file.</param>
     /// <param name="passphrase">The passphrase of an encrypted key.</param>
     /// <returns>The key. It is the caller's to keep or dispose.</returns>
     /// <exception cref="FileNotFoundException">There is no file.</exception>
-    /// <exception cref="InvalidDataException">The file is not a private key.</exception>
+    /// <exception cref="InvalidDataException">The file is not a private key, or is in a form that cannot be read.</exception>
     /// <exception cref="PkcsPasswordException">The passphrase is missing or wrong.</exception>
     /// <exception cref="UnauthorizedAccessException">The file is open to others than its owner, or cannot be read.</exception>
     /// <exception cref="IOException">The file cannot be read.</exception>
@@ -70,7 +73,7 @@ public static class SftpHostKey
 
         try
         {
-            return SshCredential.ReadPrivateKey(contents, passphrase);
+            return SshKeyFile.Read(contents, passphrase);
         }
         // A damaged file that is not encrypted is reported by the parser with the same exception as a missing passphrase.
         catch (Exception e) when (e is not (PkcsPasswordException { Status: not PkcsStatus.Malformed } or OutOfMemoryException))
@@ -85,7 +88,8 @@ public static class SftpHostKey
 
     // The parser's own exception is not passed on: it may quote the file.
     private static InvalidDataException NotAKey(string path) =>
-        new($"The host key file {path} is not an Ed25519, ECDSA or RSA private key. It has been left as it is.");
+        new($"The host key file {path} is not an Ed25519, ECDSA or RSA private key " +
+            "that can be read; \"ssh-keygen -p -f <file>\" rewrites other forms in OpenSSH's format. It has been left as it is.");
 
     private static byte[] NewKeyFile()
     {

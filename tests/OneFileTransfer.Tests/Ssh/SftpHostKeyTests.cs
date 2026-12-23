@@ -5,6 +5,8 @@ using System.Security.Principal;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Users;
+using RecursiveAI.OneCrypto.Keys;
+using RecursiveAI.OneCrypto.Pkcs;
 using RecursiveAI.OneCrypto.Wire.Ssh;
 using RecursiveAI.OneSsh.Client;
 
@@ -72,6 +74,45 @@ public sealed class SftpHostKeyTests : IDisposable
         Assert.Throws<InvalidDataException>(() => SftpHostKey.LoadOrCreate(KeyPath));
 
         Assert.Equal(contents, File.ReadAllText(KeyPath));
+    }
+
+    [Theory]
+    [InlineData("rsa-pkcs1")]
+    [InlineData("rsa-pkcs8-encrypted")]
+    [InlineData("ec-sec1")]
+    [InlineData("ec-pkcs8")]
+    public void APemKeyIsRead(string kind)
+    {
+        using var rsa = RSA.Create(2048);
+        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var protection = new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 2048);
+        string pem = kind switch
+        {
+            "rsa-pkcs1" => rsa.ExportRSAPrivateKeyPem(),
+            "rsa-pkcs8-encrypted" => rsa.ExportEncryptedPkcs8PrivateKeyPem("test passphrase", protection),
+            "ec-sec1" => ec.ExportECPrivateKeyPem(),
+            _ => ec.ExportPkcs8PrivateKeyPem(),
+        };
+        Directory.CreateDirectory(Path.GetDirectoryName(KeyPath)!);
+        File.WriteAllText(KeyPath, pem);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        bool encrypted = kind == "rsa-pkcs8-encrypted";
+        using var key = (IDisposable)SftpHostKey.Load(KeyPath, encrypted ? "test passphrase" : null);
+
+        ISigningKey expected = kind.StartsWith("rsa", StringComparison.Ordinal)
+            ? PrivateKey.FromRsa(rsa, ownsKey: false) : PrivateKey.FromECDsa(ec, ownsKey: false);
+        Assert.Equal(
+            SshPublicKey.FromPublicKeyInfo(expected.PublicKey).ToString(),
+            SshPublicKey.FromPublicKeyInfo(((ISigningKey)key).PublicKey).ToString());
+        if (encrypted)
+        {
+            Assert.Throws<PkcsPasswordException>(() => SftpHostKey.Load(KeyPath));
+            Assert.Throws<PkcsPasswordException>(() => SftpHostKey.Load(KeyPath, "wrong"));
+        }
     }
 
     [Fact]

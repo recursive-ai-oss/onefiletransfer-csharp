@@ -31,7 +31,7 @@ public sealed record SftpConnectionSettings
     public string? Password { get; init; }
 
     /// <summary>
-    /// The private key for public-key login, or null; OneSsh's <c>SshCredential.ReadPrivateKey</c> reads an OpenSSH key file.
+    /// The private key for public-key login, or null; OneSsh's <c>SshKeyFile.Load</c> reads an OpenSSH or PEM key file.
     /// The client does not dispose it.
     /// </summary>
     public ISigningKey? PrivateKey { get; init; }
