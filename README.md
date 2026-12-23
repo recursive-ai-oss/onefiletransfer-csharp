@@ -64,7 +64,7 @@ They target .NET 10.
 
 - AS2 support is not Drummond certified, which some retail and healthcare partners ask for.
 - The S3 server covers objects, listings, multipart uploads and presigned URLs. It has no versioning, lifecycle rules or bucket policies.
-- Azure Blob Storage and Google Cloud Storage are tested against emulators only (Azurite and fake-gcs-server), not against the live services.
+- Cloud storage is tested against local stand-ins only, not against the live services: MinIO and SeaweedFS for Amazon S3 and Cloudflare R2, Azurite for Azure Blob Storage, and fake-gcs-server for Google Cloud Storage.
 - This project is unaffiliated with other products of similar name.
 
 ## License

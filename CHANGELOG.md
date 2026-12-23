@@ -49,7 +49,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - A WebDAV server (classes 1 and 2, with locks and quota properties) over any storage target.
 - Core model: users and authentication providers, permissions, quotas, path confinement, the storage contract with an in-memory target, commit-on-completion uploads with a pre-commit hook, events, audit records, limits with login back-off, typed errors and TLS settings.
 - Users from a JSON configuration, code or a password file that is re-read on change, with PBKDF2 password hashes, access keys and a composite provider.
-- S3 storage target (`Storage.S3`) and S3 client for AWS and compatible services: SigV4 signing and presigned URLs, multipart upload and copy, the standard credential sources, bounded retries.
+- S3 storage target (`Storage.S3`) and S3 client for AWS and compatible services: SigV4 signing and presigned URLs, multipart upload and copy, the standard credential sources, bounded retries. Tested against MinIO and SeaweedFS, not against live AWS S3 or Cloudflare R2.
 - Public-key logins from `authorized_keys` files and lines, and client-certificate logins by fingerprint, by name under a named authority, or by callback.
 - Local disk storage target (`Storage.Local`), one directory per user, that follows no links and commits uploads by rename.
 - FTP and FTPS server (`FtpServer.Listen`): explicit and implicit TLS, protected data connections, passive and active mode, MLSD, resume (also for clients that take the position from a listing), and uploads that are published only when they arrive complete.
