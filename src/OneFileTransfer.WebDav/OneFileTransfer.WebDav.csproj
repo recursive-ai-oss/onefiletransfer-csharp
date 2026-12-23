@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>WebDAV for RecursiveAI.OneFileTransfer. Unaffiliated with other products of similar name.</Description>
+    <Description>WebDAV server and client for .NET. Share folders that Windows Explorer, macOS and other WebDAV programs can open and save to, with storage on local disk, Amazon S3, Azure Blob Storage or Google Cloud Storage. Part of OneFileTransfer. Unaffiliated with other products of similar name.</Description>
   </PropertyGroup>
 
   <ItemGroup>

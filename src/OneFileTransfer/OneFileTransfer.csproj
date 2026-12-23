@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>File transfer for .NET applications: one user, storage and event model with path confinement, permissions, quotas, limits and audit events. The protocol packages build on this one. It depends on the base class library alone. Unaffiliated with other products of similar name.</Description>
+    <Description>Host SFTP, FTPS, WebDAV, AS2 and S3-compatible file servers inside a .NET application, or connect to them as a client. This core package has the users, permissions, events and storage: local disk, Amazon S3, Azure Blob Storage, Google Cloud Storage or your own. Add the package for each protocol you need. Unaffiliated with other products of similar name.</Description>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>AS2 for RecursiveAI.OneFileTransfer. Not Drummond certified. Unaffiliated with other products of similar name.</Description>
+    <Description>AS2 for .NET: exchange signed and encrypted files with trading partners, with receipts, resending and duplicate detection. Not Drummond certified. Part of OneFileTransfer. Unaffiliated with other products of similar name.</Description>
   </PropertyGroup>
 
   <ItemGroup>

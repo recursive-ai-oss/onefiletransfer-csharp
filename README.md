@@ -1,38 +1,69 @@
 # OneFileTransfer for .NET
 
-File transfer as a library: let your application receive and serve files with one model for users, storage and events. Uploads become visible only when complete, every user is confined to their own root, and your code hears about each file.
-
-The core package, `RecursiveAI.OneFileTransfer`, provides that model: users and authentication callbacks, permissions and quotas, path confinement, a storage contract with an in-memory target, commit-on-completion uploads with a pre-commit hook, events, audit records, limits with login back-off, and TLS settings. It depends on the .NET base class library alone and is trimming and Native AOT compatible.
+**Host SFTP, FTPS, WebDAV, AS2 and S3-compatible file servers inside a .NET application, or connect to them as a client.** Files go to local disk, Amazon S3, Azure Blob Storage, Google Cloud Storage or your own code, each user stays in their own folder, and your code is called for every finished upload.
 
 ```csharp
-var storage = Storage.Memory();
-var host = new TransferHost(new TransferHostSettings
-{
-    Authenticator = CallbackAuthenticator.Passwords((name, password) =>
-        name == "alice" && SecretComparer.FixedTimeEquals(password, alicePassword) ? new User(name, storage) : null),
-    Events = new TransferEvents
-    {
-        OnUpload = async (upload, ct) =>
-        {
-            await using var content = await upload.OpenReadAsync(ct);
-            await ProcessAsync(upload.User.Name, upload.Path, content);
-        },
-    },
-});
+var users = StaticUserProvider.FromJsonFile("users.json", Storage.Local("files"));
 
-// What a protocol front end does for each peer.
-await using var session = await host.LoginAsync(new PasswordCredential(name, password), connection);
-await using var file = await session.OpenUploadAsync(session.Resolve(VirtualPath.Root, "report.csv"));
-await file.CopyFromAsync(source);
-await file.CompleteAsync();
+await using var server = SftpServer.Listen(2222, "host_key", auth: users,
+    onUpload: async (user, path, stream) =>
+    {
+        var hash = await SHA256.HashDataAsync(stream);
+        Console.WriteLine($"{user.Name} uploaded {path}, SHA-256 {Convert.ToHexStringLower(hash)}");
+    });
+
+await server.RunAsync();
 ```
 
-See [storage and users](docs/storage-and-users.md), [paths](docs/paths.md), [uploads, events and audit](docs/events-and-commits.md) and [limits](docs/limits.md).
+That is a complete SFTP server. Any SFTP client can log in as a user from `users.json` and upload. To keep the files in S3 instead, change `Storage.Local("files")` to `Storage.S3("my-bucket")`: each user gets their own prefix. [Users and passwords](docs/users-and-passwords.md) shows how to write `users.json`, or check logins with your own code instead.
+
+## Why OneFileTransfer
+
+- **One library for every protocol.** Users, permissions, quotas, storage and events work the same whether a file arrives over SFTP, FTPS, WebDAV, AS2 or S3. Adding a protocol is one more `Listen` call.
+- **You only see whole files.** An upload is stored when it is complete. One that is cut off never replaces the file that was there, and you can check a file and refuse it before it is stored.
+- **Clients use the same storage.** Pull a partner's SFTP folder straight into an S3 bucket, with no temporary files of your own.
+- **Safe defaults.** Plaintext FTP is off, users can't leave their folder, repeated failed logins are slowed down, and connections and sizes are limited.
+- **Few dependencies.** The core package needs only .NET itself. Local disk, S3, Azure and Google Cloud storage are all in it, and every package works with Native AOT and trimming.
+
+## Works with
+
+Tested against the programs your users and partners have:
+
+- **SFTP:** OpenSSH, WinSCP, FileZilla, Cyberduck, SSH.NET
+- **FTP and FTPS:** FileZilla, curl, lftp, Cyberduck, vsftpd, Pure-FTPd, FileZilla Server
+- **WebDAV:** Windows Explorer, macOS, LibreOffice, Cyberduck, rclone, davfs2
+- **AS2:** OpenAS2, mendelson AS2, pyas2lib
+- **S3:** AWS CLI, AWS SDK for .NET, rclone, s3cmd, Cyberduck
+
+## Packages
+
+| Package | What it adds |
+|---|---|
+| `RecursiveAI.OneFileTransfer` | Users, storage and events. The other packages bring it in |
+| `RecursiveAI.OneFileTransfer.Sftp` | SFTP server and client |
+| `RecursiveAI.OneFileTransfer.Ftp` | FTP and FTPS server and client |
+| `RecursiveAI.OneFileTransfer.WebDav` | WebDAV server and client, for Windows Explorer, macOS and other WebDAV programs |
+| `RecursiveAI.OneFileTransfer.As2` | AS2 sending and receiving, with signed receipts |
+| `RecursiveAI.OneFileTransfer.S3` | A server that S3 tools and SDKs can upload to |
+| `RecursiveAI.OneFileTransfer.AspNetCore` | All of them inside an ASP.NET Core application |
+
+```sh
+dotnet add package RecursiveAI.OneFileTransfer.Sftp
+```
+
+They target .NET 10.
+
+## Learn more
+
+- [Samples](samples/README.md): a small program for each job, ready to run
+- Servers: [SFTP](docs/sftp.md), [FTP and FTPS](docs/ftp-server.md), [WebDAV](docs/webdav-server.md), [AS2](docs/as2.md), [S3](docs/s3-server.md), [ASP.NET Core](docs/aspnetcore.md)
+- Clients: [SFTP](docs/sftp.md), [FTP and FTPS](docs/ftp-client.md), [WebDAV](docs/webdav-client.md)
+- [Storage and users](docs/storage-and-users.md), [passwords and keys](docs/users-and-passwords.md), [uploads and events](docs/events-and-commits.md), [limits](docs/limits.md)
 
 ## Limits
 
-- The core package holds the model only. It has no network servers or clients, and its only storage target keeps files in memory; other targets implement `IFileStore`.
-- AS2 support is not Drummond certified.
+- AS2 support is not Drummond certified, which some retail and healthcare partners ask for.
+- The S3 server covers objects, listings, multipart uploads and presigned URLs. It has no versioning, lifecycle rules or bucket policies.
 - This project is unaffiliated with other products of similar name.
 
 ## License

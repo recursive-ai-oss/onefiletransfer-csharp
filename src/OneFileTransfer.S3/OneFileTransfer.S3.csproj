@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>S3-compatible server for RecursiveAI.OneFileTransfer. Unaffiliated with other products of similar name.</Description>
+    <Description>An S3-compatible server for .NET applications: S3 tools and SDKs can upload to your application and download from it, with storage on local disk, Amazon S3, Azure Blob Storage or Google Cloud Storage. Part of OneFileTransfer. Unaffiliated with other products of similar name.</Description>
   </PropertyGroup>
 
   <ItemGroup>
