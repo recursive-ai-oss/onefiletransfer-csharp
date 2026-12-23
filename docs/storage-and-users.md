@@ -43,7 +43,7 @@ A directory on a local or mounted file system. `Storage.Local("/data/{user}/inbo
 
 ### Confinement
 
-- Below the root, no symbolic link, junction or other reparse point is followed, wherever it points. A path that names one or goes through one is refused with a permission error, for every operation. Links are left out of listings, and a directory holding one is not empty. This includes a user's own directory: point the template at the real directory, or mount it there.
+- Below the root, no symbolic link, junction or other reparse point is followed, wherever it points. A path that names one or goes through one is refused with a permission error, for every operation that looks it up; SFTP `realpath`, `expand-path` and `statvfs` only check how the name is spelled, so they answer without following the link. Links are left out of listings, and a directory holding one is not empty. This includes a user's own directory: point the template at the real directory, or mount it there.
 - A name must be spelled exactly as it is on disk. On a case-insensitive or normalising file system, or with Windows short (8.3) names, another spelling is not found when reading or deleting and is a conflict when writing. Two user names that differ only in case therefore never share a directory: whoever is second sees nothing and cannot write. A rename may change only the spelling of a name.
 - Names starting `.~oft-`, in any case, are reserved and refused. On Windows the characters `< > " | ? *` are refused too.
 

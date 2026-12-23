@@ -69,6 +69,79 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         }
     }
 
+    /// <summary>Whether this peer or name is serving a wait now. Attempts in progress do not count.</summary>
+    public bool IsBlocked(IPEndPoint? remote, string userName, out TimeSpan retryAfter)
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = time.GetUtcNow();
+            State? address = remote is null ? null : Find("a:" + AddressKey(remote.Address), now);
+            DateTimeOffset until = address?.BlockedUntil ?? default;
+            if (Find(UserKey(userName), now) is { } user && user.BlockedUntil > until)
+            {
+                until = user.BlockedUntil;
+            }
+
+            retryAfter = until > now ? until - now : TimeSpan.Zero;
+            return until > now;
+        }
+    }
+
+    /// <summary>
+    /// A ticket like <see cref="TryBegin"/>'s, waiting for the address to have room for one instead of refusing. Only the
+    /// address's attempts are counted while it is in progress, so that nobody waits because of what another address does; a
+    /// failure still counts against the name, through <see cref="Attempt.Fail(string)"/>.
+    /// </summary>
+    /// <returns>
+    /// The ticket; or null and the time to wait when the address or the name is backing off; or null and no time when no room
+    /// was made within <paramref name="patience"/>.
+    /// </returns>
+    public async ValueTask<(Attempt? Attempt, TimeSpan RetryAfter)> WaitAsync(
+        IPEndPoint? remote, string userName, TimeSpan patience, CancellationToken cancellationToken)
+    {
+        long started = time.GetTimestamp();
+        while (true)
+        {
+            Task freed;
+            lock (_lock)
+            {
+                if (IsBlocked(remote, userName, out TimeSpan retryAfter))
+                {
+                    return (null, retryAfter);
+                }
+
+                if (remote is null)
+                {
+                    return (new Attempt(this, null, null), default);
+                }
+
+                State address = Get("a:" + AddressKey(remote.Address), time.GetUtcNow());
+                if (MayTry(address, limits.MaxLoginFailuresPerAddress, limits.MaxConcurrentLoginsPerAddress, time.GetUtcNow(), out _))
+                {
+                    address.InFlight++;
+                    return (new Attempt(this, address, null), default);
+                }
+
+                freed = (address.Freed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+
+            TimeSpan left = patience - time.GetElapsedTime(started);
+            if (left <= TimeSpan.Zero)
+            {
+                return default;
+            }
+
+            try
+            {
+                await freed.WaitAsync(left, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                return default;
+            }
+        }
+    }
+
     /// <summary>Records a failure with no attempt in progress, whether or not the peer is backing off.</summary>
     public void Fail(IPEndPoint? remote, string userName)
     {
@@ -206,6 +279,8 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         }
 
         state.InFlight--;
+        state.Freed?.TrySetResult();
+        state.Freed = null;
         if (failed)
         {
             DateTimeOffset now = time.GetUtcNow();
@@ -234,6 +309,9 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         public DateTimeOffset BlockedUntil { get; set; }
 
         public DateTimeOffset LastFailure { get; set; }
+
+        /// <summary>Completed when an attempt ends, for those waiting for room.</summary>
+        public TaskCompletionSource? Freed { get; set; }
     }
 
     /// <summary>One login attempt. End it exactly once.</summary>
@@ -244,6 +322,20 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         public void Fail() => End(failed: true);
 
         public void Release() => End(failed: false);
+
+        /// <summary>Fails a ticket that was taken for the address alone, counting against the name too.</summary>
+        public void Fail(string userName)
+        {
+            lock (owner._lock)
+            {
+                if (!_ended)
+                {
+                    user = owner.Get(UserKey(userName), owner.Time.GetUtcNow());
+                    user.InFlight++;
+                    End(failed: true);
+                }
+            }
+        }
 
         private void End(bool failed)
         {
@@ -262,4 +354,6 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
     }
 
     private TransferLimits Limits => limits;
+
+    private TimeProvider Time => time;
 }

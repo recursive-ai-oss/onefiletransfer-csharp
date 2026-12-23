@@ -172,12 +172,43 @@ internal sealed record MimeValue(string Value, IReadOnlyDictionary<string, strin
             string[] pieces = parameters[extended].Split('\'', 3);
             if (pieces.Length == 3 && pieces[0].ToUpperInvariant() is "UTF-8" or "US-ASCII" or "")
             {
-                parameters[extended[..^1]] = Uri.UnescapeDataString(pieces[2]);
+                // Bytes that are not UTF-8 make a name nobody can mean: NUL stands for it, which the path rules refuse.
+                parameters[extended[..^1]] = PercentDecoded(pieces[2]) ?? "\0";
             }
         }
 
         return new MimeValue(value, parameters);
     }
+
+    // Null when the bytes named are not UTF-8. A percent sign with no two hex digits after it stands for itself.
+    private static string? PercentDecoded(string text)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        int length = 0;
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] == '%' && i + 2 < bytes.Length && char.IsAsciiHexDigit((char)bytes[i + 1]) && char.IsAsciiHexDigit((char)bytes[i + 2]))
+            {
+                bytes[length++] = (byte)((Uri.FromHex((char)bytes[i + 1]) << 4) | Uri.FromHex((char)bytes[i + 2]));
+                i += 2;
+            }
+            else
+            {
+                bytes[length++] = bytes[i];
+            }
+        }
+
+        try
+        {
+            return StrictUtf8.GetString(bytes, 0, length);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+    }
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary><c>filename="x"</c>, or the RFC 2231 form for a name that does not fit in a quoted ASCII string.</summary>
     public static string Parameter(string name, string value)

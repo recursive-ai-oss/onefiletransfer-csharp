@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using RecursiveAI.OneCrypto;
@@ -527,6 +528,79 @@ public sealed class As2TransportTests
 
         // As many as may be logging in at once, whatever number arrives together.
         Assert.InRange(replies.Count(r => r.Status == 200), 1, limits.MaxConcurrentLoginsPerAddress);
+        Assert.All(replies, r => Assert.True(r.Status is 200 or 429, $"{r.Status}"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManyGoodMessagesSentAtOnceAreAllStoredOnce(bool secured)
+    {
+        await using As2Bob bob = As2Bob.Start(secured ? null : AlicePartner with { RequireSigned = false, RequireEncrypted = false });
+        As2Partner partner = secured ? BobPartner : BobPartner with { Sign = false, Encrypt = false };
+        var messages = new List<As2OutgoingMessage>();
+        for (int i = 0; i < 60; i++)
+        {
+            messages.Add(await Build(partner, As2Exchange.File(Encoding.ASCII.GetBytes("order " + i), $"order-{i}.edi")));
+        }
+
+        var replies = await Task.WhenAll(messages.Select(m => As2Raw.PostAsync(bob.Url, m)));
+
+        Assert.All(replies, r => Assert.Equal(200, r.Status));
+        Assert.All(replies, r => Assert.DoesNotContain("processed/", Encoding.Latin1.GetString(r.Body), StringComparison.Ordinal));
+        Assert.Equal(60, bob.Uploads.Count);
+        Assert.Equal(60, (await bob.FilesAsync()).Length);
+        messages.ForEach(m => m.Dispose());
+    }
+
+    [Fact]
+    public async Task SendersSlowToSendHoldUpNobodysTurn()
+    {
+        await using As2Bob bob = As2Bob.Start(limits: new TransferLimits { MaxConcurrentLoginsPerAddress = 1 });
+        using var slow = new TcpClient();
+        await slow.ConnectAsync(IPAddress.Loopback, bob.Server.LocalEndPoint.Port);
+        await slow.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
+            $"POST /as2 HTTP/1.1\r\nHost: x\r\nAS2-From: {Alice}\r\nAS2-To: {BobPartner.Name}\r\nMessage-ID: <slow@test>\r\n"
+            + "Content-Length: 100000\r\n\r\n" + new string('x', 8000)));
+        using As2OutgoingMessage message = await Build(BobPartner);
+
+        Assert.Equal(200, (await As2Raw.PostAsync(bob.Url, message).WaitAsync(TimeSpan.FromSeconds(10))).Status);
+    }
+
+    [Theory]
+    [InlineData("..%C0%AFcanary.edi")]
+    [InlineData("%ff.edi")]
+    [InlineData("caf%C3.edi")]
+    [InlineData("%ED%A0%80.edi")]
+    public async Task AnEncodedFileNameThatIsNotUtf8IsABadName(string encoded)
+    {
+        Assert.False((await PostNamedAsync(encoded)).Stored);
+    }
+
+    [Theory]
+    [InlineData("caf%C3%A9.edi", "caf\u00e9.edi")]
+    [InlineData("100%.edi", "100%.edi")]
+    public async Task AnEncodedFileNameIsDecoded(string encoded, string name)
+    {
+        Assert.Equal((true, name), await PostNamedAsync(encoded));
+    }
+
+    private static async Task<(bool Stored, string? Name)> PostNamedAsync(string encoded)
+    {
+        await using As2Bob bob = As2Bob.Start(AlicePartner with { RequireSigned = false, RequireEncrypted = false });
+        using As2OutgoingMessage message = await Build(BobPartner with { Sign = false, Encrypt = false });
+        message.Headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + encoded;
+
+        (int status, _, _) = await As2Raw.PostAsync(bob.Url, message);
+
+        Assert.Equal(200, status);
+        if (bob.Uploads.Count == 0)
+        {
+            Assert.DoesNotContain((await bob.Store.ListAsync(VirtualPath.Root, new ListRequest { Recursive = true }, default)).Entries, e => !e.IsDirectory);
+            return (false, null);
+        }
+
+        return (true, Assert.Single(await bob.FilesAsync()));
     }
 
     [Fact]

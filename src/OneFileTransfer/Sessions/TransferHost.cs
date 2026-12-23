@@ -240,9 +240,39 @@ public sealed class TransferHost
     {
         if (!_throttle.MayBegin(connection.RemoteEndPoint, userName, out TimeSpan retryAfter))
         {
-            Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "backing off");
-            throw new AuthenticationFailedException("Too many failed logins; try again later.") { RetryAfter = retryAfter };
+            throw BackingOff(connection, userName, retryAfter);
         }
+    }
+
+    // For a protocol whose peers are judged only after the fact: refuses one that is serving a wait, and nobody else.
+    internal void ThrowIfBlocked(TransferConnection connection, string userName)
+    {
+        if (_throttle.IsBlocked(connection.RemoteEndPoint, userName, out TimeSpan retryAfter))
+        {
+            throw BackingOff(connection, userName, retryAfter);
+        }
+    }
+
+    // A place among the verifications in progress from this address, waited for. Null when none came free in time. End it
+    // with Release, or with RefuseAttempt when the peer proved not to be who it says.
+    internal async ValueTask<LoginThrottle.Attempt?> WaitForAttemptAsync(
+        TransferConnection connection, string userName, CancellationToken cancellationToken)
+    {
+        (LoginThrottle.Attempt? attempt, TimeSpan retryAfter) = await _throttle
+            .WaitAsync(connection.RemoteEndPoint, userName, Limits.LoginTimeout, cancellationToken).ConfigureAwait(false);
+        return attempt is null && retryAfter > TimeSpan.Zero ? throw BackingOff(connection, userName, retryAfter) : attempt;
+    }
+
+    internal void RefuseAttempt(LoginThrottle.Attempt attempt, TransferConnection connection, string userName, string detail)
+    {
+        attempt.Fail(userName);
+        Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: detail);
+    }
+
+    private AuthenticationFailedException BackingOff(TransferConnection connection, string userName, TimeSpan retryAfter)
+    {
+        Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "backing off");
+        return new AuthenticationFailedException("Too many failed logins; try again later.") { RetryAfter = retryAfter };
     }
 
     /// <summary>

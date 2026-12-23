@@ -26,7 +26,7 @@ Protocols decode once, with strict UTF-8, before resolving: a percent-encoded `.
 
 ## Targets with links
 
-A target whose backend has symbolic links must refuse anything that would lead outside its root.
+A target whose backend has symbolic links must refuse anything that would lead outside its root. A request that only rewrites or checks a name without looking it up (SFTP `realpath`, `expand-path` and `statvfs`) does not notice a link in it and answers without reading anything through it.
 
 ## Names and paths the file system cannot hold
 
