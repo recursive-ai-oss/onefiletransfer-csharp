@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Text;
-using System.Text.Json;
 
 namespace RecursiveAI.OneFileTransfer.Stores;
 
@@ -311,20 +310,13 @@ public static class AwsCredentialProviders
                 return Refused(operation, response.StatusCode, null);
             }
 
-            try
-            {
-                using var document = JsonDocument.Parse(body);
-                JsonElement root = document.RootElement;
-                string? Text(string name) =>
-                    root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
-                        ? value.GetString()
-                        : null;
-                return CloudReply.Ok(Temporary(Text("AccessKeyId"), Text("SecretAccessKey"), Text("Token"), Text("Expiration")));
-            }
-            catch (JsonException)
+            if (CloudJson.Parse(body) is not { } root)
             {
                 throw Failed("The credential reply was not JSON.");
             }
+
+            string? Text(string name) => root.Text(name);
+            return CloudReply.Ok(Temporary(Text("AccessKeyId"), Text("SecretAccessKey"), Text("Token"), Text("Expiration")));
         }
 
         private async ValueTask<AwsCredentials> ContainerAsync(Uri uri, CancellationToken cancellationToken) =>

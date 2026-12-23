@@ -37,10 +37,17 @@ internal sealed class ScriptedHandler(byte[] script) : HttpMessageHandler
             {
                 string name = field[..colon];
                 string value = field[(colon + 1)..].Trim();
-                if (!response.Headers.TryAddWithoutValidation(name, value))
+                // A name no HTTP client would accept from a server is left out.
+                try
                 {
-                    response.Content.Headers.Remove(name);
-                    response.Content.Headers.TryAddWithoutValidation(name, value);
+                    if (!response.Headers.TryAddWithoutValidation(name, value))
+                    {
+                        response.Content.Headers.Remove(name);
+                        response.Content.Headers.TryAddWithoutValidation(name, value);
+                    }
+                }
+                catch (FormatException)
+                {
                 }
             }
         }

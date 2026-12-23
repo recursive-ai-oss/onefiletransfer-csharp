@@ -1,0 +1,20 @@
+USER alice
+PASS fuzz-test-password
+EPSV
+STOR EPSV
+APPE nous
+PESS x
+PBSZ 1
+PROT P
+CCC
+USER ali,e
+PASS wpong
+REI:N
+LISTew
+REST 3
+EPSV
+STOR new
+EPSV
+STÿÿÿOU
+ALLO 100
+DELE new

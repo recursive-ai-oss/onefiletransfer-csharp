@@ -38,7 +38,8 @@ for target in $targets; do
 done
 
 for library in "" .As2 .Ftp .S3 .Sftp .WebDav; do
-  "$tools/sharpfuzz" "$bin/RecursiveAI.OneFileTransfer$library.dll"
+  # The instrumentation tool is built for an older runtime than the SDK here.
+  DOTNET_ROLL_FORWARD=Major "$tools/sharpfuzz" "$bin/RecursiveAI.OneFileTransfer$library.dll"
 done
 
 status=0

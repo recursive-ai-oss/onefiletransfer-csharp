@@ -31,7 +31,7 @@ internal static class CloudTargets
             ListPage page = await store.ListAsync(directory, new ListRequest { PageSize = 100 });
             foreach (FileEntry entry in page.Entries)
             {
-                Fuzzing.Require(entry.Path.IsWithin(directory) && entry.Path == VirtualPath.Parse(entry.Path.Value), "a listed name outside the directory");
+                Fuzzing.Require(entry.Path.IsWithin(directory) && entry.Path == VirtualPath.Parse(entry.Path.Value), "a listed name outside the directory: " + entry.Path.Value);
             }
         });
         await Fuzzing.TypedAsync(async () => await store.StatAsync(VirtualPath.Parse("d/f")));

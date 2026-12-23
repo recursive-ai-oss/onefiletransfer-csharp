@@ -30,7 +30,8 @@ internal static class FtpTargets
         for (int i = 0; i <= data.Length; i++)
         {
             CommandLine line = await reader.ReadAsync(default);
-            if (line.Status == CommandLineStatus.EndOfStream)
+            // The server closes the connection on a line that is too long.
+            if (line.Status is CommandLineStatus.EndOfStream or CommandLineStatus.TooLong)
             {
                 return;
             }
@@ -124,7 +125,7 @@ internal static class FtpTargets
                 {
                     if (data is not null)
                     {
-                        await TransferAsync(data, Fuzzing.Text(line), limit.Token);
+                        await TransferAsync(data, line, limit.Token);
                         data = null;
                     }
 
@@ -147,13 +148,14 @@ internal static class FtpTargets
         }
     }
 
-    private static async Task TransferAsync(TcpClient data, string command, CancellationToken cancellationToken)
+    private static async Task TransferAsync(TcpClient data, byte[] command, CancellationToken cancellationToken)
     {
         using (data)
         {
             // Taken now: shutting down the sending side makes the client call itself disconnected.
             NetworkStream stream = data.GetStream();
-            string verb = command.Split(' ')[0].Trim().ToUpperInvariant();
+            // As the server reads it: Telnet commands within the line do not count.
+            string verb = CommandReader.Parse([.. command]).Verb;
             try
             {
                 if (verb is "STOR" or "APPE" or "STOU")
@@ -262,8 +264,8 @@ internal static class FtpTargets
                 MaxFileBytes = Sandbox.MaxFileBytes,
                 MaxDirectoryDepth = 3,
                 MaxConnections = 1,
-                ReplyTimeout = TimeSpan.FromSeconds(2),
-                DataTimeout = TimeSpan.FromSeconds(2),
+                ReplyTimeout = TimeSpan.FromMilliseconds(500),
+                DataTimeout = TimeSpan.FromMilliseconds(500),
             };
             FtpClient? client = null;
             if (await Fuzzing.TypedAsync(async () => client = await FtpClient.ConnectAsync(settings)))
