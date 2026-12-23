@@ -115,6 +115,7 @@ public sealed class S3Server : IAsyncDisposable
         {
             Host = settings.Host,
             Handler = handler.HandleAsync,
+            RefusalDocument = S3RequestHandler.Refusal,
             EndPoint = settings.EndPoint,
             Tls = settings.Tls,
             Protocol = S3RequestHandler.Protocol,

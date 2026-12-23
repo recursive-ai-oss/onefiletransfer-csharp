@@ -64,6 +64,22 @@ public class HostingTests
     }
 
     [Fact]
+    public async Task S3UnderKestrelRefusesUnencodedBytesInTheRequestLine()
+    {
+        await using Rig rig = await StartAsync();
+        using var client = new System.Net.Sockets.TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, rig.Http.Port);
+        System.Net.Sockets.NetworkStream stream = client.GetStream();
+        await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes("GET /s3/bkt/caf\u00e9 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+
+        using var reader = new StreamReader(stream);
+        string reply = await reader.ReadToEndAsync();
+
+        Assert.StartsWith("HTTP/1.1 400 ", reply, StringComparison.Ordinal);
+        Assert.DoesNotContain("SignatureDoesNotMatch", reply, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task S3UnderKestrelSandboxesStoredPages()
     {
         await using Rig rig = await StartAsync();

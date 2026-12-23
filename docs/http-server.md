@@ -69,7 +69,7 @@ Each of these is answered and the connection closed, so that no later bytes are 
 | A coding before `chunked` | 501 |
 | A line ended by a bare LF, a bare CR, a folded line, white space before the colon, a control character in a field | 400 |
 | A bad chunk size, chunk extension or chunk ending, a body cut short | 400 |
-| Missing, repeated or malformed `Host` on HTTP/1.1; a malformed request line or target | 400 |
+| Missing, repeated or malformed `Host` on HTTP/1.1; a malformed request line or target, which includes unencoded non-ASCII bytes | 400 |
 | A host outside `AllowedHosts` | 421 |
 | Request line too long / fields too large or too many | 414 / 431 |
 | A header or body that is too slow | 408 |
