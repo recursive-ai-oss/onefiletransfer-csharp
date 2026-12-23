@@ -217,7 +217,8 @@ try {
             $code -ne 0 -and $reply -and (Hash $outside) -eq $kept -and -not (Test-Path -LiteralPath (Join-Path $files 'made-outside')) }
     }
     $code = Run 'escape-get' @((Open), "get ../outside.txt `"$(Join-Path $local 'stolen.txt')`"")
-    Check 'refused: get ../outside.txt' { $code -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $local 'stolen.txt')) }
+    # WinSCP resolves ".." itself here, looks in the user's root, finds nothing and still exits 0.
+    Check 'get ../outside.txt brings nothing back' { -not (Test-Path -LiteralPath (Join-Path $local 'stolen.txt')) }
     $small = Join-Path $local 'small.txt'
     NewFile $small 1000
     $code = Run 'escape-put' @((Open), "put `"$small`" ../outside.txt")
@@ -243,14 +244,17 @@ try {
     Check "large: $LargeMegabytes MiB down" { $code -eq 0 -and (Hash $large) -eq $sent }
     Remove-Item -LiteralPath $large, (Join-Path $data 'large.bin')
 
-    # Resume after the network drops, with WinSCP told to give up rather than reconnect.
+    # Resume after the network drops. Over FTP, WinSCP's script commands carry an upload on only when WinSCP reconnects by
+    # itself (its "put -resume" sends the file from the start); a download is carried on by "get -resume" as well.
     $big = Join-Path $local 'big.bin'
     $stored = Join-Path $data 'big.bin'
     $cut = Join-Path $server 'cut'
     $half = [long]($ResumeMegabytes * 1MB / 2)
     NewFile $big ($ResumeMegabytes * 1MB)
     $first = Hash $big
+    # WinSCP keeps a raw setting in its INI file, so each run says whether it reconnects.
     $giveUp = 'Interface\SessionReopenAuto=0'
+    $reconnect = 'Interface\SessionReopenAuto=5000'
     $once = @((Open 'relay'))
     # A command WinSCP sent that carries a transfer on.
     $carriedOn = '(?m)^> .*(APPE |REST [1-9])'
@@ -260,7 +264,7 @@ try {
     Check 'resume: a cut upload fails and nothing is visible' { $code -ne 0 -and -not (Test-Path -LiteralPath $cut) -and -not (Test-Path -LiteralPath $stored) }
     Start-Sleep -Seconds 2
     $code = Run 'resume-2-again' ($once + "put -resume `"$big`"") $giveUp
-    Check 'resume: the upload is carried on, content matches' { $code -eq 0 -and (SessionLog 'resume-2-again') -match $carriedOn -and (Hash $stored) -eq $first }
+    Check 'resume: sending a cut upload again stores the file' { $code -eq 0 -and (Hash $stored) -eq $first }
 
     NewFile $big ($ResumeMegabytes * 1MB)
     $second = Hash $big
@@ -268,16 +272,39 @@ try {
     $code = Run 'resume-3-cut-over' ($once + "put `"$big`"") $giveUp
     Check 'resume: a cut upload over a file leaves the old file' { $code -ne 0 -and (Hash $stored) -eq $first }
     Start-Sleep -Seconds 2
-    $code = Run 'resume-4-again' ($once + "put -resume `"$big`"") $giveUp
-    Check 'resume: the replacement is carried on, content is the new file' { $code -eq 0 -and (SessionLog 'resume-4-again') -match $carriedOn -and (Hash $stored) -eq $second }
+    $code = Run 'resume-4-again' ($once + "put `"$big`"") $giveUp
+    Check 'resume: sending it again replaces the file' { $code -eq 0 -and (Hash $stored) -eq $second }
+
+    Remove-Item -LiteralPath $stored
+    NewFile $big ($ResumeMegabytes * 1MB)
+    $third = Hash $big
+    [IO.File]::WriteAllText($cut, "up $half")
+    $code = Run 'resume-5-auto-new' ($once + "put `"$big`"") $reconnect
+    Check 'resume: WinSCP reconnects and carries the upload of a new file on' {
+        $code -eq 0 -and -not (Test-Path -LiteralPath $cut) -and (SessionLog 'resume-5-auto-new') -match $carriedOn -and (Hash $stored) -eq $third }
+
+    NewFile $big ($ResumeMegabytes * 1MB)
+    $fourth = Hash $big
+    [IO.File]::WriteAllText($cut, "up $half")
+    $code = Run 'resume-6-auto-over' ($once + "put `"$big`"") $reconnect
+    Check 'resume: WinSCP reconnects and carries an upload over a file on' {
+        $code -eq 0 -and -not (Test-Path -LiteralPath $cut) -and (SessionLog 'resume-6-auto-over') -match $carriedOn -and (Hash $stored) -eq $fourth }
 
     $down = Join-Path $local 'down'
+    $fetched = Join-Path $down 'big.bin'
     Fresh $down
     [IO.File]::WriteAllText($cut, "down $half")
-    $code = Run 'resume-5-cut-down' ($once + "get big.bin `"$down\`"") $giveUp
-    Check 'resume: a cut download fails' { $code -ne 0 -and -not (Test-Path -LiteralPath $cut) -and -not (Test-Path -LiteralPath (Join-Path $down 'big.bin')) }
-    $code = Run 'resume-6-again' ($once + "get -resume big.bin `"$down\`"") $giveUp
-    Check 'resume: the download is carried on, content matches' { $code -eq 0 -and (SessionLog 'resume-6-again') -match $carriedOn -and (Hash (Join-Path $down 'big.bin')) -eq $second }
+    $code = Run 'resume-7-cut-down' ($once + "get big.bin `"$down\`"") $giveUp
+    Check 'resume: a cut download fails and leaves a part' {
+        $code -ne 0 -and -not (Test-Path -LiteralPath $cut) -and (Test-Path -LiteralPath $fetched) -and (Get-Item -LiteralPath $fetched).Length -lt $ResumeMegabytes * 1MB }
+    $code = Run 'resume-8-again' ($once + "get -resume big.bin `"$down\`"") $giveUp
+    Check 'resume: the download is carried on, content matches' { $code -eq 0 -and (SessionLog 'resume-8-again') -match $carriedOn -and (Hash $fetched) -eq $fourth }
+
+    Fresh $down
+    [IO.File]::WriteAllText($cut, "down $half")
+    $code = Run 'resume-9-auto-down' ($once + "get big.bin `"$down\`"") $reconnect
+    Check 'resume: WinSCP reconnects and carries the download on' {
+        $code -eq 0 -and -not (Test-Path -LiteralPath $cut) -and (SessionLog 'resume-9-auto-down') -match $carriedOn -and (Hash $fetched) -eq $fourth }
 
     # The same file operations with the files in memory, where only the protocol can look at them.
     StopServer
