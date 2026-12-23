@@ -88,6 +88,46 @@ public sealed class SftpBufferTests
         }
     }
 
+    // Ends the connection, as the client sees it, once that many more bytes have come from the server.
+    private sealed class Cut(Stream inner) : MemoryStream
+    {
+        private long _left = long.MaxValue;
+
+        public void After(long bytes) => Interlocked.Exchange(ref _left, bytes);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            long left = Interlocked.Read(ref _left);
+            if (left <= 0)
+            {
+                return 0;
+            }
+
+            int read = await inner.ReadAsync(buffer[..(int)Math.Min(left, buffer.Length)], cancellationToken);
+            Interlocked.Add(ref _left, -read);
+            return read;
+        }
+    }
+
+    // A source that stops part of the way until it is let go.
+    private sealed class Held(byte[] content) : MemoryStream(content)
+    {
+        public TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position > Length / 3)
+            {
+                Stopped.TrySetResult();
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
     [Fact]
     public async Task ALostConnectionFailsEveryTransferAndStoresNothingTorn()
     {
@@ -96,30 +136,30 @@ public sealed class SftpBufferTests
         await using var session = await rig.LoginAsync();
         var up = new Pipe();
         var down = new Pipe();
-        Stream toClient = down.Writer.AsStream();
-        Stream toServer = up.Writer.AsStream();
-        Task serving = SftpServerChannel.ServeAsync(session, up.Reader.AsStream(), toClient);
-        var cut = new TaskCompletionSource();
-        var armed = new Armed();
-        await using SftpClient client = await SftpClient.ConnectAsync(down.Reader.AsStream(), toServer, new SftpClientSettings { Progress = armed });
+        Task serving = SftpServerChannel.ServeAsync(session, up.Reader.AsStream(), down.Writer.AsStream());
+        using var fromServer = new Cut(down.Reader.AsStream());
+        await using SftpClient client = await SftpClient.ConnectAsync(fromServer, up.Writer.AsStream());
         await client.UploadAsync(new MemoryStream(content), "a");
-        armed.Then = () => cut.TrySetResult();
 
+        // Neither can finish before the connection is gone: the upload waits for its source until then, and the download
+        // needs far more than the server is still heard saying.
+        using var source = new Held(content);
+        Task upload = client.UploadAsync(source, "b");
+        await source.Stopped.Task;
+        fromServer.After(200_000);
         Task download = client.DownloadAsync("a", new MemoryStream());
-        Task upload = client.UploadAsync(new MemoryStream(content), "b");
-        await cut.Task;
-        await down.Writer.CompleteAsync();
 
         await Assert.ThrowsAnyAsync<FileTransferException>(() => download);
-        await Assert.ThrowsAnyAsync<FileTransferException>(() => upload);
         Assert.False(client.IsConnected);
+        source.Release.SetResult();
+        await Assert.ThrowsAnyAsync<FileTransferException>(() => upload);
+
+        // Nobody reads what the server still has to say, and it hears the end of its input.
+        await down.Reader.CompleteAsync();
         await up.Writer.CompleteAsync();
         await ((Task)serving).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
         Assert.Equal(content, await ReadAsync(rig, "alice/a"));
-        if (await rig.ExistsAsync("alice/b"))
-        {
-            Assert.Equal(content, await ReadAsync(rig, "alice/b"));
-        }
+        Assert.False(await rig.ExistsAsync("alice/b"));
     }
 
     private static async Task<byte[]> ReadAsync(Rig rig, string path)
@@ -127,13 +167,6 @@ public sealed class SftpBufferTests
         var content = new MemoryStream();
         await rig.Store.DownloadAsync(Rig.P(path), content);
         return content.ToArray();
-    }
-
-    private sealed class Armed : IProgress<TransferProgress>
-    {
-        public Action? Then { get; set; }
-
-        public void Report(TransferProgress value) => Then?.Invoke();
     }
 
     private sealed class Both(params IProgress<TransferProgress>[] all) : IProgress<TransferProgress>
