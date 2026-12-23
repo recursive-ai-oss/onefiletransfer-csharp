@@ -51,6 +51,8 @@ The field is written as `sha1`, `sha-256`, `sha-384` or `sha-512`; both spelling
 
 ## Incoming messages
 
+Where the profile requires encryption and the outermost layer is something else, the message is refused before anything is verified or expanded.
+
 A message that can be attributed to a partner is returned whether or not it is accepted, so that a receipt can be sent. Content is offered only after every check has passed. A missing AS2-From, AS2-To or Message-ID, an unknown pair of names, or a body over the size limit is an error with no receipt.
 
 | Refused because | Disposition (`processed/error:` unless shown) |
@@ -90,12 +92,17 @@ Content over 1 MiB is held in temporary files, readable by the owner only and de
 |---|---|
 | incoming body | 4 GiB |
 | decrypted or decompressed content of one layer | 4 GiB |
+| decompression before a signature has verified | 100 times the message, or 16 MiB |
 | AES-GCM message | 256 MiB |
 | receipt | 1 MiB |
 | parts of a multipart body | 100 |
 | headers of one entity | 64 KiB, 100 fields |
 
-The decompression bound is the size limit: DEFLATE's own ratio is at most about 1032 to 1.
+### Expansion before a signature has verified
+
+Encrypting to our certificate proves nothing about the sender, so until a signature has verified, decompression may produce at most 100 times the size of the message as received, or 16 MiB where that is more (`MaxUnverifiedExpansionRatio`, `UnverifiedExpansionAllowanceBytes`). Over that the message gets `decompression-failed` (`decryption-failed` if it was encrypted with CBC). This applies to compression around a signature and to unsigned messages. Content compressed inside a signature that verified is bounded by the size limit only.
+
+Ordinary EDI stays far below the ratio: documents whose lines vary compress a few times to a few tens of times. A file that is one line repeated can compress several hundred times; up to 16 MiB it passes anyway. A partner that sends larger files of that kind should compress before signing, or have the limit raised.
 
 ## Behaviour observed with OpenSSL 3.5.5
 
@@ -154,7 +161,7 @@ For CBC messages without a good signature the response, like the receipt, is the
 
 ### Back-off and limits
 
-Unknown names, the dispositions `authentication-failed`, `integrity-check-failed`, `insufficient-message-security` and `decryption-failed`, and receipts that are not the partner's count as failed logins for the peer's address and the partner's user name, with the back-off of the shared limits. Which count is decided by what the peer is told, never by the hidden reason. Connection limits and request timeouts are the shared ones, and `MaxFileBytes` also bounds a message and what it decompresses to, where it is lower than the AS2 limits.
+Unknown names, the dispositions `authentication-failed`, `integrity-check-failed`, `insufficient-message-security` and `decryption-failed`, `decompression-failed` where no signature had verified, and receipts that are not the partner's count as failed logins for the peer's address and the partner's user name, with the back-off of the shared limits. Which count is decided by what the peer is told, never by the hidden reason. Connection limits and request timeouts are the shared ones, and `MaxFileBytes` also bounds a message and what it decompresses to, where it is lower than the AS2 limits.
 
 ### Delayed receipts
 
@@ -170,9 +177,18 @@ The client posts the same bytes under the same Message-ID up to 3 times when the
 
 ### Messages received twice, and what is remembered
 
-A message is a duplicate when the same partner has had a file stored under the same Message-ID. It is verified like any other, then answered with the receipt given the first time, byte for byte (RFC 4130 §5.5), and nothing is stored. Refused messages are not remembered, so a corrected or retried one is processed.
+Nothing is stored a second time in either of two cases:
 
-Received receipts and sent messages still waiting for theirs are kept in an `IAs2Store`. The default, `As2MemoryStore`, is in memory and holds the latest 10,000 of each: after a restart a repeated message is stored again (under a new name), and a delayed receipt for an earlier message matches nothing. Implement `IAs2Store` over a database or files to keep them; a server and the clients sending for it must share it. A crash between committing a file and recording its message has the same effect as a restart. A store that fails on lookup refuses the message with 503.
+- **The same Message-ID** from the same partner, for which files have been stored. The message is verified like any other, then answered with the receipt given the first time, byte for byte (RFC 4130 §5.5). This is what a sender's retry after a lost receipt looks like.
+- **The same signed content under another Message-ID.** No signature covers the Message-ID, so a signed message is also recognised by what its signature does cover: the signed attributes, which normally hold the content's digest and the signing time, or the content itself when there are none. The receipt says `processed/warning: duplicate-document`, names the Message-ID just received and carries the integrity check, so a sender takes it as delivered.
+
+Sending a file again on purpose works: signing it again gives a new signing time, so it is a new message. Two exceptions follow from the rule. A partner that signs without a signing time cannot send identical content twice; the second copy is answered as a duplicate. The signing time is in whole seconds, so identical content signed twice for one partner within the same second counts as one message.
+
+**Unsigned messages are protected by their Message-ID only**, which anyone holding a copy can change. Require signatures (the default) where that matters. The records are kept per partner: do not give two partner profiles the same signing certificate, or a message accepted under one name is new under the other.
+
+Refused messages are not remembered, so a corrected or retried one is processed.
+
+Received receipts and sent messages still waiting for theirs are kept in an `IAs2Store`. The default, `As2MemoryStore`, is in memory and holds the latest 10,000 of each: after a restart, or once a record has been pushed out, a repeated message, signed or not, is stored again, and a delayed receipt for an earlier message matches nothing. Implement `IAs2Store` over a database or files to keep them; the Message-ID and the signature digests of a message are written in one call and expire together. A server and the clients sending for it must share the store. A crash between committing a file and recording its message has the same effect as a restart. A store that fails on lookup refuses the message with 503.
 
 ## Interoperability
 

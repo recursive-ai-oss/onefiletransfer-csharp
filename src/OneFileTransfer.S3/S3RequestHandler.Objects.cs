@@ -158,6 +158,13 @@ public sealed partial class S3RequestHandler
             TrySet(headers, MetadataPrefix + "mtime", modified);
         }
 
+        // Stored content must not run as this server's own in a browser. No response- parameter sets these two fields.
+        if (_settings.SandboxObjects)
+        {
+            headers["Content-Security-Policy"] = "sandbox";
+            headers["X-Content-Type-Options"] = "nosniff";
+        }
+
         // RFC 9110 field names; a signed request may ask for other values, as presigned download links do.
         foreach ((string name, string value) in request.Query.All)
         {

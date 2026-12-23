@@ -23,12 +23,30 @@ public interface IAs2Store
     /// <param name="cancellationToken">Cancels the lookup.</param>
     ValueTask<As2StoredReceipt?> FindReceivedAsync(string partnerName, string messageId, CancellationToken cancellationToken);
 
-    /// <summary>Records a message whose files have been stored, with the receipt that answers it.</summary>
+    /// <summary>
+    /// Whether files have been stored from this partner for a message whose signature covered the same bytes, whatever its
+    /// Message-ID was.
+    /// </summary>
+    /// <param name="partnerName">The sender.</param>
+    /// <param name="signatureDigest">One of <see cref="As2IncomingMessage.SignatureDigests"/>, compared ordinally.</param>
+    /// <param name="cancellationToken">Cancels the lookup.</param>
+    ValueTask<bool> HasReceivedSignedAsync(string partnerName, string signatureDigest, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records a message whose files have been stored, with the receipt that answers it. Keep the Message-ID and the digests
+    /// together: written in one step, and dropped together when the record expires.
+    /// </summary>
     /// <param name="partnerName">The sender.</param>
     /// <param name="messageId">Its Message-ID.</param>
     /// <param name="receipt">The receipt.</param>
+    /// <param name="signatureDigests">What its signature covered; empty for an unsigned message.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
-    ValueTask AddReceivedAsync(string partnerName, string messageId, As2StoredReceipt receipt, CancellationToken cancellationToken);
+    ValueTask AddReceivedAsync(
+        string partnerName,
+        string messageId,
+        As2StoredReceipt receipt,
+        IReadOnlyList<string> signatureDigests,
+        CancellationToken cancellationToken);
 
     /// <summary>Records a message about to be sent, replacing any record of the same ID.</summary>
     /// <param name="partnerName">The receiver.</param>
@@ -55,11 +73,16 @@ public interface IAs2Store
 
 /// <summary>
 /// The default <see cref="IAs2Store"/>: in memory, holding the latest entries of each kind. A restart forgets them, so a
-/// message sent again afterwards is stored a second time, and a delayed receipt for a message sent before it matches nothing.
+/// message sent again afterwards, a copy of a signed one included, is stored a second time, and a delayed receipt for a message sent before it matches nothing.
 /// </summary>
 public sealed class As2MemoryStore : IAs2Store
 {
-    private readonly Bounded<As2StoredReceipt> _received;
+    // Guards the received records and their index together.
+    private readonly Lock _receivedLock = new();
+    private readonly Bounded<Received> _received;
+
+    // How many records hold each signature digest, per partner.
+    private readonly Dictionary<(string, string), int> _signed = [];
     private readonly Bounded<As2SentMessage> _sent;
 
     /// <summary>Creates a store.</summary>
@@ -69,18 +92,58 @@ public sealed class As2MemoryStore : IAs2Store
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxReceived);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSent);
-        _received = new(maxReceived);
+        _received = new(maxReceived, (key, record) =>
+        {
+            foreach (string digest in record.SignatureDigests)
+            {
+                (string, string) signed = (key.Item1, digest);
+                if (--_signed[signed] == 0)
+                {
+                    _signed.Remove(signed);
+                }
+            }
+        });
         _sent = new(maxSent);
     }
 
     /// <inheritdoc/>
-    public ValueTask<As2StoredReceipt?> FindReceivedAsync(string partnerName, string messageId, CancellationToken cancellationToken) =>
-        new(_received.Find((partnerName, messageId)));
+    public ValueTask<As2StoredReceipt?> FindReceivedAsync(string partnerName, string messageId, CancellationToken cancellationToken)
+    {
+        lock (_receivedLock)
+        {
+            return new(_received.Find((partnerName, messageId))?.Receipt);
+        }
+    }
 
     /// <inheritdoc/>
-    public ValueTask AddReceivedAsync(string partnerName, string messageId, As2StoredReceipt receipt, CancellationToken cancellationToken)
+    public ValueTask<bool> HasReceivedSignedAsync(string partnerName, string signatureDigest, CancellationToken cancellationToken)
     {
-        _received.Add((partnerName, messageId), receipt);
+        lock (_receivedLock)
+        {
+            return new(_signed.ContainsKey((partnerName, signatureDigest)));
+        }
+    }
+
+    /// <inheritdoc/>
+    public ValueTask AddReceivedAsync(
+        string partnerName,
+        string messageId,
+        As2StoredReceipt receipt,
+        IReadOnlyList<string> signatureDigests,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(signatureDigests);
+        var record = new Received(receipt, [.. signatureDigests]);
+        lock (_receivedLock)
+        {
+            foreach (string digest in record.SignatureDigests)
+            {
+                _signed[(partnerName, digest)] = _signed.GetValueOrDefault((partnerName, digest)) + 1;
+            }
+
+            _received.Add((partnerName, messageId), record);
+        }
+
         return default;
     }
 
@@ -99,8 +162,10 @@ public sealed class As2MemoryStore : IAs2Store
     public ValueTask<bool> RemoveSentAsync(string partnerName, string messageId, CancellationToken cancellationToken) =>
         new(_sent.Remove((partnerName, messageId)));
 
+    private sealed record Received(As2StoredReceipt Receipt, string[] SignatureDigests);
+
     // Oldest out first.
-    private sealed class Bounded<T>(int capacity)
+    private sealed class Bounded<T>(int capacity, Action<(string, string), T>? removed = null)
         where T : class
     {
         private readonly Lock _lock = new();
@@ -138,6 +203,7 @@ public sealed class As2MemoryStore : IAs2Store
                 }
 
                 _order.Remove(node);
+                removed?.Invoke(key, node.Value.Value);
                 return true;
             }
         }

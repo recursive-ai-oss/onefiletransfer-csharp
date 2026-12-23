@@ -1,3 +1,4 @@
+using System.Xml;
 using System.Linq;
 using System.Globalization;
 using RecursiveAI.OneFileTransfer.Sessions;
@@ -47,7 +48,7 @@ public sealed partial class S3RequestHandler
         var options = new UploadOptions { CreateParents = true, ContentType = contentType, Metadata = metadata };
         string id = await request.Session.CreateMultipartUploadAsync(path, options, request.Aborted).ConfigureAwait(false);
         string? time = metadata?.GetValueOrDefault("mtime") is { Length: <= MaxModificationTimeLength } kept ? kept : null;
-        _uploads.Create(id, request.Session.User.Name, algorithm, type, time);
+        _uploads.Create(id, request.Session.User.Name, algorithm, type, time, _settings.TimeProvider.GetUtcNow());
         if (algorithm is not null)
         {
             request.Exchange.ResponseHeaders[Checksum.HeaderPrefix + "algorithm"] = algorithm.ToUpperInvariant();
@@ -104,7 +105,7 @@ public sealed partial class S3RequestHandler
                 digests[own!] = Convert.FromBase64String(value);
             }
 
-            _uploads.Record(id, request.Session.User.Name, part, digests);
+            _uploads.Record(id, request.Session.User.Name, part, digests, _settings.TimeProvider.GetUtcNow());
         }
 
         request.Exchange.ResponseHeaders["ETag"] = "\"" + part.ETag.Trim('"') + "\"";
@@ -146,7 +147,7 @@ public sealed partial class S3RequestHandler
         Dictionary<string, byte[]> digests = hasher.Finish();
         if (hasher.Length == part.Length)
         {
-            _uploads.Record(id, request.Session.User.Name, part, digests);
+            _uploads.Record(id, request.Session.User.Name, part, digests, _settings.TimeProvider.GetUtcNow());
         }
 
         await ReplyAsync(request.Exchange, S3Xml.Write("CopyPartResult", writer =>
@@ -278,7 +279,7 @@ public sealed partial class S3RequestHandler
         request.Exchange.StatusCode = 204;
     }
 
-    private static async Task ListPartsAsync(S3Request request)
+    private async Task ListPartsAsync(S3Request request)
     {
         VirtualPath path = request.ObjectPath();
         string id = UploadId(request);
@@ -288,12 +289,23 @@ public sealed partial class S3RequestHandler
             .ConfigureAwait(false);
         List<UploadPart> later = [.. stored.Where(p => p.Number > after)];
         List<UploadPart> page = [.. later.Take(most)];
+        DateTimeOffset initiated = _uploads.InitiatedAt(id, request.Session.User.Name, _settings.TimeProvider.GetUtcNow());
+        PendingChecksums known = _uploads.Find(id);
         await ReplyAsync(request.Exchange, S3Xml.Write("ListPartsResult", writer =>
         {
             writer.Element("Bucket", request.Bucket);
             writer.Element("Key", request.Key);
             writer.Element("UploadId", id);
+            Account(writer, "Initiator", request.Session.User.Name);
+            Account(writer, "Owner", request.Session.User.Name);
             writer.Element("StorageClass", "STANDARD");
+            if (known.Algorithm is { } algorithm)
+            {
+                writer.Element("ChecksumAlgorithm", algorithm.ToUpperInvariant());
+                writer.Element("ChecksumType", known.Type
+                    ?? (algorithm == "crc64nvme" ? MultipartChecksums.FullObject : MultipartChecksums.Composite));
+            }
+
             writer.Element("PartNumberMarker", after);
             writer.Element("NextPartNumberMarker", page.Count > 0 ? page[^1].Number : after);
             writer.Element("MaxParts", most);
@@ -303,6 +315,13 @@ public sealed partial class S3RequestHandler
                 writer.Group("Part", () =>
                 {
                     writer.Element("PartNumber", part.Number);
+                    bool same = known.Parts.TryGetValue(part.Number, out PartChecksums? taken) && taken.ETag == part.ETag;
+                    writer.Element("LastModified", same ? taken!.Modified : initiated);
+                    if (known.Algorithm is { } named && known.Digest(part, named) is { } digest)
+                    {
+                        writer.Element(MultipartChecksums.XmlName(named), Convert.ToBase64String(digest));
+                    }
+
                     writer.Element("ETag", "\"" + part.ETag.Trim('"') + "\"");
                     writer.Element("Size", part.Length);
                 });
@@ -310,17 +329,28 @@ public sealed partial class S3RequestHandler
         })).ConfigureAwait(false);
     }
 
-    private static async Task ListUploadsAsync(S3Request request)
+    private static void Account(XmlWriter writer, string element, string user) => writer.Group(element, () =>
+    {
+        writer.Element("ID", user);
+        writer.Element("DisplayName", user);
+    });
+
+    private async Task ListUploadsAsync(S3Request request)
     {
         await RequireBucketAsync(request).ConfigureAwait(false);
         S3Query query = request.Query;
         Func<string, string> encode = KeyEncoding(query);
         string prefix = query.Get("prefix") ?? "";
+        string delimiter = query.Get("delimiter") ?? "";
         string keyMarker = query.Get("key-marker") ?? "";
         string idMarker = query.Get("upload-id-marker") ?? "";
         int most = Math.Min(Count(query, "max-uploads", MaxKeysPerPage), MaxKeysPerPage);
         VirtualPath bucket = request.BucketPath();
 
+        // A marker that is a common prefix has been answered, with every key under it.
+        bool markerIsPrefix = delimiter.Length > 0 && keyMarker.StartsWith(prefix, StringComparison.Ordinal)
+            && keyMarker.Length > prefix.Length
+            && keyMarker.IndexOf(delimiter, prefix.Length, StringComparison.Ordinal) == keyMarker.Length - delimiter.Length;
         List<(string Key, string Id)> later = [];
         foreach (PendingUpload upload in request.Session.ListMultipartUploads())
         {
@@ -332,6 +362,7 @@ public sealed partial class S3RequestHandler
             string key = upload.Path.RelativeTo(bucket).Value[1..];
             int order = CompareKeys(key, keyMarker);
             if (key.StartsWith(prefix, StringComparison.Ordinal)
+                && !(markerIsPrefix && key.StartsWith(keyMarker, StringComparison.Ordinal))
                 && (order > 0 || (order == 0 && idMarker.Length > 0 && string.CompareOrdinal(upload.UploadId, idMarker) > 0)))
             {
                 later.Add((key, upload.UploadId));
@@ -339,17 +370,41 @@ public sealed partial class S3RequestHandler
         }
 
         later.Sort(static (a, b) => CompareKeys(a.Key, b.Key) is var byKey and not 0 ? byKey : string.CompareOrdinal(a.Id, b.Id));
-        List<(string Key, string Id)> page = [.. later.Take(most)];
+
+        // Uploads and common prefixes count alike towards max-uploads. A common prefix has no upload ID.
+        List<(string Key, string? Id)> entries = [];
+        foreach ((string key, string id) in later)
+        {
+            int end = delimiter.Length > 0 ? key.IndexOf(delimiter, prefix.Length, StringComparison.Ordinal) : -1;
+            if (end < 0)
+            {
+                entries.Add((key, id));
+            }
+            else if (key[..(end + delimiter.Length)] is var common && (entries.Count == 0 || entries[^1] != (common, null)))
+            {
+                entries.Add((common, null));
+            }
+        }
+
+        List<(string Key, string? Id)> page = [.. entries.Take(most)];
+        bool truncated = page.Count < entries.Count;
+        DateTimeOffset now = _settings.TimeProvider.GetUtcNow();
+        string user = request.Session.User.Name;
         await ReplyAsync(request.Exchange, S3Xml.Write("ListMultipartUploadsResult", writer =>
         {
             writer.Element("Bucket", request.Bucket);
-            writer.Element("Prefix", encode(prefix));
             writer.Element("KeyMarker", encode(keyMarker));
             writer.Element("UploadIdMarker", idMarker);
-            if (page.Count < later.Count && page.Count > 0)
+            if (truncated && page.Count > 0)
             {
                 writer.Element("NextKeyMarker", encode(page[^1].Key));
-                writer.Element("NextUploadIdMarker", page[^1].Id);
+                writer.Element("NextUploadIdMarker", page[^1].Id ?? "");
+            }
+
+            writer.Element("Prefix", encode(prefix));
+            if (delimiter.Length > 0)
+            {
+                writer.Element("Delimiter", encode(delimiter));
             }
 
             writer.Element("MaxUploads", most);
@@ -358,15 +413,29 @@ public sealed partial class S3RequestHandler
                 writer.Element("EncodingType", "url");
             }
 
-            writer.Element("IsTruncated", page.Count < later.Count);
-            foreach ((string key, string id) in page)
+            writer.Element("IsTruncated", truncated);
+            foreach ((string key, string? id) in page)
             {
-                writer.Group("Upload", () =>
+                if (id is not null)
                 {
-                    writer.Element("Key", encode(key));
-                    writer.Element("UploadId", id);
-                    writer.Element("StorageClass", "STANDARD");
-                });
+                    writer.Group("Upload", () =>
+                    {
+                        writer.Element("Key", encode(key));
+                        writer.Element("UploadId", id);
+                        Account(writer, "Initiator", user);
+                        Account(writer, "Owner", user);
+                        writer.Element("StorageClass", "STANDARD");
+                        writer.Element("Initiated", _uploads.InitiatedAt(id, user, now));
+                    });
+                }
+            }
+
+            foreach ((string key, string? id) in page)
+            {
+                if (id is null)
+                {
+                    writer.Group("CommonPrefixes", () => writer.Element("Prefix", encode(key)));
+                }
             }
         })).ConfigureAwait(false);
     }

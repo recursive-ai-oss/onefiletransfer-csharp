@@ -290,6 +290,20 @@ public sealed record As2Limits
     /// <summary>The largest content any layer may decrypt or decompress to, which is what stops a compression bomb; 4 GiB.</summary>
     public long MaxContentBytes { get; init; } = 4L * 1024 * 1024 * 1024;
 
+    /// <summary>
+    /// How much larger than the message as received its content may be decompressed to before a signature has verified; 100
+    /// times. It applies to compression around a signature and to unsigned messages, however they are encrypted: anyone can
+    /// encrypt to our certificate. Content compressed inside a verified signature is bounded by <see cref="MaxContentBytes"/>
+    /// only, as is content up to <see cref="UnverifiedExpansionAllowanceBytes"/>.
+    /// </summary>
+    public int MaxUnverifiedExpansionRatio { get; init; } = 100;
+
+    /// <summary>
+    /// Content up to this size may be decompressed before a signature has verified, whatever its ratio to the message; 16 MiB.
+    /// It lets small documents that compress unusually well through.
+    /// </summary>
+    public long UnverifiedExpansionAllowanceBytes { get; init; } = 16L * 1024 * 1024;
+
     /// <summary>The largest AES-GCM message, which has to be held in memory; 256 MiB.</summary>
     public long MaxAuthenticatedEncryptionBytes { get; init; } = 256L * 1024 * 1024;
 

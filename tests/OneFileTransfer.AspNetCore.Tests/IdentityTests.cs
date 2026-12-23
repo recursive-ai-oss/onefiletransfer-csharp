@@ -31,6 +31,7 @@ public partial class IdentityTests
             {
                 o.SignIn.RequireConfirmedEmail = true;
                 o.Lockout.MaxFailedAccessAttempts = 3;
+                o.User.AllowedUserNameCharacters = string.Empty;
             })
                 .AddUserStore<MemoryUserStore>()
                 .AddSignInManager();
@@ -80,6 +81,22 @@ public partial class IdentityTests
         Assert.Equal(HttpStatusCode.Unauthorized, await PutAsync(rig, "carol", Password));
         Assert.Contains(rig.Logs.Entries, e => e.Id.Id == 1300 && e.Message.Contains("locked out", StringComparison.Ordinal));
         Assert.DoesNotContain(Password, rig.Logs.Text, StringComparison.Ordinal);
+    }
+
+    // Identity reads an accented letter written as one code point or as two as the same user, so they share one back-off.
+    [Fact]
+    public async Task SpellingsOfOneNameShareItsBackOff()
+    {
+        const string Composed = "andr\u00e9";
+        const string Decomposed = "ANDRE\u0301";
+        await using Rig rig = await StartAsync(
+            ("FileTransfer:limits:maxLoginFailuresPerUser", "2"),
+            ("FileTransfer:limits:loginBackoff", "00:00:30"),
+            ("FileTransfer:limits:maxUserLoginBackoff", "00:00:30"));
+        await CreateAsync(rig, Composed);
+        await PutAsync(rig, Composed, "wrong");
+        await PutAsync(rig, Composed, "wrong");
+        Assert.Equal(HttpStatusCode.TooManyRequests, await PutAsync(rig, Decomposed, Password));
     }
 
     [Theory]

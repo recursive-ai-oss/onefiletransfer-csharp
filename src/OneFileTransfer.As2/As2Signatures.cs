@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using RecursiveAI.OneCrypto;
 
 namespace RecursiveAI.OneFileTransfer.As2;
@@ -25,8 +26,8 @@ internal static class As2Signatures
     private const int MaxSignatureBytes = 1024 * 1024;
 
     /// <summary>Splits and checks a multipart/signed entity (RFC 1847 §2.1).</summary>
-    /// <returns>The signed part, its integrity check, and why it is refused if it is.</returns>
-    public static async Task<(MimeEntity Signed, MessageIntegrityCheck Mic, Refusal? Refusal)> VerifyDetachedAsync(
+    /// <returns>The signed part, its integrity check, why it is refused if it is, and what its signatures cover.</returns>
+    public static async Task<(MimeEntity Signed, MessageIntegrityCheck Mic, Refusal? Refusal, IReadOnlyList<string> CoveredDigests)> VerifyDetachedAsync(
         MimeEntity entity, As2Partner partner, Spools spools, CancellationToken cancellationToken)
     {
         As2Settings settings = spools.Settings;
@@ -47,8 +48,36 @@ internal static class As2Signatures
             As2DigestAlgorithm digest = DigestOf(signedData.Signers);
             var mic = new MessageIntegrityCheck(digest, await As2Algorithms.HashAsync(digest, parts[0].Whole(), cancellationToken).ConfigureAwait(false));
             SignedDataReport report = await signedData.VerifyAsync(parts[0].Whole(), Options(partner), cancellationToken).ConfigureAwait(false);
-            return (parts[0], mic, Judge(report, partner, settings));
+            Refusal? refusal = Judge(report, partner, settings);
+            IReadOnlyList<string> covered = refusal is null
+                ? await CoveredDigestsAsync(signedData.Signers, parts[0].Whole(), cancellationToken).ConfigureAwait(false)
+                : [];
+            return (parts[0], mic, refusal, covered);
         }
+    }
+
+    /// <summary>
+    /// A digest of the octets each signature covers (RFC 5652 §5.4): the signed attributes, else the content. The signature
+    /// value would not do: an ECDSA signature has a second form that anyone can derive and that verifies as well.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> CoveredDigestsAsync(
+        IEnumerable<SignerInfo> signers, Stream content, CancellationToken cancellationToken)
+    {
+        var digests = new List<string>(1);
+        string? ofContent = null;
+        foreach (SignerInfo signer in signers)
+        {
+            string digest = signer.SignedAttributesToVerify() is { } attributes
+                ? Convert.ToHexStringLower(SHA256.HashData(attributes))
+                : ofContent ??= Convert.ToHexStringLower(
+                    await As2Algorithms.HashAsync(As2DigestAlgorithm.Sha256, content, cancellationToken).ConfigureAwait(false));
+            if (!digests.Contains(digest))
+            {
+                digests.Add(digest);
+            }
+        }
+
+        return digests;
     }
 
     public static SignedDataVerifyOptions Options(As2Partner partner) =>

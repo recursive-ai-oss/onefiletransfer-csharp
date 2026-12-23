@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <!-- As a web application usually runs: Identity then reads the two Unicode spellings of an accented name as one. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
     <OutputType>Exe</OutputType>
     <AssemblyName>$(LibName).AspNetCore.Tests</AssemblyName>
     <RootNamespace>$(LibName).AspNetCore.Tests</RootNamespace>

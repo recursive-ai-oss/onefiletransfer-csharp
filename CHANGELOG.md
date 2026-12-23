@@ -4,6 +4,17 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ## [Unreleased]
 
+### Changed
+
+- AS2: a signed message whose content was already accepted from that partner is not delivered again, whatever its Message-ID; the receipt says `duplicate-document`. `IAs2Store` keeps what is needed: implementations add `HasReceivedSignedAsync` and take the signature digests in `AddReceivedAsync`.
+- AS2: until a signature has verified, a message may be decompressed to at most 100 times its size or 16 MiB, whichever is more (`As2Limits`), and repeated refusals meet back-off. A message without the encryption its profile requires is refused before it is opened.
+- S3: GET and HEAD of objects are sandboxed (`Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff`) so that stored pages do not run in the server's origin; `SandboxObjects` turns it off.
+- Login back-off counts spellings of a user name that differ in letter case or Unicode composition as one name.
+
+### Fixed
+
+- S3: ListMultipartUploads and ListParts answer with the documented fields, and ListMultipartUploads groups by `Delimiter`. Some clients uploaded nothing while another upload was pending in the bucket.
+
 ### Added
 
 - A resumed FTP or SFTP download starts again if the remote file's size or modification time changed since the partial copy was begun; with no record of them a small partial copy is fetched again, and a larger one is carried on with `ContentNotCompared` set.

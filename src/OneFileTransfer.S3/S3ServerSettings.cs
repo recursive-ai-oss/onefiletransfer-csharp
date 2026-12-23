@@ -54,6 +54,14 @@ public sealed record S3ServerSettings
     /// </summary>
     public int ContentTagCacheEntries { get; init; } = 65_536;
 
+    /// <summary>
+    /// Whether GET and HEAD answers carry <c>Content-Security-Policy: sandbox</c> and <c>X-Content-Type-Options: nosniff</c>,
+    /// so that a browser does not run a stored page as a page of this server's origin; true by default. Turn it off only to
+    /// serve pages on purpose from a host name that holds nothing else: with it off, whoever can store an object can run script
+    /// as whoever opens a link to it, against anything else served from the same origin.
+    /// </summary>
+    public bool SandboxObjects { get; init; } = true;
+
     /// <summary>The clock used to check request times.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
