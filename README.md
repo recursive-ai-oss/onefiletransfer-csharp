@@ -1,5 +1,7 @@
 # OneFileTransfer for .NET
 
+Under development. Nothing is published yet, and the API can still change.
+
 **Host SFTP, FTPS, WebDAV, AS2 and S3-compatible file servers inside a .NET application, or connect to them as a client.** Files go to local disk, Amazon S3, Azure Blob Storage, Google Cloud Storage or your own code, each user stays in their own folder, and your code is called for every finished upload.
 
 ```csharp
