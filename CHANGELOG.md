@@ -17,6 +17,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- The FTP client no longer loses its TLS session to other connections to the same host name in the process, and a transfer a server refuses for lack of session resumption (425, 522) is repeated after a new login where that is safe.
 - A resumed FTP or SFTP download starts again if the remote file's size or modification time changed since the partial copy was begun; with no record of them a small partial copy is fetched again, and a larger one is carried on with `ContentNotCompared` set.
 - After an upload over a file is refused (quota, size limit, pre-commit hook), a client that resumes it can no longer add the new file's end to the old one; setting an old modification time after a later whole upload no longer keeps such a refusal alive.
 - The SFTP client reuses its packet buffers, so large transfers allocate far less.
