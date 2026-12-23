@@ -190,6 +190,13 @@ a user who may write, even where an older file is still in place; that is what a
 and downloads show only committed files. A client resumes by opening without truncation and writing from the reported
 length; closing then commits.
 
+So a listing and `STAT` differ for such a file, and have to. With the committed size from `STAT`, a client could not
+resume over an existing file. With the suspended length in listings, a client that stops reading at the listed size would
+cut downloads short without noticing: Cyberduck's `duck` 9.7.0 does that with the size it is given, and with such
+listings a folder download of ours ended with part of the committed file and exit status 0. What remains is that `duck`
+downloading that one file by name, which asks `STAT`, gets only that many bytes of it, as a user who may write and has a
+kept upload there. OpenSSH `get` and `get -r` (10.2p1) read the whole committed file.
+
 While an upload is suspended, a write that appends from another position than its length is refused. A write that does
 not append, from any other position but the start, never fills what comes
 before it from the older file: a position short of the suspended length is refused, and one beyond it (the older file's
