@@ -126,6 +126,8 @@ internal sealed class KestrelExchange : HttpExchange, IDisposable
 
     public override CancellationToken Aborted => _context.RequestAborted;
 
+    internal override void Drop() => _context.Abort();
+
     /// <summary>The failure of the request body, if reading it failed.</summary>
     public TransferProtocolException? BodyFailure => _requestBody.Failure;
 

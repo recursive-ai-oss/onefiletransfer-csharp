@@ -21,6 +21,13 @@ public sealed partial class TransferSession : IAsyncDisposable
     private readonly HashSet<IAsyncDisposable> _transfers = [];
     private bool _disposed;
 
+    // Never disposed: the token may be asked for at any time, and there is no timer to release.
+    private readonly CancellationTokenSource _ending = new();
+    private bool _ended;
+    private int _publishing;
+    private TaskCompletionSource? _published;
+    private CancellationTokenRegistration _drop;
+
     internal TransferSession(TransferHost host, User user, TransferConnection connection)
     {
         Host = host;
@@ -34,6 +41,13 @@ public sealed partial class TransferSession : IAsyncDisposable
 
     /// <summary>The connection.</summary>
     public TransferConnection Connection { get; }
+
+    /// <summary>
+    /// Cancelled when <see cref="TransferHost.EndSessionsAsync"/> ends this session. From then on every operation on it
+    /// throws <see cref="PermissionDeniedException"/> and nothing more is published; a front end should drop the peer's
+    /// connection, as the protocol servers of this library do, and still dispose the session.
+    /// </summary>
+    public CancellationToken Ended => _ending.Token;
 
     /// <summary>True when <see cref="ResumeUploadAsync"/> and <see cref="FileUpload.SuspendAsync"/> can work.</summary>
     public bool SupportsResume => User.Store is IResumableFileStore;
@@ -492,6 +506,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                     published = @from with { Path = destination };
                 }
 
+                using Publication publication = BeginPublishing();
                 await StoreAsync(
                     () => Store.MoveAsync(StorePath(source), StorePath(destination), overwrite && CanOverwrite, cancellationToken),
                     AuditAction.Rename,
@@ -595,6 +610,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                     VirtualPath target = destination.Combine(entry.Path.RelativeTo(source));
                     if (!entry.IsDirectory)
                     {
+                        using Publication publication = BeginPublishing();
                         await StoreAsync(
                             () => Store.CopyFileAsync(StorePath(entry.Path), StorePath(target), overwrite && CanOverwrite, cancellationToken),
                             AuditAction.Copy,
@@ -670,6 +686,7 @@ public sealed partial class TransferSession : IAsyncDisposable
 
                 if (replaceProperties is null)
                 {
+                    using Publication publication = BeginPublishing();
                     await StoreAsync(
                         () => Store.CopyFileAsync(StorePath(source), StorePath(destination), overwrite && CanOverwrite, cancellationToken),
                         AuditAction.Copy,
@@ -723,12 +740,94 @@ public sealed partial class TransferSession : IAsyncDisposable
             open = [.. _transfers];
         }
 
+        // Waits for a drop that is running, so that none comes after whatever it would drop has moved on to other work.
+        await _drop.DisposeAsync().ConfigureAwait(false);
+
         foreach (IAsyncDisposable transfer in open)
         {
             await transfer.DisposeAsync().ConfigureAwait(false);
         }
 
-        Host.CloseSession(User);
+        Host.CloseSession(this);
+    }
+
+    internal void CutOffWhenEnded()
+    {
+        if (Connection.Drop is { } drop)
+        {
+            _drop = Ended.Register(drop);
+        }
+    }
+
+    // Completes when the session stores nothing any more.
+    internal Task EndAsync()
+    {
+        Task published = Task.CompletedTask;
+        lock (_lock)
+        {
+            _ended = true;
+            if (_publishing > 0)
+            {
+                _published ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                published = _published.Task;
+            }
+        }
+
+        return Task.WhenAll(CancelAsync(), published);
+
+        async Task CancelAsync()
+        {
+            try
+            {
+                await _ending.CancelAsync().ConfigureAwait(false);
+            }
+            catch (AggregateException e)
+            {
+                Host.ReportHandlerError(e);
+            }
+        }
+    }
+
+    internal bool IsEnded => Volatile.Read(ref _ended);
+
+    internal void ThrowIfEnded()
+    {
+        if (IsEnded)
+        {
+            throw Ending();
+        }
+    }
+
+    private static PermissionDeniedException Ending() => new("The session has been ended.");
+
+    // Held around every call that makes something a user's: ending the session refuses new ones and waits for these.
+    private Publication BeginPublishing()
+    {
+        lock (_lock)
+        {
+            if (_ended)
+            {
+                throw Ending();
+            }
+
+            _publishing++;
+        }
+
+        return new Publication(this);
+    }
+
+    private readonly struct Publication(TransferSession session) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (session._lock)
+            {
+                if (--session._publishing == 0)
+                {
+                    session._published?.TrySetResult();
+                }
+            }
+        }
     }
 
     internal VirtualPath StorePath(VirtualPath path) => User.Root.Combine(path);
@@ -858,6 +957,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                 }
 
                 // Not cancellable: once started, whether it happened must be known.
+                using Publication publication = BeginPublishing();
                 committed = await StoreCallAsync(() => upload.CommitAsync(CancellationToken.None), AuditAction.Upload, path).ConfigureAwait(false);
                 return length - old;
             },
@@ -1215,6 +1315,7 @@ public sealed partial class TransferSession : IAsyncDisposable
     private void Demand(Permissions required, AuditAction action, VirtualPath path)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        ThrowIfEnded();
         if ((User.Permissions & required) != required)
         {
             Deny(action, path);
@@ -1224,6 +1325,7 @@ public sealed partial class TransferSession : IAsyncDisposable
     private void DemandAny(Permissions any, AuditAction action, VirtualPath path)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        ThrowIfEnded();
         if ((User.Permissions & any) == 0)
         {
             Deny(action, path);

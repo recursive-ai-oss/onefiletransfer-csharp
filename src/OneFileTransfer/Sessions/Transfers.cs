@@ -98,6 +98,13 @@ public sealed class FileUpload : IAsyncDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Interrupted, not discarded: the front end may still keep what arrived, as after a lost connection.
+            if (_session.IsEnded)
+            {
+                Interrupt();
+                _session.ThrowIfEnded();
+            }
+
             await WriteCoreAsync(data, cancellationToken).ConfigureAwait(false);
             _received += data.Length;
         }
@@ -192,6 +199,12 @@ public sealed class FileUpload : IAsyncDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_session.IsEnded)
+            {
+                Interrupt();
+                _session.ThrowIfEnded();
+            }
+
             await RequireWholeAsync().ConfigureAwait(false);
             FileEntry entry;
             try
@@ -453,7 +466,7 @@ public sealed class FileDownload : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _ended) != 0, this);
         Stream content = await OpenContentAsync(range, cancellationToken).ConfigureAwait(false);
         _sent.Opened(range.Offset);
-        return new CountingStream(content, this, range.Offset);
+        return new CountingStream(_session, content, this, range.Offset);
     }
 
     /// <summary>
@@ -464,7 +477,7 @@ public sealed class FileDownload : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _ended) != 0, this);
         Stream content = await OpenContentAsync(range, cancellationToken).ConfigureAwait(false);
-        return new CountingStream(content, null, range.Offset);
+        return new CountingStream(_session, content, null, range.Offset);
     }
 
     private ValueTask<Stream> OpenContentAsync(ByteRange range, CancellationToken cancellationToken) => _session.StoreCallAsync(
@@ -500,7 +513,7 @@ public sealed class FileDownload : IAsyncDisposable
         return default;
     }
 
-    private sealed class CountingStream(Stream inner, FileDownload? download, long offset) : Stream
+    private sealed class CountingStream(TransferSession session, Stream inner, FileDownload? download, long offset) : Stream
     {
         // Where in the file the next read starts.
         private long _at = offset;
@@ -528,6 +541,7 @@ public sealed class FileDownload : IAsyncDisposable
 
         public override int Read(Span<byte> buffer)
         {
+            session.ThrowIfEnded();
             try
             {
                 return Count(inner.Read(buffer));
@@ -543,6 +557,7 @@ public sealed class FileDownload : IAsyncDisposable
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            session.ThrowIfEnded();
             try
             {
                 return Count(await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false));

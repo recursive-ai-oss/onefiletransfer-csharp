@@ -40,6 +40,7 @@ internal static partial class FileTransferLog
             AuditAction.Connect => (1009, "Connect"),
             AuditAction.Handler => (1010, "Handler"),
             AuditAction.Handshake => (1011, "Handshake"),
+            AuditAction.EndSession => (1012, "EndSession"),
             _ => (1099, "Other"),
         };
         logger.Log(level, new EventId(id, name), new AuditState(name, audit), null, static (state, _) => state.ToString());

@@ -31,8 +31,10 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
     private readonly IPAddress _peerAddress;
     private readonly CancellationToken _stopping;
 
-    // Cancelled when the server cuts everything off.
+    // Cancelled when the server cuts everything off, or the application ends this user's sessions.
+    private readonly CancellationTokenSource _cut;
     private readonly CancellationToken _abort;
+    private CancellationTokenRegistration _ended;
 
     // Bounds what the connection is waiting for: the time to log in before login, the server stopping always.
     private readonly CancellationTokenSource _waiting;
@@ -68,8 +70,9 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
         _peerAddress = FtpWire.Unmap(_remote.Address);
         _localAddress = FtpWire.Unmap(((IPEndPoint)socket.LocalEndPoint!).Address);
         _stopping = stopping;
-        _abort = abort;
-        _waiting = CancellationTokenSource.CreateLinkedTokenSource(stopping, abort);
+        _cut = CancellationTokenSource.CreateLinkedTokenSource(abort);
+        _abort = _cut.Token;
+        _waiting = CancellationTokenSource.CreateLinkedTokenSource(stopping, _abort);
         _transport = new EndTrackingStream(new NetworkStream(socket, ownsSocket: false));
         _control = _transport;
         _reader = new CommandReader(_control, _host.Limits.MaxCommandBytes);
@@ -119,7 +122,10 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
                 }
                 catch (Exception e) when (e is TimeoutException or OperationCanceledException)
                 {
-                    await ReplyAsync(421, _stopping.IsCancellationRequested || _abort.IsCancellationRequested ? "The server is shutting down." : "Timed out.").ConfigureAwait(false);
+                    string why = _session is { Ended.IsCancellationRequested: true } ? "The session has been ended."
+                        : _stopping.IsCancellationRequested || _abort.IsCancellationRequested ? "The server is shutting down."
+                        : "Timed out.";
+                    await ReplyAsync(421, why).ConfigureAwait(false);
                     break;
                 }
 
@@ -183,6 +189,8 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // Waits for a cut that is running, before what it cancels is disposed.
+        await _ended.DisposeAsync().ConfigureAwait(false);
         _data?.Dispose();
         if (_session is not null)
         {
@@ -196,6 +204,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
 
         await _transport.DisposeAsync().ConfigureAwait(false);
         _waiting.Dispose();
+        _cut.Dispose();
     }
 
     private async Task CloseAsync()
@@ -448,6 +457,8 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
             return;
         }
 
+        // As when the server cuts it off: whatever the connection is doing stops.
+        _ended = _session.Ended.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), _cut);
         _waiting.CancelAfter(Timeout.InfiniteTimeSpan);
         await ReplyAsync(230, "Logged in.").ConfigureAwait(false);
     }

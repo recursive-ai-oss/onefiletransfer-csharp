@@ -25,6 +25,26 @@ Rename needs Write and Delete. Copy needs Read and Write, plus CreateDirectory f
 
 Nothing is reachable without an authentication provider. A provider receives a password, an SSH public key whose possession the protocol has already verified, or a TLS client certificate, and returns a user or nothing. Schemes that sign requests (SigV4) look up an access key, which returns the secret and the user; the protocol verifies the signature and reports the verdict. An access-key login that ends without a verdict counts as a failure. The built-in providers, password hashes, keys, certificates and file formats are in [Users, passwords, keys and certificates](users-and-passwords.md).
 
+## Ending a user's sessions
+
+A session keeps the `User` it logged in with: removing the user or changing their rights does not touch a connection that
+is already open. After changing the provider, call `TransferHost.EndSessionsAsync(userName)`. It ends every session of
+that user name on every server that shares the host, so a server that is to be reached this way is started on a host of
+your own (`Start`) or through ASP.NET Core; the one-line `Listen` servers keep their host to themselves. The library's
+providers do not call it, not even when the password file is read again: they are not tied to a host, and do not work out
+which users changed.
+
+- Each session refuses further operations, and its `Ended` token is cancelled. The protocol servers then drop the
+  connection that carries it: FTP (421 when no transfer is running), the whole SSH connection for SFTP, and the HTTP
+  connection of a running WebDAV, S3 or AS2 request. A front end of your own should watch `Ended`.
+- Transfers in progress stop as when a connection is lost. Nothing half-written is published; a partial upload is kept or
+  discarded as after a lost connection. When the call returns, those sessions publish nothing more: it waits for a commit,
+  rename or copy that was already being stored.
+- A login checked before the call and not yet finished opens no session, and a remembered HTTP login is checked again.
+- Nothing stops the user logging in again. A client that retries does so, with what the provider says then.
+- Kept uploads, pending multipart uploads and WebDAV locks stay until they expire or are removed.
+- Each ended session is audited as `EndSession`; a call that finds none is audited too.
+
 ## Storage targets
 
 A target is a tree of files. Paths given to it are relative to its own root, already normalised and checked. A user's root is a directory inside a target, usually produced by a template such as `{user}`. A template accepts only a user name that is a single safe path name. Targets given without a template default to one directory per user on a server; sharing one root has to be asked for.

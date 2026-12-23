@@ -93,6 +93,12 @@ internal sealed class Http1Exchange : HttpExchange, IDisposable
 
     public override CancellationToken Aborted => _connection.Aborted;
 
+    internal override void Drop()
+    {
+        _connection.Fail();
+        _connection.Abort();
+    }
+
     public TransferProtocolException? BodyFailure => _requestBody.Failure;
 
     public bool HasWholeRequest => _requestBody.IsComplete;

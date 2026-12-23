@@ -6,6 +6,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Changed
 
+- FTP: after `SIZE` reported a kept partial upload, a download that follows a transfer or a listing gets the committed file instead of 450.
+- WebDAV: listing a large collection stays quick when thousands of locks are held.
+- WebDAV: `DELETE` by a user who may not read or list removes a file they hold a lock on, instead of only the lock.
 - AS2: a signed message whose content was already accepted from that partner is not delivered again, whatever its Message-ID; the receipt says `duplicate-document`. `IAs2Store` keeps what is needed: implementations add `HasReceivedSignedAsync` and take the signature digests in `AddReceivedAsync`.
 - AS2: until a signature has verified, a message may be decompressed to at most 100 times its size or 16 MiB, whichever is more (`As2Limits`), and repeated refusals meet back-off. A message without the encryption its profile requires is refused before it is opened.
 - S3: GET and HEAD of objects are sandboxed (`Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff`) so that stored pages do not run in the server's origin; `SandboxObjects` turns it off.
@@ -21,6 +24,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- `TransferHost.EndSessionsAsync` ends a user's open sessions on every server that shares the host, with the transfers in them; `TransferSession.Ended` and the `EndSession` audit action go with it.
 - `TransferResult.LengthNotConfirmed` marks an FTP download from a server that gives no size, where nothing shows that the file arrived whole.
 - The local storage target checks a file opened for writing on Windows and macOS as it does one opened for reading, and writes its own small records without following what is at their names.
 - A cloud storage listing that stops moving on fails with a storage error instead of being followed without end.
