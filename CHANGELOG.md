@@ -13,6 +13,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- S3: on the local disk target, a multipart upload completed after a server restart can be checked against a checksum of the whole object, and ListParts still reports the parts' checksums.
+- S3: a request whose head cannot be read, such as one with unencoded non-ASCII bytes in the request line, gets 400 with an S3 error document instead of an empty reply (not behind ASP.NET Core, where Kestrel refuses it).
 - AS2: messages sent at once no longer get more signature checks than back-off allows; they wait their turn.
 - AS2: a `filename*` that is not UTF-8 is refused as a bad name instead of being kept as written.
 - SFTP: connections that have not logged in no longer make the server drop other people's new connections at random; the limits in `TransferLimits` are the ones that apply.
