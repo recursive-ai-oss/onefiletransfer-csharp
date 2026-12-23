@@ -104,7 +104,7 @@ public sealed class LocalWriteWalkTests : IDisposable
     [Fact]
     public async Task ALinkPutInPlaceOfAnUploadIsNotPublished()
     {
-        NeedsLinks();
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows does not let go of the name of an open file; see the next test");
         string other = Path.Join(_outside, "other");
         await File.WriteAllTextAsync(other, "theirs");
         await using IFileUpload upload = await _store.BeginWriteAsync(P("/d/f"), new FileWriteOptions());
@@ -117,6 +117,21 @@ public sealed class LocalWriteWalkTests : IDisposable
 
         Assert.False(Path.Exists(Path.Join(_root, "d", "f")));
         Assert.Equal("theirs", await File.ReadAllTextAsync(other));
+    }
+
+    [Fact]
+    public async Task OnWindowsAnUploadInProgressCannotBeSwapped()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "elsewhere an open file can be replaced; see the test before");
+        await using IFileUpload upload = await _store.BeginWriteAsync(P("/d/f"), new FileWriteOptions());
+        await upload.WriteAsync("mine"u8.ToArray());
+        string temporary = Assert.Single(Directory.GetFiles(Path.Join(_root, "d")));
+
+        Assert.Throws<IOException>(() => File.Delete(temporary));
+        Assert.Throws<IOException>(() => File.Move(temporary, Path.Join(_outside, "aside")));
+        await upload.CommitAsync();
+
+        Assert.Equal("mine", await File.ReadAllTextAsync(Path.Join(_root, "d", "f")));
     }
 
     [Fact]
