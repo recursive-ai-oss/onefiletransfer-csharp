@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -853,12 +854,24 @@ internal sealed partial class FtpServerConnection
         {
             VirtualPath path = session.Resolve(_directory, verb == "MLSD" ? argument : StripListOptions(argument));
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            string Format(FileEntry entry) => verb switch
+            void Format(StringBuilder text, FileEntry entry)
             {
-                "NLST" => entry.Name,
-                "LIST" => ListingFormat.List(entry, entry.Name, now),
-                _ => ListingFormat.Machine(entry, entry.Name, _facts, session.User.Permissions),
-            };
+                ReadOnlySpan<char> name = entry.Path.Value.AsSpan(entry.Path.Value.LastIndexOf('/') + 1);
+                switch (verb)
+                {
+                    case "NLST":
+                        text.Append(name);
+                        break;
+                    case "LIST":
+                        ListingFormat.AppendList(text, entry, name, now);
+                        break;
+                    default:
+                        ListingFormat.AppendMachine(text, entry, name, _facts, session.User.Permissions);
+                        break;
+                }
+
+                text.Append("\r\n");
+            }
 
             // The first entry is fetched before replying, so that a missing or forbidden directory gets 550 and no data connection.
             IAsyncEnumerator<FileEntry>? entries = session.EnumerateAsync(path, recursive: false, _abort).GetAsyncEnumerator(_abort);
@@ -902,12 +915,11 @@ internal sealed partial class FtpServerConnection
                             entry = Kept(entry.Path, length);
                         }
 
-                        text.Append(Format(entry)).Append("\r\n");
+                        Format(text, entry);
                         entry = entries is not null && await entries.MoveNextAsync().ConfigureAwait(false) ? entries.Current : null;
                         if (text.Length >= TransferBufferBytes)
                         {
-                            await data.WriteAsync(Encoding.UTF8.GetBytes(text.ToString())).ConfigureAwait(false);
-                            text.Clear();
+                            await WriteTextAsync(data, text).ConfigureAwait(false);
                         }
                     }
 
@@ -916,13 +928,13 @@ internal sealed partial class FtpServerConnection
                     {
                         if (!shown.Contains(name))
                         {
-                            text.Append(Format(Kept(path.Append(name), length))).Append("\r\n");
+                            Format(text, Kept(path.Append(name), length));
                         }
                     }
 
                     if (text.Length > 0)
                     {
-                        await data.WriteAsync(Encoding.UTF8.GetBytes(text.ToString())).ConfigureAwait(false);
+                        await WriteTextAsync(data, text).ConfigureAwait(false);
                     }
                 }).ConfigureAwait(false);
             }
@@ -933,6 +945,26 @@ internal sealed partial class FtpServerConnection
                     await entries.DisposeAsync().ConfigureAwait(false);
                 }
             }
+        }
+    }
+
+    // Sends what a listing has so far, as UTF-8, and empties it. The buffers are borrowed, so that a long listing does not
+    // make a string and an array of each stretch of it.
+    private static async Task WriteTextAsync(DataConnection data, StringBuilder text)
+    {
+        char[] characters = ArrayPool<char>.Shared.Rent(text.Length);
+        byte[] bytes = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
+        try
+        {
+            text.CopyTo(0, characters, 0, text.Length);
+            int count = Encoding.UTF8.GetBytes(characters.AsSpan(0, text.Length), bytes);
+            text.Clear();
+            await data.WriteAsync(bytes.AsMemory(0, count)).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(characters);
+            ArrayPool<byte>.Shared.Return(bytes);
         }
     }
 }

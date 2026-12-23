@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using System.Linq;
 
 namespace RecursiveAI.OneFileTransfer.Stores;
@@ -6,6 +7,10 @@ namespace RecursiveAI.OneFileTransfer.Stores;
 // costs one read and not one per page. A continuation token is the last key returned, plus a number that finds the kept
 // names. The token alone is enough: when the names are gone the directory is read again from that key on. Nothing in a
 // token is ever used as a path.
+//
+// Reading a directory takes only each name and whether it is a directory, which most file systems say without the entry
+// itself being looked at. What an entry is (a link or not, its kind, size and time) is looked up once, when it goes into a
+// page, however long ago its name was read: so what has gone, become a link or changed kind since is left out.
 public sealed partial class LocalFileStore
 {
     // The most names kept from one directory. A larger one is read once for each such stretch of it.
@@ -60,7 +65,7 @@ public sealed partial class LocalFileStore
             }
 
             var page = new PageBuilder(request, listing, cancellationToken);
-            Collect(at.FullPath, prefix, after, page);
+            Collect(at.FullPath, directory, prefix, after, page);
 
             // A directory swapped for a link while it was being read must not be reported.
             if (Locate(directory).Found != Found.Directory)
@@ -73,13 +78,14 @@ public sealed partial class LocalFileStore
             if (page.Found.Count > request.PageSize)
             {
                 page.Found.RemoveAt(page.Found.Count - 1);
-                last = page.Found[^1].Key;
+                FileEntry final = page.Found[^1];
+                last = final.IsDirectory ? final.Path.Value[1..] + "/" : final.Path.Value[1..];
                 token = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{last}:{listing}");
             }
 
             Forget(listing, last);
 
-            return new ListPage([.. page.Found.Select(item => item.Entry)], token);
+            return new ListPage(page.Found, token);
         }, cancellationToken);
     }
 
@@ -98,22 +104,21 @@ public sealed partial class LocalFileStore
     }
 
     // Adds, in key order, what follows "after" (relative to this directory), up to one more than a page.
-    private void Collect(string directory, string prefix, string? after, PageBuilder page)
+    private void Collect(string directory, VirtualPath parent, string prefix, string? after, PageBuilder page)
     {
         foreach (string name in NamesAfter(directory, prefix, after, page))
         {
             bool isDirectory = name.EndsWith('/');
-            string key = prefix + name;
-            if (!VirtualPath.TryParseRelative(key, out VirtualPath path))
+            string bare = isDirectory ? name[..^1] : name;
+            if (!parent.TryAppend(bare, out VirtualPath path))
             {
                 continue;
             }
 
-            string fullPath = Path.Join(directory, isDirectory ? name.AsSpan(0, name.Length - 1) : name);
+            string fullPath = Path.Join(directory, bare);
             try
             {
-                // The name may be from an earlier page's read, so what it is now is looked up again, once: the entry is made
-                // from the same answer. A name that has gone has every attribute set, the link one among them.
+                // The one look at the entry itself. A name that has gone has every attribute set, the link one among them.
                 FileSystemInfo info = isDirectory ? new DirectoryInfo(fullPath) : new FileInfo(fullPath);
                 if (IsLink(info) || ((info.Attributes & FileAttributes.Directory) != 0) != isDirectory)
                 {
@@ -123,12 +128,12 @@ public sealed partial class LocalFileStore
                 bool isNew = after is null || ObjectFileStore.KeyOrder.Compare(name, after) > 0;
                 if (isNew)
                 {
-                    page.Found.Add((key, Entry(path, info)));
+                    page.Found.Add(Entry(path, info));
                 }
 
                 if (isDirectory && page.Request.Recursive && page.Found.Count <= page.Request.PageSize)
                 {
-                    Collect(fullPath, key, isNew || after!.Length == name.Length ? null : after[name.Length..], page);
+                    Collect(fullPath, path, prefix + name, isNew || after!.Length == name.Length ? null : after[name.Length..], page);
                 }
             }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
@@ -200,26 +205,29 @@ public sealed partial class LocalFileStore
         List<string> names = [];
         string? bound = null;
         bool complete = true;
-        foreach (FileSystemInfo info in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", AllEntries))
+        var entries = new FileSystemEnumerable<(string Name, bool IsDirectory)>(
+            directory, static (ref FileSystemEntry entry) => (entry.FileName.ToString(), entry.IsDirectory), AllEntries);
+        foreach ((string found, bool isDirectory) in entries)
         {
             page.CancellationToken.ThrowIfCancellationRequested();
-            if (IsLink(info))
+            if (found.StartsWith(Reserved, StringComparison.OrdinalIgnoreCase))
+            {
+                string fullPath = Path.Join(directory, found);
+                FileSystemInfo reserved = isDirectory ? new DirectoryInfo(fullPath) : new FileInfo(fullPath);
+                if (!IsLink(reserved))
+                {
+                    CleanUp(reserved);
+                }
+
+                continue;
+            }
+
+            if (!VirtualPath.IsValidName(found) || !IsUsableName(found))
             {
                 continue;
             }
 
-            if (info.Name.StartsWith(Reserved, StringComparison.OrdinalIgnoreCase))
-            {
-                CleanUp(info);
-                continue;
-            }
-
-            if (!VirtualPath.IsValidName(info.Name) || !IsUsableName(info.Name))
-            {
-                continue;
-            }
-
-            string name = info is DirectoryInfo ? info.Name + "/" : info.Name;
+            string name = isDirectory ? found + "/" : found;
             if (!Follows(name, after, page.Request.Recursive) || (past is not null && ObjectFileStore.KeyOrder.Compare(name, past) <= 0) || (bound is not null && ObjectFileStore.KeyOrder.Compare(name, bound) > 0))
             {
                 continue;
@@ -340,6 +348,6 @@ public sealed partial class LocalFileStore
 
         public CancellationToken CancellationToken { get; } = cancellationToken;
 
-        public List<(string Key, FileEntry Entry)> Found { get; } = [];
+        public List<FileEntry> Found { get; } = [];
     }
 }

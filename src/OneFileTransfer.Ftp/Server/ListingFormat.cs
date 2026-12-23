@@ -24,17 +24,40 @@ internal static class ListingFormat
     /// </summary>
     public static string List(FileEntry entry, string name, DateTimeOffset now)
     {
+        var line = new StringBuilder();
+        AppendList(line, entry, name, now);
+        return line.ToString();
+    }
+
+    /// <summary>The line of <see cref="List"/>, added to what a listing has so far.</summary>
+    public static void AppendList(StringBuilder line, FileEntry entry, ReadOnlySpan<char> name, DateTimeOffset now)
+    {
         DateTimeOffset time = (entry.LastModified ?? DateTimeOffset.UnixEpoch).ToUniversalTime();
         bool recent = time > now.AddMonths(-6) && time <= now.AddDays(1);
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{(entry.IsDirectory ? "drwxr-xr-x" : "-rw-r--r--")} 1 ftp ftp {entry.Length,13} {time:MMM dd} {time.ToString(recent ? "HH:mm" : " yyyy", CultureInfo.InvariantCulture)} {name}");
+        line.Append(CultureInfo.InvariantCulture, $"{(entry.IsDirectory ? "drwxr-xr-x" : "-rw-r--r--")} 1 ftp ftp {entry.Length,13} {time:MMM dd} ");
+        if (recent)
+        {
+            line.Append(CultureInfo.InvariantCulture, $"{time:HH:mm} ");
+        }
+        else
+        {
+            line.Append(CultureInfo.InvariantCulture, $" {time:yyyy} ");
+        }
+
+        line.Append(name);
     }
 
     /// <summary>The <c>facts SP name</c> form of RFC 3659 section 7.</summary>
     public static string Machine(FileEntry entry, string name, MlsdFacts facts, Permissions permissions)
     {
         var line = new StringBuilder();
+        AppendMachine(line, entry, name, facts, permissions);
+        return line.ToString();
+    }
+
+    /// <summary>The line of <see cref="Machine"/>, added to what a listing has so far.</summary>
+    public static void AppendMachine(StringBuilder line, FileEntry entry, ReadOnlySpan<char> name, MlsdFacts facts, Permissions permissions)
+    {
         if (facts.HasFlag(MlsdFacts.Type))
         {
             line.Append(entry.IsDirectory ? "type=dir;" : "type=file;");
@@ -47,24 +70,26 @@ internal static class ListingFormat
 
         if (facts.HasFlag(MlsdFacts.Modify) && entry.LastModified is { } modified)
         {
-            line.Append(CultureInfo.InvariantCulture, $"modify={modified.ToUniversalTime().ToString(FtpWire.TimeFormat, CultureInfo.InvariantCulture)};");
+            // The format of FtpWire.TimeFormat, written here so that no string is made for it.
+            line.Append(CultureInfo.InvariantCulture, $"modify={modified.UtcDateTime:yyyyMMddHHmmss};");
         }
 
         if (facts.HasFlag(MlsdFacts.Perm))
         {
-            line.Append("perm=").Append(Perm(entry, permissions)).Append(';');
+            line.Append("perm=");
+            AppendPerm(line, entry, permissions);
+            line.Append(';');
         }
 
-        return line.Append(' ').Append(name).ToString();
+        line.Append(' ').Append(name);
     }
 
     // RFC 3659 section 7.5.5.
-    private static string Perm(FileEntry entry, Permissions permissions)
+    private static void AppendPerm(StringBuilder perm, FileEntry entry, Permissions permissions)
     {
         bool write = permissions.HasFlag(Permissions.Write);
         bool delete = permissions.HasFlag(Permissions.Delete);
         bool movable = write && delete && !entry.Path.IsRoot;
-        var perm = new StringBuilder(8);
         if (entry.IsDirectory)
         {
             _ = write ? perm.Append('c') : perm;
@@ -84,7 +109,5 @@ internal static class ListingFormat
             _ = permissions.HasFlag(Permissions.Read) ? perm.Append('r') : perm;
             _ = replace ? perm.Append('w') : perm;
         }
-
-        return perm.ToString();
     }
 }

@@ -576,6 +576,21 @@ public sealed partial class LocalFileStoreTests : IDisposable
         Assert.Equal("mine", await ReadAsync("/Long Directory Name/Long File Name.text"));
     }
 
+    // A name in another Unicode form, or in the other case outside ASCII, is another name wherever the file system would
+    // take it for the same one.
+    [Fact]
+    public async Task AnotherUnicodeFormOfANameReachesNothing()
+    {
+        await PutAsync("/d/caf\u00e9 menu", "mine");
+        foreach (string alias in (string[])["/d/cafe\u0301 menu", "/d/CAF\u00c9 MENU"])
+        {
+            Assert.Null(await _store.StatAsync(P(alias)));
+            await Assert.ThrowsAsync<PathNotFoundException>(async () => await _store.DeleteFileAsync(P(alias)));
+        }
+
+        Assert.Equal("mine", await ReadAsync("/d/caf\u00e9 menu"));
+    }
+
     [Fact]
     public async Task LongPathsWork()
     {
