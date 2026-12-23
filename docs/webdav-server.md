@@ -57,6 +57,8 @@ and then send the content. A client that fills an empty file without a lock is r
 
 ## Locks
 
+- A user who may write but neither read nor list is answered 201 to a `LOCK` on any name, taken or free, as to a `PUT`:
+  200 would say that a file is there.
 - Locks are held in memory by the handler, keyed by the storage target and the path in it, so users who share files share
   their locks. A restart forgets them: a client's next request with an old token gets 412 and it locks again.
 - **A lock binds WebDAV clients of the same handler only.** Another protocol, the application, or a second server over the

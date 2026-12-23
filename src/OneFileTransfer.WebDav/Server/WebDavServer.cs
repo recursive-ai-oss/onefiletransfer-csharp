@@ -15,6 +15,12 @@ public sealed class WebDavServer : IAsyncDisposable
 
     private WebDavServer(HttpServer http) => _http = http;
 
+    /// <summary>
+    /// The host this server logs users in on, its own when it was started with <c>Listen</c>. Use it to end a user's sessions
+    /// (<see cref="TransferHost.EndSessionsAsync"/>).
+    /// </summary>
+    public TransferHost Host => _http.Settings.Host;
+
     /// <summary>The address and port being listened on.</summary>
     public IPEndPoint LocalEndPoint => _http.LocalEndPoint;
 

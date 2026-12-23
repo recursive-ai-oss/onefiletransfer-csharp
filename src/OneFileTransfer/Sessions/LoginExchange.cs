@@ -61,6 +61,7 @@ public sealed class LoginExchange : IDisposable
     public async ValueTask<TransferSession> LoginAsync(Credential credential, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(credential);
+        long mark = _host.EndMark;
         (User? user, LoginThrottle.Attempt attempt) = await _host.FindUserAsync(credential, _connection, cancellationToken).ConfigureAwait(false);
         if (user is null)
         {
@@ -81,7 +82,7 @@ public sealed class LoginExchange : IDisposable
             _loggedIn = true;
         }
 
-        return await _host.OpenSessionAsync(user, _connection).ConfigureAwait(false);
+        return await _host.OpenSessionAsync(user, _connection, mark).ConfigureAwait(false);
     }
 
     /// <summary>

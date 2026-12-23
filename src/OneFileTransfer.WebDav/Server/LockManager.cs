@@ -53,6 +53,12 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<string, DavLock> _locks = new(StringComparer.Ordinal);
+
+    // The same locks by where they are taken: a listing asks about every member, among what may be thousands of locks.
+    private readonly Dictionary<IFileStore, Dictionary<VirtualPath, List<DavLock>>> _roots = new(ReferenceEqualityComparer.Instance);
+
+    // No lock expires before this, so there is nothing to purge until then.
+    private DateTimeOffset _nextExpiry = DateTimeOffset.MaxValue;
     private readonly HashSet<Change> _changes = [];
 
     /// <summary>
@@ -113,8 +119,19 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
                 throw new DavException(507);
             }
 
-            added.Expires = time.GetUtcNow() + added.Timeout;
+            Expire(added, added.Timeout);
             _locks.Add(added.Token, added);
+            if (!_roots.TryGetValue(added.Store, out Dictionary<VirtualPath, List<DavLock>>? roots))
+            {
+                _roots[added.Store] = roots = [];
+            }
+
+            if (!roots.TryGetValue(added.Root, out List<DavLock>? there))
+            {
+                roots[added.Root] = there = [];
+            }
+
+            there.Add(added);
         }
     }
 
@@ -124,7 +141,7 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
         lock (_lock)
         {
             Purge();
-            return [.. _locks.Values.Where(l => ReferenceEquals(l.Store, store) && l.Covers(path))];
+            return CoveringLocked(store, path);
         }
     }
 
@@ -145,7 +162,8 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
         lock (_lock)
         {
             Purge();
-            return _locks.Values.Any(l => l.Placeholder && l.Root == path && ReferenceEquals(l.Store, store));
+            return _roots.TryGetValue(store, out Dictionary<VirtualPath, List<DavLock>>? roots)
+                && roots.TryGetValue(path, out List<DavLock>? there) && there.Exists(l => l.Placeholder);
         }
     }
 
@@ -180,7 +198,7 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
                     && ReferenceEquals(held.Store, store) && held.Covers(path))
                 {
                     held.Timeout = timeout;
-                    held.Expires = time.GetUtcNow() + timeout;
+                    Expire(held, timeout);
                     return held;
                 }
             }
@@ -206,7 +224,7 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
                 throw new DavException(403);
             }
 
-            _locks.Remove(token);
+            Remove(held);
         }
     }
 
@@ -217,7 +235,54 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
         {
             foreach (DavLock held in _locks.Values.Where(l => ReferenceEquals(l.Store, store) && l.Root.IsWithin(path)).ToArray())
             {
-                _locks.Remove(held.Token);
+                Remove(held);
+            }
+        }
+    }
+
+    private List<DavLock> CoveringLocked(IFileStore store, VirtualPath path)
+    {
+        var covering = new List<DavLock>();
+        if (!_roots.TryGetValue(store, out Dictionary<VirtualPath, List<DavLock>>? roots))
+        {
+            return covering;
+        }
+
+        for (VirtualPath at = path; ; at = at.Parent)
+        {
+            if (roots.TryGetValue(at, out List<DavLock>? there))
+            {
+                covering.AddRange(there.Where(l => l.Covers(path)));
+            }
+
+            if (at.IsRoot)
+            {
+                return covering;
+            }
+        }
+    }
+
+    private void Expire(DavLock held, TimeSpan timeout)
+    {
+        held.Expires = time.GetUtcNow() + timeout;
+        if (held.Expires < _nextExpiry)
+        {
+            _nextExpiry = held.Expires;
+        }
+    }
+
+    private void Remove(DavLock held)
+    {
+        _locks.Remove(held.Token);
+        Dictionary<VirtualPath, List<DavLock>> roots = _roots[held.Store];
+        List<DavLock> there = roots[held.Root];
+        there.Remove(held);
+        if (there.Count == 0)
+        {
+            roots.Remove(held.Root);
+            if (roots.Count == 0)
+            {
+                _roots.Remove(held.Store);
             }
         }
     }
@@ -225,8 +290,7 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
     private void Check(
         IFileStore store, string principal, IReadOnlySet<string> tokens, VirtualPath requested, (VirtualPath Path, ChangeKind Kind)[] needs)
     {
-        List<DavLock> here = [.. _locks.Values.Where(l => ReferenceEquals(l.Store, store))];
-        if (here.Count == 0)
+        if (!_roots.TryGetValue(store, out Dictionary<VirtualPath, List<DavLock>>? roots))
         {
             return;
         }
@@ -247,7 +311,7 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
             resources.Add(path);
             if (kind == ChangeKind.Tree)
             {
-                resources.UnionWith(here.Where(l => l.Root.IsWithin(path)).Select(l => l.Root));
+                resources.UnionWith(roots.Keys.Where(root => root.IsWithin(path)));
             }
         }
 
@@ -256,7 +320,7 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
         foreach (VirtualPath resource in resources)
         {
             // Any one of the shared locks on a resource is enough (§6.2).
-            List<DavLock> covering = [.. here.Where(l => l.Covers(resource))];
+            List<DavLock> covering = CoveringLocked(store, resource);
             if (covering.Count > 0 && !covering.Any(l => l.Principal == principal && tokens.Contains(l.Token)))
             {
                 blocked.Add(covering[0].Root);
@@ -273,10 +337,17 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
     private void Purge()
     {
         DateTimeOffset now = time.GetUtcNow();
+        if (now < _nextExpiry)
+        {
+            return;
+        }
+
         foreach (DavLock held in _locks.Values.Where(l => l.Expires <= now).ToArray())
         {
-            _locks.Remove(held.Token);
+            Remove(held);
         }
+
+        _nextExpiry = _locks.Count == 0 ? DateTimeOffset.MaxValue : _locks.Values.Min(l => l.Expires);
     }
 
     private sealed class Change(LockManager owner, IFileStore store, string principal, (VirtualPath Path, ChangeKind Kind)[] needs) : IDisposable

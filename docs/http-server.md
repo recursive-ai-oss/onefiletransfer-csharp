@@ -129,6 +129,7 @@ remembers an accepted login:
 - It lasts 30 seconds from the check, however often it is used. A changed password, a removed user or changed permissions
   therefore take effect within 30 seconds, plus the provider's own delay (a password file is read once it has been left
   alone for one second). `ForgetCredentials` applies them at once; a lifetime of zero turns the memory off.
+- [Ending a user's sessions](storage-and-users.md#ending-a-users-sessions) forgets their remembered logins at once.
 - Refusals are never remembered. A remembered login is refused while its address or user name is backing off, exactly as a
   new attempt would be, so it gives a blocked peer nothing to test guesses against.
 - Requests arriving together with the same credentials share one check.

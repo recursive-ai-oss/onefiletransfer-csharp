@@ -43,6 +43,9 @@ public enum AuditAction
     /// <see cref="Limits.TransferLimits.MaxHandshakeReportsPerMinute"/>.
     /// </summary>
     Handshake,
+
+    /// <summary>The application ended a user's session (<see cref="Sessions.TransferHost.EndSessionsAsync"/>).</summary>
+    EndSession,
 }
 
 /// <summary>How it went.</summary>

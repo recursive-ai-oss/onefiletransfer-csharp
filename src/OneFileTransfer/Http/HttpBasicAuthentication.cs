@@ -211,8 +211,9 @@ public sealed class HttpBasicAuthentication
                 // Both read before the check, so that the lifetime covers it and a Forget during it wins.
                 long started = _host.Time.GetTimestamp();
                 long generation = Volatile.Read(ref _generation);
+                long mark = _host.EndMark;
                 TransferSession session = await _host.LoginAsync(credential, connection, cancellationToken).ConfigureAwait(false);
-                Remember(digest, new Accepted(session.User, started), generation);
+                Remember(digest, new Accepted(session.User, started, mark), generation);
                 return session;
             }
             finally
@@ -236,6 +237,7 @@ public sealed class HttpBasicAuthentication
     private async ValueTask<TransferSession?> TryCachedAsync(byte[] digest, string userName, TransferConnection connection)
     {
         User user;
+        long mark;
         lock (_lock)
         {
             if (!_accepted.TryGetValue(digest, out Accepted entry))
@@ -243,18 +245,19 @@ public sealed class HttpBasicAuthentication
                 return null;
             }
 
-            if (IsExpired(entry))
+            if (IsExpired(entry) || _host.EndedSince(entry.User.Name, entry.Mark))
             {
                 _accepted.Remove(digest);
                 return null;
             }
 
             user = entry.User;
+            mark = entry.Mark;
         }
 
         // Otherwise a blocked peer could test guesses against what is remembered.
         _host.ThrowIfBackingOff(connection, userName);
-        return await _host.OpenSessionAsync(user, connection).ConfigureAwait(false);
+        return await _host.OpenSessionAsync(user, connection, mark).ConfigureAwait(false);
     }
 
     private bool IsExpired(Accepted entry) => _host.Time.GetElapsedTime(entry.Checked) >= CredentialCacheLifetime;
@@ -299,7 +302,8 @@ public sealed class HttpBasicAuthentication
         return digest;
     }
 
-    private readonly record struct Accepted(User User, long Checked);
+    // Mark: the host's TransferHost.EndMark from before the check.
+    private readonly record struct Accepted(User User, long Checked, long Mark);
 
     private sealed class Gate
     {

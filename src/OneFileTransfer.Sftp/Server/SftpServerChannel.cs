@@ -83,7 +83,7 @@ internal sealed partial class ServerChannel : IDisposable
         _settings = settings;
         _reorder = new ReorderBudget(settings.MaxReorderBytes);
         _slots = new SemaphoreSlim(settings.MaxPendingRequests);
-        _abort = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _abort = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Ended);
         _stopReading = CancellationTokenSource.CreateLinkedTokenSource(_abort.Token);
     }
 
@@ -131,7 +131,7 @@ internal sealed partial class ServerChannel : IDisposable
                 holdingSlot = false;
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && (_idle || _outputFailed || _drained))
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && (_idle || _outputFailed || _drained || _session.Ended.IsCancellationRequested))
         {
             // Reported below.
         }

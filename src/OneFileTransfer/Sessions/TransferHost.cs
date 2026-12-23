@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Net;
 using System.Runtime.CompilerServices;
 using RecursiveAI.OneFileTransfer.Auditing;
@@ -60,7 +61,11 @@ public sealed class TransferHost
     private readonly IAccessKeyProvider? _accessKeys;
     private readonly LoginThrottle _throttle;
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, int> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<TransferSession>> _sessions = new(StringComparer.Ordinal);
+
+    // When each user whose sessions were ended was last ended, so that a login checked before that opens nothing.
+    private readonly Dictionary<string, long> _endedAt = new(StringComparer.Ordinal);
+    private long _ends;
     private readonly Dictionary<string, int> _addresses = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<IFileStore, ConcurrentDictionary<VirtualPath, UsageLedger>> _ledgers = [];
     private int _connections;
@@ -148,6 +153,7 @@ public sealed class TransferHost
     {
         ArgumentNullException.ThrowIfNull(credential);
         ArgumentNullException.ThrowIfNull(connection);
+        long mark = EndMark;
         (User? user, LoginThrottle.Attempt attempt) = await FindUserAsync(credential, connection, cancellationToken).ConfigureAwait(false);
         if (user is null)
         {
@@ -155,7 +161,7 @@ public sealed class TransferHost
         }
 
         attempt.Release();
-        return await OpenSessionAsync(user, connection).ConfigureAwait(false);
+        return await OpenSessionAsync(user, connection, mark).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -208,6 +214,7 @@ public sealed class TransferHost
     {
         ArgumentNullException.ThrowIfNull(accessKeyId);
         ArgumentNullException.ThrowIfNull(connection);
+        long mark = EndMark;
         LoginThrottle.Attempt attempt = BeginAttempt(connection, accessKeyId);
         AccessKey? key = null;
         try
@@ -226,7 +233,7 @@ public sealed class TransferHost
             throw ProviderFailed(attempt, connection, accessKeyId, e);
         }
 
-        return key is null ? throw Refuse(attempt, connection, accessKeyId) : new AccessKeyLogin(this, key, connection, attempt);
+        return key is null ? throw Refuse(attempt, connection, accessKeyId) : new AccessKeyLogin(this, key, connection, attempt, mark);
     }
 
     /// <summary>
@@ -273,6 +280,52 @@ public sealed class TransferHost
     {
         Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "backing off");
         return new AuthenticationFailedException("Too many failed logins; try again later.") { RetryAfter = retryAfter };
+    }
+
+    /// <summary>
+    /// Ends every session a user has open on this host, whichever server and protocol opened it: after removing the user,
+    /// or changing a password, permissions, quota or storage, call this so that nothing carries on under the old ones.
+    /// Change the provider first; a session opened after this call gets what the provider says then. The library's own
+    /// providers do not call this, not even when they read a changed file again.
+    /// </summary>
+    /// <remarks>
+    /// Each session refuses further work, its <see cref="TransferSession.Ended"/> token is cancelled and the protocol
+    /// servers drop its connection, so transfers in progress stop as they do when a connection is lost: nothing half-written
+    /// is published, and a partial upload is kept or discarded as after a lost connection. A login checked before the call
+    /// but not finished opens no session, and a remembered HTTP login is checked again. When this returns, the ended
+    /// sessions publish nothing more. Only sessions of this host are reached, not those of another host or process. Kept
+    /// uploads, pending multipart uploads and WebDAV locks stay until they expire or are removed. Each ended session is
+    /// audited as <see cref="AuditAction.EndSession"/>; one event is recorded when there was none.
+    /// </remarks>
+    /// <param name="userName">The <see cref="User.Name"/>, compared exactly.</param>
+    /// <param name="cancellationToken">
+    /// Stops waiting for changes a session was already storing. The sessions are ended all the same.
+    /// </param>
+    /// <returns>The number of sessions ended.</returns>
+    public async ValueTask<int> EndSessionsAsync(string userName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(userName);
+        TransferSession[] open;
+        lock (_lock)
+        {
+            _endedAt[userName] = Interlocked.Increment(ref _ends);
+            open = _sessions.TryGetValue(userName, out HashSet<TransferSession>? sessions) ? [.. sessions] : [];
+        }
+
+        // All are stopped before any is waited for.
+        Task[] ending = [.. open.Select(session => session.EndAsync())];
+        foreach (TransferSession session in open)
+        {
+            Audit(session.Connection, AuditAction.EndSession, AuditOutcome.Succeeded, userName);
+        }
+
+        if (open.Length == 0)
+        {
+            Audit(new TransferConnection("host", null, isEncrypted: false), AuditAction.EndSession, AuditOutcome.Succeeded, userName, detail: "no open session");
+        }
+
+        await Task.WhenAll(ending).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return open.Length;
     }
 
     /// <summary>
@@ -377,17 +430,34 @@ public sealed class TransferHost
         return new AuthenticationFailedException();
     }
 
-    internal async ValueTask<TransferSession> OpenSessionAsync(User user, TransferConnection connection)
+    // mark: EndMark from before the user was looked up.
+    internal async ValueTask<TransferSession> OpenSessionAsync(User user, TransferConnection connection, long mark)
     {
-        bool admitted;
+        var session = new TransferSession(this, user, connection);
+        bool admitted = false;
+        bool ended;
         lock (_lock)
         {
-            int open = _sessions.GetValueOrDefault(user.Name);
-            admitted = open < Limits.MaxSessionsPerUser;
-            if (admitted)
+            ended = IsEndedSince(user.Name, mark);
+            if (!ended)
             {
-                _sessions[user.Name] = open + 1;
+                if (!_sessions.TryGetValue(user.Name, out HashSet<TransferSession>? open))
+                {
+                    _sessions[user.Name] = open = [];
+                }
+
+                admitted = open.Count < Limits.MaxSessionsPerUser;
+                if (admitted)
+                {
+                    open.Add(session);
+                }
             }
+        }
+
+        if (ended)
+        {
+            Audit(connection, AuditAction.Login, AuditOutcome.Denied, user.Name, detail: "sessions ended during the login");
+            throw new AuthenticationFailedException();
         }
 
         if (!admitted)
@@ -396,7 +466,7 @@ public sealed class TransferHost
             throw new LimitExceededException("Too many sessions for this user.");
         }
 
-        var session = new TransferSession(this, user, connection);
+        session.CutOffWhenEnded();
         if (!connection.IsRequestScoped)
         {
             Audit(connection, AuditAction.Login, AuditOutcome.Succeeded, user.Name);
@@ -406,13 +476,29 @@ public sealed class TransferHost
         return session;
     }
 
-    internal void CloseSession(User user)
+    internal void CloseSession(TransferSession session)
     {
         lock (_lock)
         {
-            Decrement(_sessions, user.Name);
+            if (_sessions.TryGetValue(session.User.Name, out HashSet<TransferSession>? open)
+                && open.Remove(session) && open.Count == 0)
+            {
+                _sessions.Remove(session.User.Name);
+            }
         }
     }
+
+    internal long EndMark => Interlocked.Read(ref _ends);
+
+    internal bool EndedSince(string userName, long mark)
+    {
+        lock (_lock)
+        {
+            return IsEndedSince(userName, mark);
+        }
+    }
+
+    private bool IsEndedSince(string userName, long mark) => _endedAt.TryGetValue(userName, out long at) && at > mark;
 
     internal UsageLedger LedgerFor(User user) =>
         user.Store is LocalFileStore local
@@ -597,8 +683,11 @@ public sealed class AccessKeyLogin : IDisposable
     private readonly TransferConnection _connection;
     private LoginThrottle.Attempt? _attempt;
 
-    internal AccessKeyLogin(TransferHost host, AccessKey key, TransferConnection connection, LoginThrottle.Attempt attempt)
+    private readonly long _mark;
+
+    internal AccessKeyLogin(TransferHost host, AccessKey key, TransferConnection connection, LoginThrottle.Attempt attempt, long mark)
     {
+        _mark = mark;
         _host = host;
         _key = key;
         _connection = connection;
@@ -616,7 +705,7 @@ public sealed class AccessKeyLogin : IDisposable
     {
         LoginThrottle.Attempt attempt = Interlocked.Exchange(ref _attempt, null) ?? throw new InvalidOperationException("The login has already ended.");
         attempt.Release();
-        return _host.OpenSessionAsync(_key.User, _connection);
+        return _host.OpenSessionAsync(_key.User, _connection, _mark);
     }
 
     /// <summary>The signature was bad. Records the failure and returns the exception to throw.</summary>

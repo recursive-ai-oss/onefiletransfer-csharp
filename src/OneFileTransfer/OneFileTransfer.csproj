@@ -9,6 +9,7 @@
     <InternalsVisibleTo Include="$(LibName).Interop.S3" />
     <InternalsVisibleTo Include="$(LibName).Interop.Attack" />
     <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).As2" />
+    <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).AspNetCore" />
     <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).Ftp" />
     <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).S3" />
     <InternalsVisibleTo Include="$(PackagePrefix)$(LibName).Sftp" />

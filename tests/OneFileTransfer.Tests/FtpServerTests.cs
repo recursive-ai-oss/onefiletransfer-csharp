@@ -450,6 +450,36 @@ public class FtpServerTests
         }
     }
 
+    // The size was asked for the upload's sake: once the client has moved on, the download is the whole committed file.
+    [Theory]
+    [InlineData("LIST")]
+    [InlineData("STOR other")]
+    public async Task ADownloadLaterThanSizeGetsTheWholeCommittedFile(string between)
+    {
+        await using var server = new FtpRig();
+        await server.Rig.SeedAsync("alice/f", "the old content");
+        using FtpProbe ftp = await server.LoginAsync();
+        await CutAsync(ftp, "f", "new");
+        Assert.Contains("213 3", await ftp.ExpectAsync("SIZE f", 213), StringComparison.Ordinal);
+
+        // What a client sends on the way to a download does not count as moving on.
+        await ftp.ExpectAsync("TYPE I", 200);
+        await ftp.ExpectAsync("MDTM f", 213);
+        await ftp.PassivePortAsync();
+        await ftp.ExpectAsync("RETR f", 450);
+
+        if (between == "LIST")
+        {
+            await ftp.DownloadAsync(between);
+        }
+        else
+        {
+            await ftp.UploadAsync(between, "x");
+        }
+
+        Assert.Equal("the old content", await ftp.DownloadAsync("RETR f"));
+    }
+
     [Fact]
     public async Task ADownloadAfterSizeGaveAKeptUploadsShorterLengthIsRefused()
     {

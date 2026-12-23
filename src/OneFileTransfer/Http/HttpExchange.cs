@@ -95,13 +95,18 @@ public abstract class HttpExchange
     /// </summary>
     public abstract CancellationToken Aborted { get; }
 
+    // Drops the connection under the request, when the server behind the exchange can.
+    internal virtual void Drop()
+    {
+    }
+
     /// <summary>The host the request was addressed to, with any port: the target's authority, else the Host field.</summary>
     public string? Host => Target.Authority ?? RequestHeaders["Host"];
 
     /// <summary>The connection facts to log in with, one per request.</summary>
     /// <param name="protocol">A short protocol name for audit events, such as <c>webdav</c>.</param>
     public TransferConnection CreateTransferConnection(string protocol) =>
-        new(protocol, RemoteEndPoint, IsEncrypted) { IsRequestScoped = true };
+        new(protocol, RemoteEndPoint, IsEncrypted) { IsRequestScoped = true, Drop = Drop };
 
     /// <summary>
     /// Reads a request body that is a document, such as XML, into memory. A declared length over the limit is refused before

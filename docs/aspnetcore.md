@@ -19,6 +19,7 @@ app.Run();
 
 `AddOneFileTransfer` registers one `TransferHost`, so limits, quotas, session counts and login back-off count across all
 protocols. `StorageTargets` is registered too.
+Resolve that service and call `EndSessionsAsync` to [end a user's sessions](storage-and-users.md#ending-a-users-sessions).
 
 ## Configuration
 

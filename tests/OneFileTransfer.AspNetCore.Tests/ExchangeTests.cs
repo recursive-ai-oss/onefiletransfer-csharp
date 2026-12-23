@@ -3,6 +3,7 @@ using System.Net.Http;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.AspNetCore;
 using RecursiveAI.OneFileTransfer.AspNetCore.Kestrel;
 using RecursiveAI.OneFileTransfer.Http;
@@ -113,5 +114,44 @@ public class ExchangeTests
         // No last chunk: the client cannot take what it got for the whole body.
         Assert.DoesNotContain("\r\n0\r\n\r\n", reply, StringComparison.Ordinal);
         await HostingTests.WaitForAsync(() => rig.Logs.Entries.Any(e => e.Id.Id == 1100 && e.Error is InvalidOperationException));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndingAUsersSessionsDropsTheRequest(bool http2)
+    {
+        await using Rig rig = await Rig.StartAsync(app => app.MapWebDav("/dav"));
+        using HttpClient http = Rig.Client(http2 ? HttpVersion.Version20 : HttpVersion.Version11);
+        Task<HttpResponseMessage> sending = http.PutAsync(new Uri(rig.Https, "/dav/f"), new UnfinishedContent(), TestContext.Current.CancellationToken);
+        TransferHost host = rig.App.Services.GetRequiredService<TransferHost>();
+
+        // Until the request has logged in there is nothing to end.
+        await HostingTests.WaitForAsync(() => rig.Logs.Entries.Any(e => e.Id.Id == 1001));
+        Assert.Equal(1, await host.EndSessionsAsync("alice", TestContext.Current.CancellationToken));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => sending.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
+        Assert.Empty(rig.Uploaded);
+        Assert.False(File.Exists(rig.FilePath("f")));
+    }
+
+    // Sends the head and part of the body, then nothing more until the request is over.
+    private sealed class UnfinishedContent : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            await stream.WriteAsync("partial"u8.ToArray(), cancellationToken);
+            await stream.FlushAsync(cancellationToken);
+            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 100;
+            return true;
+        }
     }
 }

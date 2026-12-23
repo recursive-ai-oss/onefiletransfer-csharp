@@ -125,7 +125,8 @@ The file is looked at on every login and read again when its time or size has ch
 - **To change it safely, write a new file and rename it over the old one.** Editing in place works, but a writer that stops for over a second just after a line end leaves a shorter file that looks complete.
 - `Reload()` reads the file at once and throws if it cannot.
 
-Sessions already open keep the `User` they logged in with.
+Sessions already open keep the `User` they logged in with, until the application
+[ends them](storage-and-users.md#ending-a-users-sessions).
 
 ## Public keys
 

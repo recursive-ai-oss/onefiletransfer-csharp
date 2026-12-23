@@ -63,12 +63,17 @@ public sealed class SftpServer : IAsyncDisposable
         _accepting = AcceptAsync();
     }
 
+    /// <summary>
+    /// The host this server logs users in on, its own when it was started with <c>Listen</c>. Use it to end a user's sessions
+    /// (<see cref="TransferHost.EndSessionsAsync"/>).
+    /// </summary>
+    public TransferHost Host { get; }
+
     /// <summary>The address and port being listened on.</summary>
     public IPEndPoint LocalEndPoint { get; }
 
     private SftpServerSettings Settings { get; }
 
-    private TransferHost Host { get; }
 
     /// <summary>
     /// Starts a server as the form taking a key does, with its host key kept in a file.
@@ -436,6 +441,22 @@ public sealed class SftpServer : IAsyncDisposable
             }
         }
 
+        // The user's sessions were ended: the transport goes, whatever it was doing.
+        public void Cut()
+        {
+            lock (_lock)
+            {
+                try
+                {
+                    _ = _closing.CancelAsync();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Already over.
+                }
+            }
+        }
+
         public void Stop()
         {
             lock (_lock)
@@ -525,6 +546,8 @@ public sealed class SftpServer : IAsyncDisposable
         {
             // The SSH server disposes the session once, when the connection has ended and its handlers have returned.
             TransferSession session = await connection.Exchange!.LoginAsync(credential, cancellationToken).ConfigureAwait(false);
+            // The registration lasts as long as the session, which the SSH server keeps to the end of the connection.
+            session.Ended.UnsafeRegister(static state => ((Connection)state!).Cut(), connection);
             connection.LoggedIn(server.Settings.IdleTimeout);
             return SshAuthenticationResult.Accept(new SshPrincipal(credential.UserName!) { State = session });
         }

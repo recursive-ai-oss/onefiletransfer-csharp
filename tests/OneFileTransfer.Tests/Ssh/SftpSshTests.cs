@@ -47,6 +47,50 @@ public sealed class SftpSshTests
     }
 
     [Fact]
+    public async Task EndingAUsersSessionsDropsTheSshConnectionWithItsUpload()
+    {
+        await using var rig = new SshRig();
+        await using SftpClient client = await rig.ConnectAsync();
+        Assert.Same(rig.Host, rig.Server.Host);
+        using var source = new PausedStream();
+        Task sending = client.UploadAsync(source, "f");
+        await source.Stalled.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(1, await rig.Host.EndSessionsAsync("alice"));
+        source.Release.SetResult();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => sending.WaitAsync(TimeSpan.FromSeconds(20)));
+        await Assert.ThrowsAnyAsync<Exception>(() => client.ListAsync().WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.DoesNotContain("upload /f", rig.Events);
+        Assert.Null(await rig.Storage.Resolve("alice").Store.StatAsync(VirtualPath.Parse("alice/f")));
+    }
+
+    // Gives some bytes and then none until released.
+    private sealed class PausedStream : MemoryStream
+    {
+        private int _reads;
+
+        public TaskCompletionSource Stalled { get; } = new();
+
+        public TaskCompletionSource Release { get; } = new();
+
+        public override bool CanSeek => false;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_reads++ == 0)
+            {
+                buffer.Span[..Math.Min(buffer.Length, 1000)].Clear();
+                return Math.Min(buffer.Length, 1000);
+            }
+
+            Stalled.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            return 0;
+        }
+    }
+
+    [Fact]
     public async Task TheSshLayersRecordsAndOursNameTheSameConnection()
     {
         await using var rig = new SshRig();

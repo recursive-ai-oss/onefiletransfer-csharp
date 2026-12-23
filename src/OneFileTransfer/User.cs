@@ -119,6 +119,9 @@ public sealed class TransferConnection
     /// failures are still audited and backed off.
     /// </summary>
     public bool IsRequestScoped { get; init; }
+
+    // Drops what carries the sessions opened for this, where the core knows how.
+    internal Action? Drop { get; init; }
 }
 
 /// <summary>Comparison for secrets, for use in authentication callbacks.</summary>
