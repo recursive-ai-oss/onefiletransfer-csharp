@@ -116,7 +116,9 @@ public sealed record FtpClientSettings
     /// <summary>
     /// When a resumed upload finds the server's file already as long as the source, the file is downloaded and compared if it is
     /// no larger than this; 1 MiB. A larger one is not downloaded, and the result has
-    /// <see cref="TransferResult.ContentNotCompared"/> set. 0 never downloads.
+    /// <see cref="TransferResult.ContentNotCompared"/> set. A resumed download with no record of the remote file's version
+    /// follows the same limit: a partial copy no larger than this is fetched again, a longer one is carried on and reported
+    /// as not compared. 0 neither downloads nor fetches again.
     /// </summary>
     public long MaxResumeCheckBytes { get; init; } = 1024 * 1024;
 

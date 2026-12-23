@@ -311,6 +311,7 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
                 throw new PathNotFoundException();
             }
 
+            SettleLostRecords(path, File.GetLastWriteTimeUtc(at.FullPath));
             File.SetLastWriteTimeUtc(at.FullPath, lastModified.UtcDateTime);
         }
     }, cancellationToken);

@@ -17,6 +17,10 @@ public sealed partial class SftpClient : IAsyncDisposable
     private readonly Stream _output;
     private readonly SftpClientSettings _settings;
     private readonly SemaphoreSlim _writing = new(1, 1);
+
+    // The packet of every read and write request. It is filled and sent under _writing, a stream keeps nothing of a write that
+    // has completed, and after one that failed the client sends nothing more.
+    private readonly PacketWriter _block = new(PacketType.Write);
     private readonly Lock _lock = new();
     private readonly Dictionary<uint, TaskCompletionSource<Reply>> _pending = [];
     private readonly CancellationTokenSource _lifetime = new();
@@ -177,14 +181,14 @@ public sealed partial class SftpClient : IAsyncDisposable
                     return;
                 }
 
-                byte[] packet = buffer.AsSpan(0, length).ToArray();
-                ArrayPool<byte>.Shared.Return(buffer);
-                if (packet.Length < 5)
+                // The array goes with the reply to the one call that asked. That call may hand it back to the pool once nothing
+                // reads it; otherwise it is left to the garbage collector.
+                if (length < 5)
                 {
                     throw new TransferProtocolException("A reply is too short.");
                 }
 
-                uint id = BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(1));
+                uint id = BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(1));
                 TaskCompletionSource<Reply>? waiting;
                 lock (_lock)
                 {
@@ -194,7 +198,7 @@ public sealed partial class SftpClient : IAsyncDisposable
                     }
                 }
 
-                waiting.TrySetResult(new Reply((PacketType)packet[0], packet.AsMemory(5)));
+                waiting.TrySetResult(new Reply((PacketType)buffer[0], buffer.AsMemory(5, length - 5), buffer));
             }
         }
         catch (Exception e)
@@ -274,10 +278,16 @@ public sealed partial class SftpClient : IAsyncDisposable
 
     private static PacketWriter Request(PacketType type, uint id) => new PacketWriter(type).UInt32(id);
 
+    // Only for the request function of SendAsync, which runs under _writing.
+    private PacketWriter Reused(PacketType type, uint id) => _block.Reset(type).UInt32(id);
+
     private static PacketWriter Extended(uint id, string name) => Request(PacketType.Extended, id).String(name);
 
-    private readonly record struct Reply(PacketType Type, ReadOnlyMemory<byte> Body)
+    private readonly record struct Reply(PacketType Type, ReadOnlyMemory<byte> Body, byte[] Rented)
     {
+        // Gives the array back. Once, by the call the reply was for, and only when nothing refers to Body any more.
+        public void Release() => ArrayPool<byte>.Shared.Return(Rented);
+
         // The reader for the reply wanted; a status in its place is the server's refusal.
         public PacketReader Expect(PacketType type)
         {

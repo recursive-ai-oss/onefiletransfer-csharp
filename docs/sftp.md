@@ -264,7 +264,8 @@ refuses to write at that position as unsupported, as this library's does once it
 file instead if that loses nothing: the source can be read again, and there is no file at the path or the file is the
 start of the source, which the client checks by downloading it. The result's `StartOffset` is then 0. Otherwise the call
 fails with a path conflict and nothing is replaced; upload without resuming to replace the file. Resuming a
-download continues a kept partial copy, and starts again if that is longer than the remote file.
+download continues a kept partial copy only after the
+[checks of the FTP client](ftp-client.md#resuming-a-download), on the size and modification time the server reports.
 
 Failures are the library's typed errors with the SFTP status code. Version 3 has one general failure status, and some
 servers answer "no such file" for a directory used as a file, so after either the client looks at the path: something

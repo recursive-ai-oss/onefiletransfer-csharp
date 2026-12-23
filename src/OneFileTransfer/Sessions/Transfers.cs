@@ -80,8 +80,11 @@ public sealed class FileUpload : IAsyncDisposable
 
     internal bool ReplacesEmpty { get; init; }
 
-    // Whether a file was there when the upload was opened.
+    // Whether a file was there when the upload was opened or resumed.
     internal bool Replaces { get; init; }
+
+    // Whether it was opened to add to that file: an append, or a restart from a position inside it.
+    internal bool Appends { get; init; }
 
     internal TransferSession Session => _session;
 
@@ -385,6 +388,22 @@ public sealed class FileUpload : IAsyncDisposable
         }
 
         Finish();
+
+        // An upload that was to replace a file and ends here was refused, or dropped. Its sender may still resume it, and
+        // would then add the end of the new file to the old one: the store is told, so that adding is refused. Where the
+        // upload was itself adding to the file, sending the same again does no more than the first time.
+        if (state == State.Aborted && Replaces && !Appends)
+        {
+            try
+            {
+                await _session.RecordLostUploadAsync(Path, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (FileTransferException e)
+            {
+                detail = "not recorded as lost: " + e.GetType().Name;
+            }
+        }
+
         _session.Audit(AuditAction.Upload, outcome, Path, bytes: length, detail: detail);
     }
 

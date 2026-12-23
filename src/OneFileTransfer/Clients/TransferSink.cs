@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -76,6 +77,46 @@ public abstract class TransferSink : IAsyncDisposable
     /// copy is begun from the start.
     /// </summary>
     public abstract ValueTask SetValidatorAsync(string validator, CancellationToken cancellationToken = default);
+
+    // Whether an unfinished download stays where a later call can continue it, in this process or another.
+    internal virtual bool KeepsPartial => false;
+
+    // Begins a download that may carry on an earlier one. A partial copy is joined to the rest of the remote file only where
+    // nothing shows that the two belong to different versions of it: the size and modification time recorded when the copy
+    // was begun still stand. Without that proof a partial copy of up to maxUncheckedBytes is fetched again, which compares it
+    // in the only way that costs no more than reading it; a longer one is carried on and reported as not compared.
+    internal async ValueTask<(long Offset, bool NotCompared)> BeginDownloadAsync(
+        bool resume,
+        string source,
+        long? size,
+        DateTimeOffset? modified,
+        long maxUncheckedBytes,
+        CancellationToken cancellationToken)
+    {
+        // Read first: beginning from the start forgets it.
+        string? recorded = resume ? await GetValidatorAsync(cancellationToken).ConfigureAwait(false) : null;
+        long offset = await BeginAsync(resume, size, cancellationToken).ConfigureAwait(false);
+
+        // The first line is the time, the rest names the file and its size.
+        string time = size is null || modified is not { } at ? "-" : at.UtcTicks.ToString(CultureInfo.InvariantCulture);
+        string file = string.Create(CultureInfo.InvariantCulture, $"{size} {source}");
+        string version = time + "\n" + file;
+        bool same = false;
+        if (offset > 0)
+        {
+            string[] was = recorded?.Split('\n', 2) ?? [];
+            bool changed = was.Length > 0 && (was.Length != 2 || was[1] != file || (was[0] != time && was[0] != "-" && time != "-"));
+            same = recorded == version && time != "-";
+            if (changed || (!same && offset <= maxUncheckedBytes))
+            {
+                await RestartAsync(cancellationToken).ConfigureAwait(false);
+                offset = 0;
+            }
+        }
+
+        await SetValidatorAsync(version, cancellationToken).ConfigureAwait(false);
+        return (offset, offset > 0 && !same);
+    }
 
     /// <summary>Appends data.</summary>
     public abstract ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default);
@@ -243,6 +284,8 @@ public abstract class TransferSink : IAsyncDisposable
 
         private string ValidatorPath => path + ".partial.validator";
 
+        internal override bool KeepsPartial => _keep;
+
         public override ValueTask RestartAsync(CancellationToken cancellationToken = default)
         {
             File.Delete(ValidatorPath);
@@ -333,6 +376,8 @@ public abstract class TransferSink : IAsyncDisposable
         private bool _keep = keepPartial;
         private bool _commitTried;
         private long? _length;
+
+        internal override bool KeepsPartial => _keep;
 
         private static readonly ConditionalWeakTable<IFileStore, ConcurrentDictionary<VirtualPath, string>> Validators = [];
 

@@ -59,7 +59,15 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
         lock (_lock)
         {
             string key = KeyOf(path);
-            _objects[key] = Find(key) with { LastModified = lastModified };
+            Blob file = Find(key);
+
+            // A loss the file has since been written after stays settled, however far back its time is now put.
+            if (_lost.TryGetValue(key, out DateTimeOffset cut) && cut < file.LastModified)
+            {
+                _lost.Remove(key);
+            }
+
+            _objects[key] = file with { LastModified = lastModified };
         }
 
         return default;

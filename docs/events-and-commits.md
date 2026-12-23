@@ -35,8 +35,8 @@ file, each with no kept upload, on a file that is not empty.
 | Target | Refused |
 |---|---|
 | S3, Azure Blob, GCS, custom targets that do not set `KeepsSuspendedUploads` or cannot keep uploads | always: a restart loses every kept upload and leaves no trace |
-| local disk | after a process was killed during an upload over the file, a kept upload of it expired, or a cut one was over `MaxPendingUploadsPerUser` |
-| memory | after a cut upload over the file was over `MaxPendingUploadsPerUser` |
+| local disk | after an upload over the file was refused or failed, a process was killed during one, a kept upload of it expired, or a cut one was over `MaxPendingUploadsPerUser` |
+| memory | after an upload over the file was refused or failed, or a cut one was over `MaxPendingUploadsPerUser` |
 
 On local disk and memory everything else appends and edits as before. The refusal ends when the file is next written
 whole, after the upload that was lost, or is deleted. It applies to every user of the file, since the temporary file a
@@ -45,8 +45,13 @@ killed process leaves does not say whose it was. A custom target that keeps uplo
 
 What this does not cover:
 
-- An upload the server refused (quota, file size, the pre-commit hook) was answered with an error and leaves no record. A
-  client that resumes it anyway, over an older file, mixes the two.
+- A refusal counts on every protocol: an upload over a file that the server refused (quota, file size, the pre-commit hook)
+  or dropped for any other reason is recorded, unless it was itself adding to the file. An upload refused before the server
+  had opened it is not.
+- A client that preserves times sets an old modification time after a whole upload. That leaves earlier losses settled,
+  except one on local disk: where a process was killed during an upload, or a kept upload expired, and nothing has yet
+  looked at that directory or that file since, the old time brings the refusal back until the file is written again without
+  its time being put back.
 - A power cut or crash of the machine can lose the temporary file itself.
 - FTP and SFTP clients take whatever is at the path for the start of their file. Where another user or program put a
   different file there, resuming joins them.

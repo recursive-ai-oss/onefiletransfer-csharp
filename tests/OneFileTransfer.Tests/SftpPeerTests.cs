@@ -62,7 +62,7 @@ public sealed class SftpPeerTests
         Assert.Equal(2_000_001, (await client.ResumeUploadAsync(new MemoryStream(content), "docs/part")).BytesTransferred);
         string local = Path.Join(directory, "local.bin");
         await File.WriteAllBytesAsync(local + ".partial", content[..12345]);
-        Assert.Equal(content.Length - 12345, (await client.ResumeDownloadAsync("docs/part", local)).BytesTransferred);
+        Assert.Equal(content.Length, (await client.ResumeDownloadAsync("docs/part", local)).BytesTransferred);
         Assert.Equal(content, await File.ReadAllBytesAsync(local));
 
         await client.SetPermissionsAsync("docs/part", 0x180);

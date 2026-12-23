@@ -56,7 +56,24 @@ A listed name that holds a slash or a control character, or is not valid UTF-8, 
 
 A file is committed only after the server reports the transfer complete and, where the server gives a size, the number of bytes matches it. A cut connection can look like the end of a file, over TLS too, so with a server that has no `SIZE` the reply is all there is to go on.
 
-Keeping partial downloads is a setting, and the resuming calls always do it: a local path keeps `<path>.partial`, and a target that can suspend uploads keeps a suspended upload. Resuming sends `REST`. It trusts that the remote file has not changed; only a partial copy longer than the file is discarded.
+Keeping partial downloads is a setting, and the resuming calls always do it: a local path keeps `<path>.partial`, and a target that can suspend uploads keeps a suspended upload. Resuming sends `REST`, and what it carries on is [checked first](#resuming-a-download).
+
+### Resuming a download
+
+The FTP and SFTP clients record the remote file's size and modification time (`MDTM`, RFC 3659 section 3) when a partial
+copy is begun: a local file in `<path>.partial.validator`, a stream or storage target for as long as the process runs. On
+resume:
+
+- Size and time as recorded: the download carries on.
+- Either differs, or the record is of another remote file: it starts again from the beginning (`StartOffset` 0).
+- No record that settles it (none was made, the server gives no time, or the process that held it has ended): a partial copy
+  of up to `MaxResumeCheckBytes` (1 MiB) is fetched again from the beginning; a longer one is carried on and the result has
+  `ContentNotCompared` set. Download without resuming where the content matters.
+
+Starting again replaces what the partial file or the stream held. A file that changes without changing its size or its
+modification time, within the second that `MDTM` and SFTP report, is not detected. A record is made for an FTP download into
+a stream only when the download is begun by a resuming call. The WebDAV client uses the entity tag instead
+([WebDAV client](webdav-client.md)).
 
 ## Uploads
 
@@ -78,7 +95,7 @@ are the same. The same holds for the SFTP and WebDAV clients.
   conflict and nothing is replaced.
 - A larger file is not downloaded. The result has `ContentNotCompared` set, as it does when the file cannot be read (a user
   who may only upload) or the source cannot be read again. Upload without resuming where the content matters.
-- A shorter file is resumed without comparing what is already there: resuming trusts that it is the start of the source.
+- A shorter file is resumed without comparing what is already there: resuming an upload trusts that it is the start of the source.
 
 This client first appends nothing (`APPE`). A server that keeps cut uploads reports the kept length as the size, even
 where every byte had arrived and only the end of the transfer was lost, and the file is not stored until the upload is
