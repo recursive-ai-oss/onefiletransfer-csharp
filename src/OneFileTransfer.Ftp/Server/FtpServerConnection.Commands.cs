@@ -23,6 +23,13 @@ internal sealed partial class FtpServerConnection
             return;
         }
 
+        // A client that stops reading at the length SIZE gave asks right before RETR. After a transfer or a listing it has
+        // moved on: it asked about its upload, say, and a later download is read to its end.
+        if (verb is "STOR" or "APPE" or "STOU" or "LIST" or "NLST" or "MLSD")
+        {
+            _shortSize = null;
+        }
+
         switch (verb)
         {
             case "USER" or "PASS" or "AUTH" or "HOST":
