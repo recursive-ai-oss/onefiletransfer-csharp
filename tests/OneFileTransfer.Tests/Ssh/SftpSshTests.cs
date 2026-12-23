@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using RecursiveAI.OneCrypto.Keys;
@@ -326,6 +327,31 @@ public sealed class SftpSshTests
         await Assert.ThrowsAnyAsync<Exception>(() => rig.ConnectAsync());
         Assert.Contains(rig.Audit, a => a is { Action: AuditAction.Connect, Outcome: AuditOutcome.Denied });
         await first.GetEntryAsync(".");
+    }
+
+    [Fact]
+    public async Task ConnectionsThatNeverLogInDoNotTurnOthersAwayBeforeTheLimit()
+    {
+        await using var rig = new SshRig(new TransferLimits { MaxConnectionsPerAddress = 64 });
+        var silent = new List<Socket>();
+        try
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+                silent.Add(socket);
+                await socket.ConnectAsync(IPAddress.Loopback, rig.Port);
+            }
+
+            for (int i = 0; i < 5; i++)
+            {
+                await using SftpClient client = await rig.ConnectAsync();
+            }
+        }
+        finally
+        {
+            silent.ForEach(s => s.Dispose());
+        }
     }
 
     [Fact]

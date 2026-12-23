@@ -13,6 +13,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- SFTP: connections that have not logged in no longer make the server drop other people's new connections at random; the limits in `TransferLimits` are the ones that apply.
+- SFTP names that are not UTF-8, and WebDAV requests to move or copy the root, are audited when refused.
 - S3: ListMultipartUploads and ListParts answer with the documented fields, and ListMultipartUploads groups by `Delimiter`. Some clients uploaded nothing while another upload was pending in the bucket.
 
 ### Added
