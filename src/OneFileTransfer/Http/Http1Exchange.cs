@@ -215,6 +215,7 @@ internal sealed class Http1Exchange : HttpExchange, IDisposable
             if (_head.IsHttp10)
             {
                 // The body ends where the connection does.
+                _connection.EndsAtClose = true;
                 _keepAlive = false;
             }
             else

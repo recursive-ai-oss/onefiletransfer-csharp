@@ -16,6 +16,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- macOS: ending a session, stopping the server or aborting a transfer no longer leaves a client that was reading waiting forever. The system can lose the reset, so the FTP and HTTP servers end such a connection in order there; the missing TLS close_notify, HTTP length or final chunk, or FTP reply shows that it was cut short.
 - Local disk storage on Windows: a junction put at the name of one of the store's own records, kept uploads or multipart files no longer stops it from writing that file; the junction is removed and not followed.
 - S3: on the local disk target, a multipart upload completed after a server restart can be checked against a checksum of the whole object, and ListParts still reports the parts' checksums.
 - S3: a request whose head cannot be read, such as one with unencoded non-ASCII bytes in the request line, gets 400 with an S3 error document instead of an empty reply (not behind ASP.NET Core, where Kestrel refuses it).

@@ -138,20 +138,14 @@ internal sealed class Http1Connection
         }
     }
 
-    /// <summary>Drops the connection with a reset, so that a response cut short cannot pass for a whole one.</summary>
-    public void Abort()
-    {
-        try
-        {
-            _socket.LingerState = new LingerOption(true, 0);
-        }
-        catch (Exception e) when (e is SocketException or ObjectDisposedException)
-        {
-            // Already gone.
-        }
+    /// <summary>
+    /// Set while a response is being sent whose end is the end of the connection: only a reset tells that one from a whole
+    /// response.
+    /// </summary>
+    public bool EndsAtClose { get; set; }
 
-        _socket.Dispose();
-    }
+    /// <summary>Drops the connection, so that a response cut short cannot pass for a whole one.</summary>
+    public void Abort() => SocketAbort.Close(_socket, EndsAtClose);
 
     /// <summary>Called when reading or writing fails.</summary>
     public void Fail() => _aborted.Cancel();

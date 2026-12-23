@@ -136,12 +136,11 @@ internal sealed class DataConnection : IAsyncDisposable
         await DrainAsync(_socket, _cancellation).ConfigureAwait(false);
     }
 
-    /// <summary>Closes with a reset, so that the peer cannot take what it got for the whole.</summary>
-    public void Abort()
-    {
-        _socket.LingerState = new LingerOption(true, 0);
-        _socket.Dispose();
-    }
+    /// <summary>
+    /// Cuts the connection, so that the peer cannot take what it got for the whole: with a reset, except on macOS (see
+    /// <see cref="SocketAbort"/>).
+    /// </summary>
+    public void Abort() => SocketAbort.Close(_socket);
 
     public async ValueTask DisposeAsync()
     {

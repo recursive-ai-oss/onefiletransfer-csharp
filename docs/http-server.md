@@ -51,6 +51,8 @@ Limits on headers, body rate and unread bodies belong to the carrying server: un
 - Closing while the peer may still be sending stops sending first and reads on for up to 2 seconds, so the reply is not
   lost to a reset.
 - A response cut short (a handler failure after the start, fewer bytes than declared, or a peer too slow to take it) resets the connection.
+  On macOS, which can lose a reset and leave the peer waiting, the connection is closed in order instead, and the missing
+  length or final chunk shows the cut; a response to HTTP/1.0 without a length, which nothing else marks, is still reset.
 - `Aborted` is cancelled when the peer leaves while a handler is busy and the whole request has been read: the server
   reads ahead, and what arrives is kept for the next request. A peer that closes only its sending side cannot be told
   from one that has gone, so it gets no response from a handler that had to wait for something. It is not noticed while

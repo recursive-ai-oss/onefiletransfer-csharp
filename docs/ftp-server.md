@@ -67,6 +67,13 @@ Reply texts are fixed; they do not repeat what the storage said.
 
 `SslStream` lets a server resume TLS sessions but does not tell it whether a session was resumed, so the server **cannot require** that a data connection resumes the control connection's session. A data connection is instead tied to the control connection by its peer address, and, when the client presented a certificate on the control connection, by requiring the same certificate (522 otherwise). Someone who shares the client's address, such as another user behind the same NAT, and wins the race to a passive port is therefore not told apart by the server; with a client certificate they are.
 
+## A transfer that is cut short
+
+When a download or listing is aborted, the session is ended or the server stops, the data connection is reset, so that
+what arrived cannot look complete. macOS can lose such a reset when the client is reading at that moment, leaving the
+client's connection open for good, so there the connection is closed in order: under TLS the missing `close_notify` shows
+that it was cut; without TLS only the control connection does, with a reply other than 226 or none.
+
 ## When an upload is complete
 
 An upload is committed, and reported, only when its data connection ended properly:

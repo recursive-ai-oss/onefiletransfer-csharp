@@ -80,7 +80,7 @@ a stream only when the download is begun by a resuming call. The WebDAV client u
 
 ## Uploads
 
-An upload replaces the file. FTP has no way to say that a transfer was abandoned or to commit one, so **a broken or cancelled upload can leave a partial file on the server.** The client resets the data connection so that a server can tell the difference. After an upload the client compares the server's size with what it sent, where the server gives one. Resuming sends what the server's file is short of, trusting that it holds the start of the source: `REST` then `STOR`
+An upload replaces the file. FTP has no way to say that a transfer was abandoned or to commit one, so **a broken or cancelled upload can leave a partial file on the server.** The client resets the data connection so that a server can tell the difference. macOS can lose that reset, in which case the server learns of it from the control connection or its idle timeout. After an upload the client compares the server's size with what it sent, where the server gives one. Resuming sends what the server's file is short of, trusting that it holds the start of the source: `REST` then `STOR`
 where the server lists `REST` in `FEAT`, so that the server knows which position is meant, and otherwise, or if the server
 answers that it does not take `REST` for an upload, `APPE`, which names no position.
 
