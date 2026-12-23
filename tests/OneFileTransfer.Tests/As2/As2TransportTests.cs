@@ -515,6 +515,21 @@ public sealed class As2TransportTests
     }
 
     [Fact]
+    public async Task BadSignaturesSentAtOnceMeetBackOffToo()
+    {
+        var limits = new TransferLimits();
+        await using As2Bob bob = As2Bob.Start();
+        using As2OutgoingMessage forged = await As2MessageBuilder.BuildAsync(
+            Identity(Alice, StrangerCertificate), BobPartner, [As2Exchange.File(As2Exchange.Edi)]);
+        byte[] body = As2Exchange.Bytes(forged.Content);
+
+        var replies = await Task.WhenAll(Enumerable.Range(0, 60).Select(_ => As2Raw.PostAsync(bob.Url, forged.Headers, body)));
+
+        // As many as may be logging in at once, whatever number arrives together.
+        Assert.InRange(replies.Count(r => r.Status == 200), 1, limits.MaxConcurrentLoginsPerAddress);
+    }
+
+    [Fact]
     public async Task RepeatedBadSignaturesBackOff()
     {
         await using As2Bob bob = As2Bob.Start();
