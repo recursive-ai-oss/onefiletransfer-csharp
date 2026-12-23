@@ -21,6 +21,11 @@
     <Compile Remove="Ssh/**" />
   </ItemGroup>
 
+  <!-- The fuzz targets, so that their seeds and saved findings run as tests. -->
+  <ItemGroup>
+    <Compile Include="../../fuzz/OneFileTransfer.Fuzz/Targets/*.cs" LinkBase="Fuzz" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
   </ItemGroup>
