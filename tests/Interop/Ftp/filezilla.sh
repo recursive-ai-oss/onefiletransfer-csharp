@@ -135,7 +135,7 @@ connect() {
 EOF
     filezilla_in "$here" "$scheme://$user:$PASSWORD@localhost:$port" --local="$here/local" >"$here/filezilla.log" 2>&1 &
     client=$!
-    sleep 4
+    sleep 8 # a loaded machine shows the welcome dialog late
     click 773 610 # the welcome dialog's OK
     sleep 2
     shot "$label-1-certificate"
@@ -159,8 +159,8 @@ names() { store_ls "$FILES" "$1" | tr '\n' ' '; }
 empty() { store_clear "$FILES" "$1"; }
 count() { grep -c "$1" "$work/server.log"; }
 
-# drop <up|down> <bytes> <command>: runs the command, which starts a transfer, and waits until the network has been
-# dropped under it and FileZilla has had time to connect again.
+# drop <up|down> <bytes> <command> [then]: runs the command, which starts a transfer, waits until the network has been
+# dropped under it, runs "then" at once, and gives FileZilla time to connect again.
 drop() {
     local before
     before=$(count 'relay: dropped')
@@ -168,12 +168,20 @@ drop() {
     eval "$3"
     waitfor "[ \$(count 'relay: dropped') -gt $before ]"
     check "the network was dropped part way ($1)" "[ $(count 'relay: dropped') -gt $before ]"
+    eval "${4:-}"
     sleep 5
 }
 
 # The dialog FileZilla shows when the target of a transfer exists is as wide as the paths in it, so it is driven by
 # keyboard: it opens with Overwrite selected, and Resume is four choices further down.
 choose_resume() { xdotool key Down Down Down Down; sleep 1; xdotool key Return; }
+
+# carry_on <user> <hash>: waits until the cut upload of big.bin has been finished, choosing Resume when FileZilla asks.
+carry_on() {
+    for _ in $(seq 20); do [ "$(stored_hash "$1" big.bin)" != "$2" ] || return 0; sleep 1; done
+    choose_resume
+    waitfor "[ \$(stored_hash $1 big.bin) = $2 ]"
+}
 
 # resume <user>: uploads of a new file and over an old one, and a download, each cut and then carried on.
 resume() {
@@ -185,11 +193,12 @@ resume() {
     old=$(hash "$here/local/big.bin")
     connect "$label" "$user" ftpes "$RELAY_PORT"
 
-    drop up 20000000 'open 96 497'
+    # FileZilla connects again at once and carries on, by itself or after asking, so after each cut upload the network is
+    # held down until the storage has been looked at.
+    drop up '20000000 hold' 'open 96 497' \
+        'check "$label: nothing is stored after a cut upload of a new file" "! exists $user big.bin"; rm "$CUT_FILE.hold"'
     shot "$label-2-cut-new-file"
-    check "$label: nothing is stored after a cut upload of a new file" "! exists $user big.bin"
-    choose_resume
-    waitfor "[ \$(stored_hash $user big.bin) = $old ]"
+    carry_on "$user" "$old"
     check "$label: resumed upload of a new file, stored content matches" "[ $(stored_hash "$user" big.bin) = $old ]"
     if [ "$user" = lena ]; then
         sleep 1
@@ -201,11 +210,11 @@ resume() {
     sleep 2
     xdotool key F5
     sleep 2
-    drop up 30000000 'open 96 497; sleep 3; xdotool key Return' # the dialog's default is Overwrite
+    # The dialog's default is Overwrite.
+    drop up '30000000 hold' 'open 96 497; sleep 3; xdotool key Return' \
+        'check "$label: the old file is untouched after a cut upload over it" "[ $(stored_hash "$user" big.bin) = $old ]"; rm "$CUT_FILE.hold"'
     shot "$label-3-cut-over-old-file"
-    check "$label: the old file is untouched after a cut upload over it" "[ $(stored_hash "$user" big.bin) = $old ]"
-    choose_resume
-    waitfor "[ \$(stored_hash $user big.bin) = $sent ]"
+    carry_on "$user" "$sent"
     check "$label: resumed upload over an old file, stored content is the new file" "[ $(stored_hash "$user" big.bin) = $sent ]"
 
     sleep 2
