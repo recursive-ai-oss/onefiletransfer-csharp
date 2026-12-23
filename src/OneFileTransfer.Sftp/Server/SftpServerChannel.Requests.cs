@@ -118,9 +118,10 @@ internal sealed partial class ServerChannel
             {
                 return;
             }
-            catch (Exception)
+            catch (Exception e)
             {
                 // Not one of the library's failures. Nothing about it is sent to the client.
+                _session.Host.ReportHandlerError(e);
                 reply = Status(id, StatusCode.Failure, "Failure.");
             }
 

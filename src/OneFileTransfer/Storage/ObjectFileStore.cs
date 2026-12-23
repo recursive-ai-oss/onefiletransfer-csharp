@@ -89,8 +89,9 @@ public abstract class ObjectFileStore : IFileStore
         List<FileEntry> entries = new(page.Items.Count);
         foreach (ObjectItem item in page.Items)
         {
-            // The directory's own marker is not one of its children. A key that is not a plain path cannot be addressed.
-            if (item.Key == prefix || !VirtualPath.TryParseRelative(item.Key, out VirtualPath path))
+            // The directory's own marker is not one of its children. A key that is not a plain path cannot be addressed, and a
+            // key outside what was asked for is not believed.
+            if (item.Key == prefix || !item.Key.StartsWith(prefix, StringComparison.Ordinal) || !VirtualPath.TryParseRelative(item.Key, out VirtualPath path))
             {
                 continue;
             }
@@ -224,7 +225,11 @@ public abstract class ObjectFileStore : IFileStore
             ObjectPage page = await ListObjectsAsync(prefix, delimited: false, token, 1000, cancellationToken).ConfigureAwait(false);
             foreach (ObjectItem item in page.Items)
             {
-                await action(item.Key).ConfigureAwait(false);
+                // Never copy or delete a key outside the directory, whatever the service lists.
+                if (item.Key.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    await action(item.Key).ConfigureAwait(false);
+                }
             }
 
             token = page.ContinuationToken;

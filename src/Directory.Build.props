@@ -9,6 +9,12 @@
     <PackageId>$(PackagePrefix)$(MSBuildProjectName)</PackageId>
   </PropertyGroup>
 
+  <!-- The tests and the fuzz targets reach parsers that are not public. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(LibName).Tests" />
+    <InternalsVisibleTo Include="$(LibName).Fuzz" />
+  </ItemGroup>
+
   <PropertyGroup Label="Library settings">
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>

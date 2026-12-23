@@ -301,6 +301,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
         }
         catch (Exception e) when (e is not (IOException or SocketException or OperationCanceledException or ObjectDisposedException or AuthenticationException or TimeoutException))
         {
+            _host.ReportHandlerError(e);
             await ReplyAsync(451, "The command failed.").ConfigureAwait(false);
         }
     }

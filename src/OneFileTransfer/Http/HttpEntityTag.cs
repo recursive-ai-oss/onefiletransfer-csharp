@@ -10,12 +10,9 @@ public readonly record struct HttpEntityTag
     public HttpEntityTag(string opaqueTag, bool isWeak = false)
     {
         ArgumentNullException.ThrowIfNull(opaqueTag);
-        foreach (char c in opaqueTag)
+        if (!IsOpaque(opaqueTag))
         {
-            if (c is <= ' ' or '"' or '\u007f' or > '\u00ff')
-            {
-                throw new ArgumentException("Not an entity tag.", nameof(opaqueTag));
-            }
+            throw new ArgumentException("Not an entity tag.", nameof(opaqueTag));
         }
 
         OpaqueTag = opaqueTag;
@@ -68,7 +65,7 @@ public readonly record struct HttpEntityTag
             }
 
             int close = text.IndexOf('"', i + 1);
-            if (close < 0 || text.AsSpan(i + 1, close - i - 1).IndexOfAnyInRange('\0', ' ') >= 0)
+            if (close < 0 || !IsOpaque(text.AsSpan(i + 1, close - i - 1)))
             {
                 return false;
             }
@@ -85,5 +82,19 @@ public readonly record struct HttpEntityTag
                 return false;
             }
         }
+    }
+
+    // RFC 9110 section 8.8.3: no controls, spaces or quotes, and nothing beyond a single byte.
+    private static bool IsOpaque(ReadOnlySpan<char> tag)
+    {
+        foreach (char c in tag)
+        {
+            if (c is <= ' ' or '"' or '\u007f' or > '\u00ff')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
