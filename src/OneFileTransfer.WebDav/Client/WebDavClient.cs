@@ -516,11 +516,19 @@ public sealed partial class WebDavClient : IAsyncDisposable
 
     private static Uri? SameResource(Uri url, Uri location)
     {
-        Uri next = location.IsAbsoluteUri ? location : new Uri(url, location);
-        return DavReplies.SameOrigin(url, next) && next.Query.Length == 0 && next.UserInfo.Length == 0
-            && string.Equals(url.AbsolutePath.TrimEnd('/'), next.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal)
-                ? next
-                : null;
+        try
+        {
+            Uri next = location.IsAbsoluteUri ? location : new Uri(url, location);
+            return DavReplies.SameOrigin(url, next) && next.Query.Length == 0 && next.UserInfo.Length == 0
+                && string.Equals(url.AbsolutePath.TrimEnd('/'), next.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal)
+                    ? next
+                    : null;
+        }
+        catch (UriFormatException)
+        {
+            // The header is the server's: it need not be anything a URI can be made of.
+            return null;
+        }
     }
 
     private async Task<HttpResponseMessage> ExchangeAsync(HttpRequestMessage request, CancellationToken limit, CancellationToken cancellationToken)

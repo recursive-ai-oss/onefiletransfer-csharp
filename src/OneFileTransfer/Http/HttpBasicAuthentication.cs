@@ -133,7 +133,7 @@ public sealed class HttpBasicAuthentication
         exchange.ResponseHeaders["WWW-Authenticate"] = $"Basic realm=\"{Realm}\", charset=\"UTF-8\"";
     }
 
-    private static bool TryDecode(string field, out string userName, out string password)
+    internal static bool TryDecode(string field, out string userName, out string password)
     {
         userName = password = string.Empty;
         if (!field.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))

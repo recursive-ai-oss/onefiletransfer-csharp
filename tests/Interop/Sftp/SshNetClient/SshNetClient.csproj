@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SSH.NET as a client of the server, over the network only: nothing of this library is referenced. Restored from the
+       folder tools/fetch-sshnet.sh fills, so it is not part of the solution. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>SshNetClient</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>false</IsAotCompatible>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" Version="[2026.0.1]" />
+  </ItemGroup>
+
+</Project>

@@ -112,7 +112,7 @@ internal sealed class Http1RequestHead
         fields.Append(name, value);
     }
 
-    private static (string Method, HttpRequestTarget Target, bool Http10) ParseRequestLine(ReadOnlySpan<byte> line)
+    internal static (string Method, HttpRequestTarget Target, bool Http10) ParseRequestLine(ReadOnlySpan<byte> line)
     {
         int first = line.IndexOf((byte)' ');
         int last = line.LastIndexOf((byte)' ');
