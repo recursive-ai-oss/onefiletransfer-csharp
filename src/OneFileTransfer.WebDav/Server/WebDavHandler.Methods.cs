@@ -257,9 +257,10 @@ public sealed partial class WebDavHandler
             throw new DavException(400);
         }
 
+        // The root cannot be moved or replaced, and nothing can go onto itself (RFC 4918 section 9.8.5).
         if (source.IsRoot || destination.IsRoot || source == destination)
         {
-            throw new DavException(403);
+            throw session.RefusePath((source.IsRoot ? source : destination).Value, "the root, or the source itself, as destination");
         }
 
         FileEntry from = await StatAsync(request, source).ConfigureAwait(false) ?? throw new DavException(404);
