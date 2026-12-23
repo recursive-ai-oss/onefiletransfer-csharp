@@ -9,6 +9,11 @@ namespace RecursiveAI.OneFileTransfer.Interop.Ftp;
 /// to <see cref="ControlPort"/>; the server announces <see cref="Address"/> in its passive replies, and the relay listens
 /// there on every passive port. TLS passes through untouched.
 /// <para>
+/// <c>controlAddress</c> moves the control port off 127.0.0.1, for a client that only uses extended passive mode and so
+/// opens data connections to the address of the control connection. <c>observe</c> is asked for a reader of each direction
+/// (<c>up</c> or <c>down</c>) of each data connection.
+/// </para>
+/// <para>
 /// To cut, write <c>up 1000000</c> or <c>down 1000000</c> into the cut file: the next connection that carries that many bytes
 /// in that direction is reset, and so is every other connection open through the relay. The file is deleted when it fires.
 /// </para>
@@ -16,13 +21,17 @@ namespace RecursiveAI.OneFileTransfer.Interop.Ftp;
 internal sealed class CuttingRelay : IDisposable
 {
     private readonly string _cutFile;
+    private readonly int _serverControlPort;
+    private readonly Func<string, Action<ReadOnlyMemory<byte>>>? _observe;
     private readonly List<TcpListener> _listeners = [];
     private readonly HashSet<Socket> _sockets = [];
 
-    public CuttingRelay(int serverPort, int firstPassivePort, int passivePorts, string cutFile)
+    public CuttingRelay(int serverPort, int firstPassivePort, int passivePorts, string cutFile, IPAddress? controlAddress = null, Func<string, Action<ReadOnlyMemory<byte>>>? observe = null)
     {
         _cutFile = cutFile;
-        ControlPort = Listen(new IPEndPoint(IPAddress.Loopback, 0), serverPort);
+        _observe = observe;
+        _serverControlPort = serverPort;
+        ControlPort = Listen(new IPEndPoint(controlAddress ?? IPAddress.Loopback, 0), serverPort);
         for (int port = firstPassivePort; port < firstPassivePort + passivePorts; port++)
         {
             Listen(new IPEndPoint(Address, port), port);
@@ -75,7 +84,8 @@ internal sealed class CuttingRelay : IDisposable
         try
         {
             await server.ConnectAsync(IPAddress.Loopback, target);
-            await Task.WhenAll(CopyAsync(client, server, "up"), CopyAsync(server, client, "down"));
+            bool isData = target != _serverControlPort;
+            await Task.WhenAll(CopyAsync(client, server, "up", isData), CopyAsync(server, client, "down", isData));
         }
         catch (Exception e) when (e is SocketException or ObjectDisposedException)
         {
@@ -94,13 +104,15 @@ internal sealed class CuttingRelay : IDisposable
         }
     }
 
-    private async Task CopyAsync(Socket from, Socket to, string direction)
+    private async Task CopyAsync(Socket from, Socket to, string direction, bool isData)
     {
         byte[] buffer = new byte[16 * 1024];
         long total = 0;
         int read;
+        Action<ReadOnlyMemory<byte>>? seen = isData ? _observe?.Invoke(direction) : null;
         while ((read = await from.ReceiveAsync(buffer)) > 0)
         {
+            seen?.Invoke(buffer.AsMemory(0, read));
             await to.SendAsync(buffer.AsMemory(0, read));
             total += read;
             if (ShouldCut(direction, total))

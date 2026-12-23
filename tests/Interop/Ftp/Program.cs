@@ -18,6 +18,18 @@ using RecursiveAI.OneFileTransfer.Users;
 // --memory moves that much each way through a store that keeps nothing and reports the process's peak resident memory.
 // Client output is kept under the work directory. All credentials and certificates are made for the run.
 
+// --peer drives our client against an FTP server that peers.sh started (see PeerServers.cs).
+if (args.Contains("--peer"))
+{
+    return await PeerServers.RunAsync(args);
+}
+
+// --share serves a folder of local disk for a client a script drives (see LocalShare.cs).
+if (args.Contains("--share"))
+{
+    return await LocalShare.RunAsync(args);
+}
+
 // --story runs the release story instead (see ReleaseStory.cs): configured users on local disk and S3, curl, and our
 // client pulling from vsftpd.
 if (args.Contains("--story"))
