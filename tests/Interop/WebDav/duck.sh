@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Drives Cyberduck's command line tool, duck, as a black box, against this library's FTPS, SFTP and WebDAV servers, each
-# serving local disk: login, transfers, resumed transfers that a dropped network cut, rename, delete, a refused login and
-# paths that try to leave the user's root. Every upload is checked by reading the server's disk.
+# serving local disk or the storage target that OFT_TARGET names (start a stand-in with ../target.sh): login, transfers, resumed transfers that a dropped network cut, rename, delete, a refused login and
+# paths that try to leave the user's root. Every upload is checked against what the server holds.
 #
 # Usage: tests/Interop/WebDav/duck.sh [work directory] [ftps] [sftp] [webdav]
 #   DUCK_ROOT          what tools/fetch-duck.sh printed
 #   INTEROP_FTP_DLL    tests/Interop/Ftp, built (it serves FTPS, and relays the FTPS and WebDAV connections it cuts)
 #   INTEROP_WEBDAV_DLL tests/Interop/WebDav, built
 #   INTEROP_SFTP_HOST  tests/Interop/SftpHost, built with IncludeSftp=true
+#   STORE_DLL          tests/Interop/Store, built, for a target other than local disk
 # A project not given is built into the work directory; SftpHost then needs a package source that has OneSsh
 # (RestoreAdditionalProjectSources).
 # Needs dotnet, bwrap, openssl, python3 and keytool (any Java's).
@@ -24,6 +25,7 @@ mkdir -p "$work"
 work=$(cd "$work" && pwd -P)
 duck_root=$(cd "${DUCK_ROOT:?set it to what tools/fetch-duck.sh printed}" && pwd -P)
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/../target.sh"
 # driver <variable's value> <project> <assembly>: the built assembly, building it into the work directory when none is given.
 driver() {
     if [ -n "$1" ]; then realpath "$1"; return; fi
@@ -163,7 +165,7 @@ for protocol in $protocols; do
             base=ftps://localhost:$ftps_port relay=ftps://127.0.0.2:$ftps_relay
             mode="explicit FTPS, passive" ;;
         sftp)
-            user=lena secret=$password files=$work/sftp/files/lena cut=$work/sftp/cut
+            user=sam secret=$password files=$work/sftp/files/sam cut=$work/sftp/cut
             base=sftp://127.0.0.1:$sftp_port relay=sftp://127.0.0.1:$sftp_relay
             mode="SFTP" ;;
         webdav)
@@ -172,22 +174,23 @@ for protocol in $protocols; do
             mode="WebDAV over TLS" ;;
         *) echo "unknown protocol $protocol" >&2; exit 64 ;;
     esac
-    echo "== $protocol: $mode, password login, duck as the client of our server, local disk"
+    echo "== $protocol: $mode, password login, duck as the client of our server, ${OFT_TARGET:-local} target"
     login=(--username "$user" --password "$secret")
+    at() { served "${files%/*}" "$user" "$1"; }
 
     duck "${login[@]}" --mkdir "$base/dir/"
-    check "create directory" "[ -d '$files/dir' ]"
+    check "create directory" "[ -d '$(at dir)' ]"
     duck "${login[@]}" --upload "$base/dir/a.bin" "$local_dir/new.bin"
-    check "upload: 12 MiB, bytes compared on the server's disk" "same '$local_dir/new.bin' '$files/dir/a.bin'"
+    check "upload: 12 MiB, bytes compared on the server" "same '$local_dir/new.bin' '$(at dir/a.bin)'"
     duck "${login[@]}" --longlist "$base/dir/"
     check "list" "grep -q 'a\.bin' '$work/duck.log'"
     rm -f "$local_dir/down.bin"
     duck "${login[@]}" --download "$base/dir/a.bin" "$local_dir/down.bin"
     check "download: bytes compared" "same '$local_dir/new.bin' '$local_dir/down.bin'"
     duck "${login[@]}" --move "$base/dir/a.bin" "$base/dir/b.bin"
-    check "rename" "[ ! -e '$files/dir/a.bin' ] && same '$local_dir/new.bin' '$files/dir/b.bin'"
+    check "rename" "[ ! -e '$(at dir/a.bin)' ] && same '$local_dir/new.bin' '$(at dir/b.bin)'"
     duck "${login[@]}" --delete "$base/dir/b.bin"
-    check "delete" "[ ! -e '$files/dir/b.bin' ]"
+    check "delete" "[ ! -e '$(at dir/b.bin)' ]"
 
     # Download cut part way, onto an existing longer file, then resumed.
     duck "${login[@]}" --upload "$base/whole.bin" "$local_dir/new.bin"
@@ -209,19 +212,19 @@ for protocol in $protocols; do
         new_file "$local_dir/old-$name" $((old_mib * MiB))
         new_file "$local_dir/new-$name" $((12 * MiB))
         duck "${login[@]}" --upload "$base/over-$name.bin" "$local_dir/old-$name"
-        same "$local_dir/old-$name" "$files/over-$name.bin" || fail "could not put the old file there"
+        same "$local_dir/old-$name" "$(at over-$name.bin)" || fail "could not put the old file there"
         echo "up $((cut_mib * MiB))" >"$cut"
         duck "${login[@]}" --existing overwrite --upload "$relay/over-$name.bin" "$local_dir/new-$name"
         check "the upload was cut (duck exit $?)" "[ ! -e '$cut' ]"
         sleep 3
-        echo "note after the cut the file on the server is $(describe "$files/over-$name.bin" "$local_dir/old-$name" "$local_dir/new-$name")"
+        echo "note after the cut the file on the server is $(describe "$(at over-$name.bin)" "$local_dir/old-$name" "$local_dir/new-$name")"
         duck "${login[@]}" --existing resume --upload "$relay/over-$name.bin" "$local_dir/new-$name"
         status=$?
-        state=$(describe "$files/over-$name.bin" "$local_dir/old-$name" "$local_dir/new-$name")
+        state=$(describe "$(at over-$name.bin)" "$local_dir/old-$name" "$local_dir/new-$name")
         what="upload resumed after a cut, over an existing file ($name)"
-        if same "$files/over-$name.bin" "$local_dir/new-$name"; then
+        if same "$(at over-$name.bin)" "$local_dir/new-$name"; then
             ok "$what, duck exit $status: the file on the server is $state"
-        elif same "$files/over-$name.bin" "$local_dir/old-$name" && grep -qE 'Transfer incomplete|Connection failed|^Upload .* failed' "$work/duck.log"; then
+        elif same "$(at over-$name.bin)" "$local_dir/old-$name" && grep -qE 'Transfer incomplete|Connection failed|^Upload .* failed' "$work/duck.log"; then
             # Safe, not resumed: duck gave up and the old file is whole.
             ok "$what, not resumed and nothing changed, duck exit $status: $(grep -m1 -E '^< HTTP/1.1 400|^< [45][0-9][0-9] |Connection failed|Resume |\. failed|Unexpected' "$work/duck.log" | cut -c1-150)"
         else
@@ -234,27 +237,27 @@ for protocol in $protocols; do
     check "denied login (wrong password), duck exit $status: $(grep -m1 -iE 'login failed|^Login ' "$work/duck.log")" \
         "[ $status -ne 0 ] && grep -qi 'login failed' '$work/duck.log'"
 
-    # A file next to the user's root. duck resolves "../" itself before it sends a path, so the server is also asked with
+    # A file of another user, beside this one's root. duck resolves "../" itself before it sends a path, so the server is also asked with
     # the Windows form, which duck sends as it is.
-    outside=$(dirname "$files")/outside.bin
-    new_file "$outside" 1024
-    cp "$outside" "$local_dir/secret"
+    new_file "$local_dir/secret" 1024
+    store_put "${files%/*}" "$local_dir/secret" other outside.bin
+    outside() { served "${files%/*}" other outside.bin; }
     rm -f "$local_dir/stolen.bin"
-    duck "${login[@]}" --download "$base/../outside.bin" "$local_dir/stolen.bin"
+    duck "${login[@]}" --download "$base/../other/outside.bin" "$local_dir/stolen.bin"
     check "../ download: nothing from outside the root arrives (duck exit $?)" "! same '$local_dir/stolen.bin' '$local_dir/secret'"
-    duck "${login[@]}" --upload "$base/../outside.bin" "$local_dir/new.bin"
-    check "../ upload: the file outside the root is unchanged (duck exit $?)" "same '$outside' '$local_dir/secret'"
+    duck "${login[@]}" --upload "$base/../other/outside.bin" "$local_dir/new.bin"
+    check "../ upload: the file outside the root is unchanged (duck exit $?)" "same '$(outside)' '$local_dir/secret'"
     for direction in download upload; do
         rm -f "$local_dir/stolen.bin"
         if [ $direction = download ]; then
-            duck "${login[@]}" --download "$base/..\\outside.bin" "$local_dir/stolen.bin"
+            duck "${login[@]}" --download "$base/..\\other\\outside.bin" "$local_dir/stolen.bin"
         else
-            duck "${login[@]}" --upload "$base/..\\outside.bin" "$local_dir/new.bin"
+            duck "${login[@]}" --upload "$base/..\\other\\outside.bin" "$local_dir/new.bin"
         fi
         status=$?
         seen=$(grep -E '^< (HTTP/1.1 4|5[0-9][0-9] )' "$work/duck.log" | grep -v ' 405 ' | tail -n 1 | cut -c3-)
         check "..\\ $direction refused by the server (duck exit $status): ${seen:-$(last)}" \
-            "{ [ $status -ne 0 ] || grep -q '^< 5' '$work/duck.log'; } && same '$outside' '$local_dir/secret' && [ ! -e '$local_dir/stolen.bin' ] && [ ! -e '$files/..\\outside.bin' ]"
+            "{ [ $status -ne 0 ] || grep -q '^< 5' '$work/duck.log'; } && same '$(outside)' '$local_dir/secret' && [ ! -e '$local_dir/stolen.bin' ] && ! store_ls '${files%/*}' $user | grep -qF 'outside'"
     done
 done
 

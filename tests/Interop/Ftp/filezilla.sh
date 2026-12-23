@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Drives the FileZilla client, as a black box, against the release-story server (ReleaseStory.cs), over FTPS as the user
-# on local disk and as the user on S3: upload, list and download; renaming, creating and deleting files and directories;
+# on local disk and as the user on the storage target that OFT_TARGET names (local disk when not set): upload, list and download; renaming, creating and deleting files and directories;
 # resuming uploads and a download that a dropped network cut part way; keeping modification times. Its GUI is operated
 # with xdotool on a private Xvfb.
 #
-# Usage: tests/Interop/Ftp/filezilla.sh <filezilla root> <driver dll> <minio> <work directory>
+# Usage: tests/Interop/Ftp/filezilla.sh <filezilla root> <driver dll> <work directory> [lena|sam ...]
 #   <filezilla root>  what tools/fetch-filezilla.sh printed
 #   <driver dll>      the built tests/Interop/Ftp assembly
+# The users are lena, on local disk, and sam, on the target; both by default. For a target other than local disk, start a
+# stand-in with tests/Interop/target.sh and set STORE_DLL to tests/Interop/Store, built.
 # Needs dotnet, curl, ffmpeg or scrot (for screenshots) and Xvfb. Screenshots and logs are left in the work directory.
 # Every start of FileZilla gets a home and XDG folders of its own inside the work directory and no session bus, so that
 # it cannot reach, or mount, anything of the person running this.
@@ -14,12 +16,14 @@
 set -u
 
 umask 077
-[ $# -eq 4 ] || { echo "usage: $0 <filezilla root> <driver dll> <minio> <work directory>" >&2; exit 64; }
+[ $# -ge 3 ] || { echo "usage: $0 <filezilla root> <driver dll> <work directory> [lena|sam ...]" >&2; exit 64; }
 root=$(cd "$1" && pwd)
 driver=$2
-minio=$3
-mkdir -p "$4"
-work=$(cd "$4" && pwd -P)
+mkdir -p "$3"
+work=$(cd "$3" && pwd -P)
+shift 3
+users=${*:-lena sam}
+. "$(dirname "$0")/../target.sh"
 
 # Deletes what an earlier run left, and only when nothing is mounted under it: a desktop program's services can mount the
 # user's files below its runtime folder, and deleting through such a mount would delete the files.
@@ -76,7 +80,7 @@ check() {
     if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; failures=$((failures + 1)); fi
 }
 
-dotnet "$driver" --story --serve --minio "$minio" --work "$work/story" >"$work/server.log" 2>&1 &
+dotnet "$driver" --story --serve --work "$work/story" >"$work/server.log" 2>&1 &
 server=$!
 for _ in $(seq 450); do [ -f "$work/story/server.env" ] && break; sleep 0.2; done
 [ -f "$work/story/server.env" ] || { echo "the server did not start"; cat "$work/server.log"; exit 1; }
@@ -131,7 +135,7 @@ connect() {
 EOF
     filezilla_in "$here" "$scheme://$user:$PASSWORD@localhost:$port" --local="$here/local" >"$here/filezilla.log" 2>&1 &
     client=$!
-    sleep 4
+    sleep 8 # a loaded machine shows the welcome dialog late
     click 773 610 # the welcome dialog's OK
     sleep 2
     shot "$label-1-certificate"
@@ -146,35 +150,17 @@ disconnect() {
     client=
 }
 
-s3() { curl -q -sS --fail --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_USER" "$@"; }
-
 # What the storage holds for a user, read and changed without going through FTP.
-stored_hash() {
-    if [ "$1" = lena ]; then cat "$FILES/lena/$2" 2>/dev/null; else s3 "$S3_URL/sam/$2" 2>/dev/null; fi | sha256sum | cut -d' ' -f1
-}
-exists() { if [ "$1" = lena ]; then [ -e "$FILES/lena/$2" ]; else s3 -o /dev/null "$S3_URL/sam/$2" 2>/dev/null; fi; }
-seed() { if [ "$1" = lena ]; then cp "$3" "$FILES/lena/$2"; else s3 -T "$3" "$S3_URL/sam/$2"; fi; }
-keys() { s3 "$S3_URL?list-type=2&prefix=sam/" | grep -o '<Key>[^<]*' | sed 's|<Key>sam/||' | grep . | sort; }
-names() {
-    if [ "$1" = lena ]; then
-        find "$FILES/lena" -mindepth 1 \( -type d -printf '%P/\n' -o -printf '%P\n' \) | sort | tr '\n' ' '
-    else
-        keys | tr '\n' ' '
-    fi
-}
-empty() {
-    if [ "$1" = lena ]; then
-        mkdir -p "$FILES/lena"
-        find "$FILES/lena" -xdev -mindepth 1 -delete
-    else
-        local key
-        for key in $(keys); do s3 -X DELETE "$S3_URL/sam/$key"; done
-    fi
-}
+at() { served "$FILES" "$1" "$2"; }
+stored_hash() { cat "$(at "$1" "$2")" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+exists() { [ -e "$(at "$1" "$2")" ]; }
+seed() { store_put "$FILES" "$3" "$1" "$2"; }
+names() { store_ls "$FILES" "$1" | tr '\n' ' '; }
+empty() { store_clear "$FILES" "$1"; }
 count() { grep -c "$1" "$work/server.log"; }
 
-# drop <up|down> <bytes> <command>: runs the command, which starts a transfer, and waits until the network has been
-# dropped under it and FileZilla has had time to connect again.
+# drop <up|down> <bytes> <command> [then]: runs the command, which starts a transfer, waits until the network has been
+# dropped under it, runs "then" at once, and gives FileZilla time to connect again.
 drop() {
     local before
     before=$(count 'relay: dropped')
@@ -182,12 +168,20 @@ drop() {
     eval "$3"
     waitfor "[ \$(count 'relay: dropped') -gt $before ]"
     check "the network was dropped part way ($1)" "[ $(count 'relay: dropped') -gt $before ]"
+    eval "${4:-}"
     sleep 5
 }
 
 # The dialog FileZilla shows when the target of a transfer exists is as wide as the paths in it, so it is driven by
 # keyboard: it opens with Overwrite selected, and Resume is four choices further down.
 choose_resume() { xdotool key Down Down Down Down; sleep 1; xdotool key Return; }
+
+# carry_on <user> <hash>: waits until the cut upload of big.bin has been finished, choosing Resume when FileZilla asks.
+carry_on() {
+    for _ in $(seq 20); do [ "$(stored_hash "$1" big.bin)" != "$2" ] || return 0; sleep 1; done
+    choose_resume
+    waitfor "[ \$(stored_hash $1 big.bin) = $2 ]"
+}
 
 # resume <user>: uploads of a new file and over an old one, and a download, each cut and then carried on.
 resume() {
@@ -199,11 +193,12 @@ resume() {
     old=$(hash "$here/local/big.bin")
     connect "$label" "$user" ftpes "$RELAY_PORT"
 
-    drop up 20000000 'open 96 497'
+    # FileZilla connects again at once and carries on, by itself or after asking, so after each cut upload the network is
+    # held down until the storage has been looked at.
+    drop up '20000000 hold' 'open 96 497' \
+        'check "$label: nothing is stored after a cut upload of a new file" "! exists $user big.bin"; rm "$CUT_FILE.hold"'
     shot "$label-2-cut-new-file"
-    check "$label: nothing is stored after a cut upload of a new file" "! exists $user big.bin"
-    choose_resume
-    waitfor "[ \$(stored_hash $user big.bin) = $old ]"
+    carry_on "$user" "$old"
     check "$label: resumed upload of a new file, stored content matches" "[ $(stored_hash "$user" big.bin) = $old ]"
     if [ "$user" = lena ]; then
         sleep 1
@@ -215,11 +210,11 @@ resume() {
     sleep 2
     xdotool key F5
     sleep 2
-    drop up 30000000 'open 96 497; sleep 3; xdotool key Return' # the dialog's default is Overwrite
+    # The dialog's default is Overwrite.
+    drop up '30000000 hold' 'open 96 497; sleep 3; xdotool key Return' \
+        'check "$label: the old file is untouched after a cut upload over it" "[ $(stored_hash "$user" big.bin) = $old ]"; rm "$CUT_FILE.hold"'
     shot "$label-3-cut-over-old-file"
-    check "$label: the old file is untouched after a cut upload over it" "[ $(stored_hash "$user" big.bin) = $old ]"
-    choose_resume
-    waitfor "[ \$(stored_hash $user big.bin) = $sent ]"
+    carry_on "$user" "$sent"
     check "$label: resumed upload over an old file, stored content is the new file" "[ $(stored_hash "$user" big.bin) = $sent ]"
 
     sleep 2
@@ -303,12 +298,8 @@ run() {
     waitfor "grep -q 'Upload Succeeded user=$user path=/$label.bin bytes=3000000' '$work/server.log'"
     sleep 2
     shot "$label-2-uploaded"
-    local stored=$here/stored
-    if [ "$user" = lena ]; then
-        cp "$FILES/lena/$label.bin" "$stored" 2>/dev/null
-    else
-        curl -q -sS --fail --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_USER" -o "$stored" "$S3_URL/sam/$label.bin"
-    fi
+    local stored
+    stored=$(at "$user" "$label.bin")
     check "$label: upload as $user over $scheme, stored content matches" "[ \"$(hash "$stored")\" = $sent ]"
 
     # Download what the remote listing shows, into an emptied local directory.
@@ -324,20 +315,16 @@ run() {
     disconnect
 
     # Leave the user's directory empty, so that the next run's file is again the only one listed.
-    if [ "$user" = lena ]; then
-        rm -f "$FILES/lena/$label.bin"
-    else
-        curl -q -sS --fail --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_USER" -X DELETE "$S3_URL/sam/$label.bin"
-    fi
+    empty "$user"
 }
 
 (filezilla_in "$work/runs/version" --version 2>/dev/null) | grep -m1 "^FileZilla"
-run sam-explicit sam ftpes "$EXPLICIT_PORT"
-run lena-explicit lena ftpes "$EXPLICIT_PORT"
-run sam-implicit sam ftps "$IMPLICIT_PORT"
-
+for user in $users; do
+    run "$user-explicit" "$user" ftpes "$EXPLICIT_PORT"
+    [ "$user" != sam ] || run sam-implicit sam ftps "$IMPLICIT_PORT"
+done
 check "no upload or download failed on the server" "! grep -E 'audit (Upload|Download) (Failed|Denied)' '$work/server.log'"
-for user in lena sam; do
+for user in $users; do
     manage $user
     resume $user
 done

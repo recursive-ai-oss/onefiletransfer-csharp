@@ -18,8 +18,36 @@ trap cleanup EXIT
 
 port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 https=$(port); ftp=$(port); plain=$(port); url=https://127.0.0.1:$https
+# The sample's storage is local disk; OFT_TARGET (see ../target.sh) replaces it.
+storage=()
+set_storage() { storage+=("--FileTransfer:storage:default:$1"); }
+case ${OFT_TARGET:-local} in
+    local) ;;
+    minio | seaweedfs)
+        for setting in type=s3 "bucket=$OFT_TARGET_BUCKET" "endpoint=$OFT_TARGET_ENDPOINT" region=us-east-1 allowInsecureHttp=true \
+            accessKeyId=test-access-key secretAccessKey=test-secret-key-not-a-real-one; do set_storage "$setting"; done
+        ;;
+    azure)
+        for setting in type=azureBlob "container=$OFT_TARGET_BUCKET" connectionString=UseDevelopmentStorage=true \
+            "endpoint=$OFT_TARGET_ENDPOINT/devstoreaccount1" allowInsecureHttp=true; do set_storage "$setting"; done
+        ;;
+    *)
+        echo "SKIP: the sample's configuration cannot name ${OFT_TARGET} with test credentials"
+        exit 77
+        ;;
+esac
+# The local directory is a setting no other storage type takes.
+[ "${OFT_TARGET:-local}" = local ] || sed -i 's/, "directory": "data\/files\/{user}"//' "$host/appsettings.json"
+# A sample built with SFTP reads a second settings file and needs a host key.
+sftp=()
+if compgen -G "$(dirname "$dll")/*OneFileTransfer.Sftp.dll" >/dev/null; then
+    cp "$sample/appsettings.Sftp.json" "$host/"
+    mkdir -p "$host/data"
+    ssh-keygen -q -t ed25519 -N "" -f "$host/data/ssh_host_ed25519_key"
+    sftp=("--FileTransfer:sftp:port=$(port)")
+fi
 serve() {
-    dotnet "$dll" --contentRoot "$host" "--Kestrel:Endpoints:Https:Url=$url" --FileTransfer:ftp:port="$ftp" "$@" >>"$work/host.log" 2>&1 &
+    dotnet "$dll" --contentRoot "$host" ${storage[@]+"${storage[@]}"} "--Kestrel:Endpoints:Https:Url=$url" --FileTransfer:ftp:port="$ftp" ${sftp[@]+"${sftp[@]}"} "$@" >>"$work/host.log" 2>&1 &
     pid=$!
     for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$https") 2>/dev/null && return; sleep 0.1; done
     echo "the server did not start"; cat "$work/host.log"; exit 1

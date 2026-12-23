@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Http;
@@ -47,7 +48,7 @@ internal static class DesktopShare
             // Letters in Latin-1 and one that is not (the euro sign), to see which encoding a client uses.
             ["carol"] = "p\u00E4ssw\u00F6rd \u20AC " + RandomNumberGenerator.GetHexString(16),
         };
-        Storage shared = Storage.Local(Path.Combine(data, "alice"), "");
+        Storage shared = InteropTarget.Create(Storage.Local(Path.Combine(data, "alice"), ""), "alice");
         Directory.CreateDirectory(Path.Combine(data, "alice"));
         var log = TextWriter.Synchronized(new StreamWriter(Path.Combine(work, "requests.log")) { AutoFlush = true });
 

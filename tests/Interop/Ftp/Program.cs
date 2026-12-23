@@ -7,6 +7,7 @@ using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Ftp;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Interop.Ftp;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -62,8 +63,16 @@ string authority = Path.Combine(work, "test-certificate.pem");
 File.WriteAllText(authority, certificate.ExportCertificatePem());
 using TlsSettings tls = TlsSettings.FromPem(certificate.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
 
-var store = new MemoryFileStore(1L << 30);
-var storage = Storage.Custom(store);
+// Local disk below the work directory, or the target the environment names (../Shared/InteropTarget.cs).
+Storage storage = InteropTarget.Create(Storage.Local(Path.Combine(work, "files")));
+string only = Option("--only", "");
+if (only is not ("" or "curl" or "lftp"))
+{
+    Console.WriteLine("no such part: " + only);
+    return 64;
+}
+
+Console.WriteLine($"target: {InteropTarget.Name}");
 var events = new List<string>();
 var audit = new List<AuditEvent>();
 var host = new TransferHost(new TransferHostSettings
@@ -133,8 +142,15 @@ foreach (bool isImplicit in new[] { false, true })
 {
     int port = (isImplicit ? implicitServer : explicitServer).LocalEndPoint.Port;
     string mode = isImplicit ? "implicit" : "explicit";
-    await CurlAsync(mode, port, isImplicit);
-    await LftpAsync(mode, port, isImplicit);
+    if (only is "" or "curl")
+    {
+        await CurlAsync(mode, port, isImplicit);
+    }
+
+    if (only is "" or "lftp")
+    {
+        await LftpAsync(mode, port, isImplicit);
+    }
 }
 
 Console.WriteLine(failures == 0 ? "all checks passed" : $"{failures} checks FAILED");
@@ -163,8 +179,8 @@ async Task CurlAsync(string mode, int port, bool isImplicit)
 
     // Cut an upload off by killing the client, then let it carry on.
     await KilledAsync(curl, [.. common, "--limit-rate", "4M", "-T", source, url + "cut.bin"], log);
-    Check("a killed upload is not published", await store.StatAsync(VirtualPath.Parse($"{user}/cut.bin")) is null && !Uploaded("/cut.bin", user));
-    long? kept = await store.GetSuspendedLengthAsync(VirtualPath.Parse($"{user}/cut.bin"), user);
+    Check("a killed upload is not published", await new StoredFiles(storage, user).StatAsync("cut.bin") is null && !Uploaded("/cut.bin", user));
+    long? kept = await KeptAsync(user, "cut.bin");
     Check($"a killed upload is kept ({kept} bytes)", kept is > 0);
     Check("resume upload", (await Curl("-C", "-", "-T", source, url + "cut.bin")).Code == 0 && await StoredAsync(user, "cut.bin", content));
 
@@ -178,7 +194,7 @@ async Task CurlAsync(string mode, int port, bool isImplicit)
     (code, _) = await Curl("--quote", "RNFR a.bin", "--quote", "RNTO b.bin", url);
     Check("rename", code == 0 && await StoredAsync(user, "b.bin", content));
     (code, _) = await Curl("--quote", "DELE b.bin", url);
-    Check("delete", code == 0 && await store.StatAsync(VirtualPath.Parse($"{user}/b.bin")) is null);
+    Check("delete", code == 0 && await new StoredFiles(storage, user).StatAsync("b.bin") is null);
 
     // What must be refused, with the reply the client was given.
     async Task RefusedAsync(string what, string reply, Func<Task<(int Code, string Out)>> attempt)
@@ -237,8 +253,8 @@ async Task LftpAsync(string mode, int port, bool isImplicit)
     string slow = Path.Combine(work, user + ".slow");
     File.WriteAllText(slow, setup + $"set net:limit-rate 4000000\nput \"{source}\" -o cut.bin\n");
     await KilledAsync(lftp, ["-f", slow], log);
-    Check("a killed upload is not published", await store.StatAsync(VirtualPath.Parse($"{user}/cut.bin")) is null && !Uploaded("/cut.bin", user));
-    long? kept = await store.GetSuspendedLengthAsync(VirtualPath.Parse($"{user}/cut.bin"), user);
+    Check("a killed upload is not published", await new StoredFiles(storage, user).StatAsync("cut.bin") is null && !Uploaded("/cut.bin", user));
+    long? kept = await KeptAsync(user, "cut.bin");
     Check($"a killed upload is kept ({kept} bytes)", kept is > 0);
     Check("resume upload", (await Lftp($"put -c \"{source}\" -o cut.bin")).Code == 0 && await StoredAsync(user, "cut.bin", content));
 
@@ -249,7 +265,7 @@ async Task LftpAsync(string mode, int port, bool isImplicit)
     Check("empty download", code == 0 && File.Exists(local) && new FileInfo(local).Length == 0);
     Check("active mode", (await Lftp($"set ftp:passive-mode no\nput \"{source}\" -o active.bin")).Code == 0 && await StoredAsync(user, "active.bin", content));
     Check("rename", (await Lftp("mv a.bin b.bin")).Code == 0 && await StoredAsync(user, "b.bin", content));
-    Check("delete", (await Lftp("rm b.bin")).Code == 0 && await store.StatAsync(VirtualPath.Parse($"{user}/b.bin")) is null);
+    Check("delete", (await Lftp("rm b.bin")).Code == 0 && await new StoredFiles(storage, user).StatAsync("b.bin") is null);
     Check("directories", (await Lftp("mkdir d\ncd d\nput \"" + empty + "\" -o f\nrm f\ncd ..\nrmdir d")).Code == 0);
 }
 
@@ -267,17 +283,14 @@ bool Uploaded(string path, string user)
     }
 }
 
-async Task<bool> StoredAsync(string user, string name, byte[] expected)
-{
-    var path = VirtualPath.Parse($"{user}/{name}");
-    if (await store.StatAsync(path) is null)
-    {
-        return false;
-    }
+Task<bool> StoredAsync(string user, string name, byte[] expected) => new StoredFiles(storage, user).HoldsAsync(name, expected);
 
-    var stored = new MemoryStream();
-    await store.DownloadAsync(path, stored);
-    return stored.ToArray().AsSpan().SequenceEqual(expected);
+async Task<long?> KeptAsync(string user, string name)
+{
+    StorageLocation location = storage.Resolve(user);
+    return location.Store is IResumableFileStore resumable
+        ? await resumable.GetSuspendedLengthAsync(location.Root.Combine(VirtualPath.ParseRelative(name)), user)
+        : null;
 }
 
 ProcessStartInfo Start(string program, string[] arguments)

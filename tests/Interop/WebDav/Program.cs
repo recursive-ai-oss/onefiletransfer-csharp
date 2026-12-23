@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Sessions;
@@ -60,7 +61,14 @@ string authority = Path.Combine(work, "test-certificate.pem");
 File.WriteAllText(authority, certificate.ExportCertificatePem());
 using TlsSettings tls = TlsSettings.FromPem(certificate.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
 
-Storage local = Storage.Local(Path.Combine(data, "{user}"));
+// Local disk below the work directory, or the target the environment names (../Shared/InteropTarget.cs).
+Storage local = InteropTarget.Create(Storage.Local(Path.Combine(data, "{user}")));
+string only = Option("--only", "");
+if (only is not ("" or "curl" or "cadaver" or "rclone"))
+{
+    Console.WriteLine("no such part: " + only);
+    return 64;
+}
 Storage? remote = null;
 if (s3.Length > 0)
 {
@@ -154,10 +162,21 @@ File.WriteAllBytes(source, content);
 
 foreach (string prefix in remote is null ? [""] : new[] { "", "s3-" })
 {
-    Console.WriteLine(prefix.Length == 0 ? "Local disk storage:" : "S3 storage:");
-    await CurlAsync(prefix + "curl");
-    await CadaverAsync(prefix + "cadaver");
-    await RcloneAsync(prefix + "rclone");
+    Console.WriteLine(prefix.Length == 0 ? $"{InteropTarget.Name} storage:" : "S3 storage:");
+    if (only is "" or "curl")
+    {
+        await CurlAsync(prefix + "curl");
+    }
+
+    if (only is "" or "cadaver")
+    {
+        await CadaverAsync(prefix + "cadaver");
+    }
+
+    if (only is "" or "rclone")
+    {
+        await RcloneAsync(prefix + "rclone");
+    }
 }
 
 Console.WriteLine("Refusals:");
@@ -330,16 +349,15 @@ async Task RefusalsAsync()
     Check($"curl MOVE to /%2e%2e/ refused: {move.Out.Trim()}; audit {denied?.Action} {denied?.Outcome}", move.Out.Contains("status=403", StringComparison.Ordinal) && denied is not null);
 
     before = audit.Count;
-    var upload = await Rclone("reader", "copyto", source, "dav:denied.bin");
-    string? reply = upload.Out.Split('\n').FirstOrDefault(line => line.Contains("403", StringComparison.Ordinal))?.Trim();
+    var upload = await Curl("reader", log, "-w", "status=%{http_code}", "-T", source, root + "/denied.bin");
     AuditEvent? refused = null;
     lock (audit)
     {
         refused = audit.Skip(before).FirstOrDefault(e => e.Outcome == AuditOutcome.Denied && e.UserName == "reader");
     }
 
-    Check($"rclone upload by a read-only user refused (exit {upload.Code}): {reply}; audit {refused?.Action} {refused?.Outcome} {refused?.Path}",
-        upload.Code != 0 && reply is not null && refused is not null && await GoneAsync("reader", "/denied.bin"));
+    Check($"curl upload by a read-only user refused (exit {upload.Code}): status=403; audit {refused?.Action} {refused?.Outcome} {refused?.Path}",
+        upload.Out.Contains("status=403", StringComparison.Ordinal) && refused is not null && await GoneAsync("reader", "/denied.bin"));
 }
 
 // A depth-1 listing of 50,000 files, one large upload and download, and a user's property budget filled.

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # OpenAS2 and our server and client, both directions, on loopback: signed and encrypted messages with synchronous and
-# delayed receipts, compressed both ways round; then a message sent again because its answer was lost and our server restarted.
+# delayed receipts, compressed both ways round and with a delayed receipt; then a message sent again because its answer was lost and our server restarted.
 # Usage: openas2.sh <As2Host.dll> <peers-directory> <work-directory>
 # <peers-directory> is what tools/fetch-as2-peers.sh filled. The work directory is emptied first.
+# What arrives and what we send is on local disk, or on the target OFT_TARGET names (start a stand-in with ../target.sh, and
+# set STORE_DLL to ../Store, built).
 # Ports 14080 to 14083 on loopback, or set BASE_PORT. Needs python3.
 set -euo pipefail
 host=$(realpath "$1")
@@ -15,6 +17,7 @@ theirs=$((ours + 1))
 theirs_receipts=$((ours + 2))
 behind=$((ours + 3))
 dotnet=$(command -v dotnet)
+. "$(dirname "$0")/../target.sh"
 export JAVA_HOME="$peers/jre"
 # So that its log shows the integrity check it makes of our receipts.
 export OPENAS2_LOG_LEVEL=debug
@@ -61,7 +64,7 @@ XML
 
 {
     echo '<partnerships>'
-    for name in ofx openas2 openas2-async openas2-zip openas2-zipafter; do
+    for name in ofx openas2 openas2-async openas2-zip openas2-zipafter openas2-async-zip; do
         alias=openas2
         [ $name = ofx ] && alias=ofx
         echo "    <partner name=\"$name\" as2_id=\"$name\" x509_alias=\"$alias\" email=\"as2@example.invalid\"/>"
@@ -70,6 +73,7 @@ XML
     partnership openas2-async "<attribute name=\"as2_receipt_option\" value=\"http://127.0.0.1:$theirs_receipts\"/>"
     partnership openas2-zip '<attribute name="compression_type" value="ZLIB"/>'
     partnership openas2-zipafter '<attribute name="compression_type" value="ZLIB"/><attribute name="compression_mode" value="compress-after-signing"/>'
+    partnership openas2-async-zip "<attribute name=\"as2_receipt_option\" value=\"http://127.0.0.1:$theirs_receipts\"/><attribute name=\"compression_type\" value=\"ZLIB\"/>"
     cat <<XML
     <partnership name="ofx-to-openas2">
         <sender name="ofx"/><receiver name="openas2"/>
@@ -113,7 +117,7 @@ done
 
 # Drop one file in each outbox; written beside it first, so a half-written file is never picked up.
 mkdir -p "$work/outgoing"
-for name in openas2 openas2-async openas2-zip openas2-zipafter; do
+for name in openas2 openas2-async openas2-zip openas2-zipafter openas2-async-zip; do
     { printf 'ISA*00*~\r\nGS*PO~\n'; head -c 200000 /dev/urandom; } > "$work/outgoing/$name"
     cp "$work/outgoing/$name" "$work/data/$name.edi"
     mv "$work/data/$name.edi" "$work/data/outbox/$name/$name.edi"
@@ -124,10 +128,10 @@ wait $host_pid || status=$?
 host_pid=
 sleep 2
 cat "$work/host.log"
-# What it made of our receipts for its four messages: it compares the integrity check and logs a mismatch.
+# What it made of our receipts for its five messages: it compares the integrity check and logs a mismatch.
 confirmed=$(grep -c 'Message sent and MDN received successfully' "$work/openas2.log" || true)
-if [ "$confirmed" -lt 4 ] || grep -q 'MIC not matched' "$work/openas2.log"; then
-    echo "FAIL OpenAS2 confirmed $confirmed of 4 receipts"
+if [ "$confirmed" -lt 5 ] || grep -q 'MIC not matched' "$work/openas2.log"; then
+    echo "FAIL OpenAS2 confirmed $confirmed of 5 receipts"
     exit 1
 fi
 echo "ok   OpenAS2 confirmed our receipts for its messages"
@@ -168,8 +172,8 @@ sleep 2
 
 if cmp -s "$work/id-1" "$work/id-2"; then echo "ok   sent again under the same Message-ID"; else echo "FAIL sent again under another Message-ID"; exit 1; fi
 if cmp -s "$work/answer-1" "$work/answer-2"; then echo "ok   answered with the original receipt"; else echo "FAIL another receipt"; exit 1; fi
-stored=$(find "$work/inbox/openas2" -name 'resend*' | wc -l)
-if [ "$stored" = 1 ] && cmp -s "$work/inbox/openas2/resend.edi" "$work/outgoing/resend"; then
+stored=$(store_ls "$work/inbox" openas2 | grep -c 'resend')
+if [ "$stored" = 1 ] && cmp -s "$(served "$work/inbox" openas2 resend.edi)" "$work/outgoing/resend"; then
     echo "ok   stored once"
 else
     echo "FAIL stored $stored times"; exit 1

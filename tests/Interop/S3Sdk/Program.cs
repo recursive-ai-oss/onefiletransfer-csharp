@@ -7,6 +7,7 @@ using Amazon.S3;
 using Amazon.S3.Model;
 using Amazon.S3.Transfer;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.S3;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Tls;
@@ -25,6 +26,10 @@ if (Directory.Exists(work))
 
 string root = Path.Combine(work, "storage");
 Directory.CreateDirectory(root);
+// Local disk, or the target the environment names (../Shared/InteropTarget.cs).
+Storage storage = InteropTarget.Create(Storage.Local(root));
+var files = new StoredFiles(storage, "sdk");
+Console.WriteLine($"target: {InteropTarget.Name}");
 
 // Nothing of the caller's configuration reaches the SDK.
 foreach (string variable in Environment.GetEnvironmentVariables().Keys.Cast<string>().Where(k => k.StartsWith("AWS_", StringComparison.Ordinal)).ToList())
@@ -38,7 +43,7 @@ Environment.SetEnvironmentVariable("AWS_SHARED_CREDENTIALS_FILE", Path.Combine(w
 
 string keyId = "TEST" + RandomNumberGenerator.GetHexString(16);
 string secret = RandomNumberGenerator.GetHexString(40);
-var users = new StaticUserProvider([new StaticUser("sdk", Storage.Local(root))
+var users = new StaticUserProvider([new StaticUser("sdk", storage)
 {
     AccessKeys = [new AccessKeyConfiguration { AccessKeyId = keyId, SecretAccessKey = secret }],
 }]);
@@ -90,14 +95,9 @@ async Task RunAsync(bool secure)
         return (await s3.ListBucketsAsync()).Buckets.Any(b => b.BucketName == bucket);
     });
 
-    // Where the server keeps an object.
-    string Disk(string key)
-    {
-        string directory = Directory.EnumerateDirectories(root, bucket, SearchOption.AllDirectories).First();
-        return Path.Combine(directory, key);
-    }
-
-    bool OnDisk(string key, byte[] expected) => File.Exists(Disk(key)) && File.ReadAllBytes(Disk(key)).AsSpan().SequenceEqual(expected);
+    // What the server holds for an object, read from the storage itself.
+    bool Exists(string key) => files.StatAsync(bucket + "/" + key).AsTask().GetAwaiter().GetResult() is not null;
+    bool OnDisk(string key, byte[] expected) => files.HoldsAsync(bucket + "/" + key, expected).GetAwaiter().GetResult();
 
     async Task<byte[]> ReadAsync(GetObjectRequest get)
     {
@@ -127,9 +127,15 @@ async Task RunAsync(bool secure)
     Console.WriteLine($"     client: {wire.Agent}");
     await CheckAsync("get", async () => (await GetAsync(Name)).AsSpan().SequenceEqual(small));
     // Local disk keeps neither a content type nor user metadata; the server says what it has.
-    await CheckAsync("head: length and entity tag; no type or metadata kept on local disk", async () =>
+    await CheckAsync(InteropTarget.IsLocal ? "head: length and entity tag; no type or metadata kept on local disk" : "head: length and entity tag", async () =>
     {
         GetObjectMetadataResponse head = await s3.GetObjectMetadataAsync(bucket, Name);
+        if (!InteropTarget.IsLocal)
+        {
+            Console.WriteLine($"     head: type {head.Headers.ContentType}, {head.Metadata.Count} metadata entries");
+            return head.ContentLength == small.Length && head.ETag == etag;
+        }
+
         return head.ContentLength == small.Length && head.ETag == etag && head.Headers.ContentType == "binary/octet-stream" && head.Metadata.Count == 0;
     });
     await CheckAsync("ranged get", async () =>
@@ -151,7 +157,7 @@ async Task RunAsync(bool secure)
     await CheckAsync("delete", async () =>
     {
         await s3.DeleteObjectAsync(bucket, "copy.bin");
-        return !File.Exists(Disk("copy.bin"));
+        return !Exists("copy.bin");
     });
     await CheckAsync("list 45 keys in pages of 7, then delete them in one request", async () =>
     {
@@ -174,7 +180,7 @@ async Task RunAsync(bool secure)
         while (page.IsTruncated == true);
         bool listed = pages == 7 && keys.SequenceEqual(Enumerable.Range(0, 45).Select(i => $"many/{i:D3}.txt"));
         await s3.DeleteObjectsAsync(new DeleteObjectsRequest { BucketName = bucket, Objects = [.. keys.Select(k => new KeyVersion { Key = k })] });
-        return listed && !Directory.EnumerateFiles(Disk(""), "*.txt", SearchOption.AllDirectories).Any()
+        return listed && !(await files.ListAsync(bucket)).Keys.Any(k => k.EndsWith(".txt", StringComparison.Ordinal))
             && ((await s3.ListObjectsV2Async(new ListObjectsV2Request { BucketName = bucket, Prefix = "many/" })).S3Objects?.Count ?? 0) == 0;
     });
 
@@ -291,7 +297,7 @@ async Task RunAsync(bool secure)
         {
             using HttpResponseMessage response = await plain.PutAsync(new Uri(url), new ByteArrayContent(old[..1000]));
             string body = await response.Content.ReadAsStringAsync();
-            Check($"refused: {what}", response.StatusCode == HttpStatusCode.Forbidden && OnDisk("signed.bin", small) && !File.Exists(Disk("signed.bin.other")),
+            Check($"refused: {what}", response.StatusCode == HttpStatusCode.Forbidden && OnDisk("signed.bin", small) && !Exists("signed.bin.other"),
                 $"{(int)response.StatusCode} {Between(body, "<Code>", "</Code>")}: {Between(body, "<Message>", "</Message>")}");
         }
     }

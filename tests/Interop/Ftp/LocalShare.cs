@@ -28,7 +28,8 @@ internal static class LocalShare
         string password = Environment.GetEnvironmentVariable("PEER_PASSWORD") ?? throw new ArgumentException("PEER_PASSWORD is not set.");
         string files = Directory.CreateDirectory(Path.Combine(work, "files", "alice")).Parent!.FullName;
         using TlsSettings tls = TlsSettings.FromPem(File.ReadAllText(Option("--cert")), File.ReadAllText(Option("--key")));
-        var storage = Storage.Local(Path.Combine(files, "{user}"));
+        // The user's files are in DIR/files/alice, or on the target the environment names.
+        Storage storage = InteropTarget.Create(Storage.Local(Path.Combine(files, "{user}")));
         var host = new TransferHost(new TransferHostSettings
         {
             Authenticator = CallbackAuthenticator.Passwords((name, offered) =>

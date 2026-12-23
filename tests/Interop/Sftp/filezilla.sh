@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Drives the FileZilla client, as a black box, against SftpServer.Listen (tests/Interop/SftpHost/Listen.cs), with a user
-# on local disk and a user on S3: host keys, password and key logins, transfers, a folder of many files, names with spaces
+# Drives the FileZilla client, as a black box, against SftpServer.Listen (tests/Interop/SftpHost/Listen.cs), with the user
+# lena on local disk and the user sam on the storage target that OFT_TARGET names (local disk when not set): host keys, password and key logins, transfers, a folder of many files, names with spaces
 # and other than ASCII, renaming, creating and deleting, modification times, and resuming transfers that a dropped network
 # cut part way. Its GUI is operated with xdotool on a private Xvfb.
 #
-# Usage: tests/Interop/Sftp/filezilla.sh <filezilla root> <SftpHost.dll> <minio> <work directory> [part...]
+# Usage: tests/Interop/Sftp/filezilla.sh <filezilla root> <SftpHost.dll> <work directory> [part...]
 #   <filezilla root>  what tools/fetch-filezilla.sh printed
 #   <SftpHost.dll>    tests/Interop/SftpHost built with IncludeSftp=true
+#   STORE_DLL         tests/Interop/Store, built, for a target other than local disk (start one with target.sh)
 #   part              trust, login, file-lena, file-sam, folder-lena, folder-sam, large-lena, large-sam, manage-lena, manage-sam, resume-lena, resume-sam; all by default
 # Needs dotnet, curl, python3, ssh-keygen, bwrap, Xvfb and ffmpeg (for screenshots). Screenshots and logs are left in the work
 # directory.
@@ -18,13 +19,13 @@
 set -u
 
 umask 077
-[ $# -ge 4 ] || { echo "usage: $0 <filezilla root> <SftpHost.dll> <minio> <work directory> [part...]" >&2; exit 64; }
+[ $# -ge 3 ] || { echo "usage: $0 <filezilla root> <SftpHost.dll> <work directory> [part...]" >&2; exit 64; }
 root=$(cd "$1" && pwd -P)
 driver=$(realpath "$2")
-minio=$(realpath "$3")
-mkdir -p "$4"
-work=$(cd "$4" && pwd -P)
-shift 4
+mkdir -p "$3"
+work=$(cd "$3" && pwd -P)
+shift 3
+. "$(dirname "$0")/../target.sh"
 parts=${*:-trust login file-lena file-sam folder-lena folder-sam large-lena large-sam manage-lena manage-sam resume-lena resume-sam}
 account_home=$(getent passwd "$(id -u)" | cut -d: -f6)
 command -v bwrap >/dev/null || { echo "bwrap is needed to keep FileZilla away from your home directory" >&2; exit 1; }
@@ -59,14 +60,14 @@ if [ -n "$(left_over)" ]; then
     exit 1
 fi
 
-for left in host minio shots runs; do remove "$work/$left"; done
-mkdir -p "$work"/{host/keys,minio,shots,runs}
+for left in host shots runs; do remove "$work/$left"; done
+mkdir -p "$work"/{host/keys,shots,runs}
 rm -f "$work"/host_key "$work"/other_key "$work"/client_key "$work"/client_key.pub "$work"/server*.log
 
 failures=0
-server= store= xvfb= client=
+server= xvfb= client=
 cleanup() {
-    for pid in $client $xvfb $server $store; do kill "$pid" 2>/dev/null; done
+    for pid in $client $xvfb $server; do kill "$pid" 2>/dev/null; done
     wait 2>/dev/null
     for pid in $(left_over); do kill "$pid" 2>/dev/null; done
 }
@@ -79,17 +80,6 @@ waitfor() { for _ in $(seq "${2:-100}"); do eval "$1" && return 0; sleep 0.2; do
 random_hex() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 hash() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
-# The S3 store behind the user sam.
-S3_KEY=sftpinterop
-S3_SECRET=$(random_hex)
-S3_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-MINIO_ROOT_USER=$S3_KEY MINIO_ROOT_PASSWORD=$S3_SECRET MINIO_UPDATE=off \
-    "$minio" server "$work/minio" --address "127.0.0.1:$S3_PORT" --console-address 127.0.0.1:0 >"$work/minio.log" 2>&1 &
-store=$!
-S3_URL=http://127.0.0.1:$S3_PORT/interop
-s3() { curl -q -sS --fail --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_KEY:$S3_SECRET" "$@"; }
-s3 --retry 30 --retry-delay 1 --retry-all-errors -X PUT "$S3_URL" 2>"$work/bucket.log" || { echo "MinIO did not start"; cat "$work/minio.log"; exit 1; }
-
 PASSWORD=$(random_hex)
 PORT=0
 starts=0
@@ -97,8 +87,7 @@ starts=0
 start_server() {
     starts=$((starts + 1))
     rm -f "$work/host/server.env"
-    SFTPHOST_PASSWORD=$PASSWORD SFTPHOST_S3_KEY=$S3_KEY SFTPHOST_S3_SECRET=$S3_SECRET \
-        dotnet "$driver" --listen --work "$work/host" --key "$work/$1" --port "$PORT" --s3 "http://127.0.0.1:$S3_PORT" \
+    SFTPHOST_PASSWORD=$PASSWORD dotnet "$driver" --listen --work "$work/host" --key "$work/$1" --port "$PORT" \
         >"$work/server$starts.log" 2>&1 &
     server=$!
     waitfor "[ -f '$work/host/server.env' ]" 150 || { echo "the server did not start"; cat "$work/server$starts.log"; exit 1; }
@@ -177,38 +166,15 @@ disconnect() {
 }
 
 # What the storage holds for a user, read and changed without going through SFTP.
-stored_hash() {
-    if [ "$1" = lena ]; then cat "$FILES/lena/$2" 2>/dev/null; else s3 "$S3_URL/sam/$2" 2>/dev/null; fi | sha256sum | cut -d' ' -f1
-}
-exists() { if [ "$1" = lena ]; then [ -e "$FILES/lena/$2" ]; else s3 -o /dev/null "$S3_URL/sam/$2" 2>/dev/null; fi; }
-seed() { if [ "$1" = lena ]; then cp "$3" "$FILES/lena/$2"; else s3 -T "$3" "$S3_URL/sam/$2"; fi; }
-keys() {
-    local token= page
-    while :; do
-        page=$(s3 "$S3_URL?list-type=2&prefix=sam/${token:+&continuation-token=$token}" | sed 's/></>\n</g')
-        printf '%s\n' "$page" | sed -n 's|^<Key>sam/\([^<]*\)</Key>$|\1|p'
-        token=$(printf '%s\n' "$page" | sed -n 's|^<NextContinuationToken>\([^<]*\)<.*|\1|p' | sed 's/+/%2B/g; s|/|%2F|g; s/=/%3D/g')
-        [ -n "$token" ] || break
-    done | sed 's/&amp;/\&/g; s/&#39;/'\''/g; s/&apos;/'\''/g' | grep .
-}
+at() { served "$FILES" "$1" "$2"; }
+stored_hash() { cat "$(at "$1" "$2")" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+exists() { [ -e "$(at "$1" "$2")" ]; }
+seed() { store_put "$FILES" "$3" "$1" "$2"; }
+# The files a user has, without the directories.
+keys() { store_ls "$FILES" "$1" | grep -v '/$'; }
 # The names below the user's root, directories with a slash, on one line.
-names() {
-    if [ "$1" = lena ]; then
-        find "$FILES/lena" -mindepth 1 \( -type d -printf '%P/\n' -o -printf '%P\n' \) | LC_ALL=C sort | tr '\n' ' '
-    else
-        keys | LC_ALL=C sort | tr '\n' ' '
-    fi
-}
-empty() {
-    if [ "$1" = lena ]; then
-        mkdir -p "$FILES/lena"
-        find "$FILES/lena" -xdev -mindepth 1 -delete
-    else
-        keys | while IFS= read -r key; do
-            s3 -X DELETE "$S3_URL/sam/$(P="$key" python3 -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["P"]))')"
-        done
-    fi
-}
+names() { store_ls "$FILES" "$1" | tr '\n' ' '; }
+empty() { store_clear "$FILES" "$1"; }
 # The files below a local directory with their content, for comparing two trees.
 tree() { (cd "$1" 2>/dev/null && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum); }
 
@@ -330,7 +296,7 @@ part_folder() {
     if [ "$user" = lena ]; then
         check "$label: folder of 305 files up, names and content match" "[ \"\$(tree \"$FILES/lena/dir with space é\")\" = \"\$(tree '$here/sent')\" ]"
     else
-        check "$label: folder of 305 files up, names match" "[ $(keys | wc -l) -ge 305 ] && keys | grep -q '^dir with space é/café файл.bin$' && keys | grep -q '^dir with space é/100% #2.bin$'"
+        check "$label: folder of 305 files up, names match" "[ $(keys sam | wc -l) -ge 305 ] && keys sam | grep -q '^dir with space é/café файл.bin$' && keys sam | grep -q '^dir with space é/100% #2.bin$'"
     fi
 
     remove "$folder"
@@ -398,7 +364,7 @@ part_manage() {
     sleep 3
     check "$label: created a directory" "names $user | grep -q 'new folder/ '"
 
-    if [ "$user" = lena ]; then seed lena 'new folder/inside.bin' "$here/sample.bin"; else seed sam 'new%20folder/inside.bin' "$here/sample.bin"; fi
+    seed "$user" 'new folder/inside.bin' "$here/sample.bin"
     xdotool key F5
     sleep 2
     click 690 497 # directories are listed first
@@ -408,7 +374,7 @@ part_manage() {
     xdotool key Return
     sleep 3
     shot "$label-renamed"
-    check "$label: renamed a directory with its file" "names $user | grep -q 'moved folder/ moved folder/inside.bin ' && ! names $user | grep -q 'new folder' && [ \"\$(stored_hash $user \"$([ "$user" = lena ] && echo 'moved folder' || echo 'moved%20folder')/inside.bin\")\" = $(hash "$here/sample.bin") ]"
+    check "$label: renamed a directory with its file" "names $user | grep -q 'moved folder/ moved folder/inside.bin ' && ! names $user | grep -q 'new folder' && [ \"\$(stored_hash $user \"moved folder/inside.bin\")\" = $(hash "$here/sample.bin") ]"
 
     click 690 497
     xdotool key Delete

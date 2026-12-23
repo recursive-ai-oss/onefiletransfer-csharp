@@ -83,6 +83,12 @@ internal sealed class CuttingRelay : IDisposable
 
         try
         {
+            // While a file named after the cut file with ".hold" added exists, a new connection waits and hears nothing.
+            while (File.Exists(_cutFile + ".hold"))
+            {
+                await Task.Delay(100);
+            }
+
             await server.ConnectAsync(IPAddress.Loopback, target);
             bool isData = target != _serverControlPort;
             await Task.WhenAll(CopyAsync(client, server, "up", isData), CopyAsync(server, client, "down", isData));
@@ -136,12 +142,18 @@ internal sealed class CuttingRelay : IDisposable
             }
 
             string[] order = File.ReadAllText(_cutFile).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (order.Length != 2 || order[0] != direction || !long.TryParse(order[1], CultureInfo.InvariantCulture, out long after) || total < after)
+            if (order.Length is not (2 or 3) || order[0] != direction || !long.TryParse(order[1], CultureInfo.InvariantCulture, out long after) || total < after)
             {
                 return false;
             }
 
             File.Delete(_cutFile);
+            if (order.Length == 3)
+            {
+                // "up 1000 hold": the network stays down after this cut.
+                File.Create(_cutFile + ".hold").Dispose();
+            }
+
             return true;
         }
     }

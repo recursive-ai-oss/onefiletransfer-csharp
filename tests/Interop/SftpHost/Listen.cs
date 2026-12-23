@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Interop.Ftp;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -12,9 +13,9 @@ using RecursiveAI.OneFileTransfer.Users;
 using RecursiveAI.OneSsh.Server;
 
 /// <summary>
-/// <c>--listen --work DIR --key FILE [--port N] [--s3 ENDPOINT]</c>. The password of every user is in SFTPHOST_PASSWORD.
-/// <c>lena</c> keeps files in DIR/files/lena; with --s3, <c>sam</c> keeps them under sam/ in the bucket <c>interop</c>, with
-/// the S3 keys in SFTPHOST_S3_KEY and SFTPHOST_S3_SECRET. Public keys are read from DIR/keys/NAME. DIR/server.env says
+/// <c>--listen --work DIR --key FILE [--port N]</c>. The password of every user is in SFTPHOST_PASSWORD.
+/// <c>lena</c> keeps files in DIR/files/lena; <c>sam</c> keeps them on the target OFT_TARGET names, or in DIR/files/sam on local
+/// disk. Public keys are read from DIR/keys/NAME. DIR/server.env says
 /// where the server and the relay listen; DIR/cut is the relay's cut file.
 /// </summary>
 internal static class Listen
@@ -27,7 +28,6 @@ internal static class Listen
         string work = Path.GetFullPath(Option("--work", "sftp-host"));
         string key = Path.GetFullPath(Option("--key", Path.Combine(work, "host_key")));
         int port = int.Parse(Option("--port", "0"), System.Globalization.CultureInfo.InvariantCulture);
-        string? s3 = Option("--s3", "") is { Length: > 0 } endpoint ? endpoint : null;
         string password = Environment.GetEnvironmentVariable("SFTPHOST_PASSWORD")
             ?? throw new InvalidOperationException("Set SFTPHOST_PASSWORD.");
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
@@ -36,17 +36,8 @@ internal static class Listen
         Directory.CreateDirectory(Path.Combine(work, "keys"));
         string hash = PasswordHash.Create(password);
         List<StaticUser> users = [new("lena", Storage.Local(files)) { PasswordHash = hash }];
-        if (s3 is not null)
-        {
-            var settings = new S3ClientSettings
-            {
-                Endpoint = new Uri(s3),
-                Region = "us-east-1",
-                Credentials = AwsCredentialProviders.Static(
-                    Environment.GetEnvironmentVariable("SFTPHOST_S3_KEY")!, Environment.GetEnvironmentVariable("SFTPHOST_S3_SECRET")!),
-            };
-            users.Add(new StaticUser("sam", Storage.S3("interop", settings: settings)) { PasswordHash = hash });
-        }
+        // lena's files are on local disk, sam's on the target the environment names (../Shared/InteropTarget.cs).
+        users.Add(new StaticUser("sam", InteropTarget.Create(Storage.Local(files))) { PasswordHash = hash });
 
         // The test's key files sit below a directory that others may be able to read, so their permissions are not checked.
         var auth = new CompositeUserProvider(

@@ -4,6 +4,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Ftp;
 
 namespace RecursiveAI.OneFileTransfer.Interop.Ftp;
@@ -125,6 +126,19 @@ internal static class PeerServers
             await client.DownloadAsync($"{mode}/a.bin", Local("down.bin"));
             ExpectSame(content, Local("down.bin"));
             return "bytes compared";
+        });
+
+        // The client's local side is the storage target the environment names (../Shared/InteropTarget.cs).
+        await CheckAsync($"pull into the {InteropTarget.Name} target and push from it", async () =>
+        {
+            Storage target = InteropTarget.Create(Storage.Local(Path.Combine(local, "target"), "{user}"));
+            await using FtpClient client = await Connect();
+            await client.DownloadAsync($"{mode}/a.bin", target, "pulled.bin");
+            Expect(await new StoredFiles(target, settings.UserName).HoldsAsync("pulled.bin", content), "the target does not hold what was pulled");
+            await client.UploadAsync(target, "pulled.bin", $"{mode}/pushed.bin");
+            ExpectSame(content, Served("pushed.bin"));
+            await client.DeleteFileAsync($"{mode}/pushed.bin");
+            return "bytes compared on the target and on the server's disk";
         });
         string[] handshakes = tls.Take();
         if (label.StartsWith("pure-ftpd", StringComparison.Ordinal) && handshakes.Contains("client offered no ticket") && !handshakes.Any(h => h.EndsWith("resumed", StringComparison.Ordinal)))

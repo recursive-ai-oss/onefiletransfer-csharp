@@ -7,6 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.As2;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Tls;
@@ -63,13 +64,17 @@ var store = new As2MemoryStore();
 var uploads = new ConcurrentQueue<string>();
 var audits = new ConcurrentQueue<string>();
 var receipts = new ConcurrentDictionary<string, TaskCompletionSource<As2ReceiptEvent>>();
-string inbox = Path.Combine(work, "inbox");
-Directory.CreateDirectory(inbox);
+// What arrives, and what our client sends from, is on local disk or the target the environment names.
+Directory.CreateDirectory(Path.Combine(work, "inbox"));
+Storage inbox = InteropTarget.Create(Storage.Local(Path.Combine(work, "inbox")));
+Storage outbox = InteropTarget.Create(Storage.Local(Path.Combine(work, "outbox"), "{user}"));
+var arrived = new StoredFiles(inbox, "mendelson");
+Console.WriteLine($"target: {InteropTarget.Name}");
 As2ServerSettings Settings(int port, TlsSettings? tls) => new()
 {
     Host = new TransferHost(new TransferHostSettings
     {
-        Authenticator = new StaticUserProvider([new StaticUser("mendelson", Storage.Local(inbox))]),
+        Authenticator = new StaticUserProvider([new StaticUser("mendelson", inbox)]),
         Audit = a =>
         {
             string line = $"{(tls is null ? "http" : "https")} {a.Action} {a.Outcome} {a.UserName} {a.Path} {a.Detail}";
@@ -139,7 +144,8 @@ foreach ((string name, As2Partner to, As2Identity from) in part is "all" or "sen
             MaxAttempts = 1,
             Timeout = TimeSpan.FromSeconds(60),
         });
-        As2SendResult result = await client.SendAsync(new MemoryStream(content), name + ".edi");
+        await new StoredFiles(outbox, from.Name).WriteAsync(name + ".edi", new MemoryStream(content));
+        As2SendResult result = await client.SendAsync(outbox, name + ".edi");
         MessageDispositionNotification? receipt = result.Receipt;
         if (result.IsReceiptPending)
         {
@@ -186,14 +192,27 @@ if (!await MarkerAsync("peer-sent"))
 foreach (string name in fromPeer)
 {
     byte[] expected = File.ReadAllBytes(Path.Combine(work, "outgoing", name + ".edi"));
-    string? upload = uploads.FirstOrDefault(u => File.ReadAllBytes(Path.Combine(inbox, u)).AsSpan().SequenceEqual(expected));
+    string? upload = null;
+    foreach (string u in uploads)
+    {
+        if (await arrived.HoldsAsync(u[(u.IndexOf('/') + 1)..], expected))
+        {
+            upload = u;
+            break;
+        }
+    }
+
     Check(upload is not null, $"receive {name}: {upload ?? "nothing with these bytes arrived"}");
 }
 
 if (part is "all" or "receive-wrong-signer")
 {
     byte[] foreign = File.ReadAllBytes(Path.Combine(work, "outgoing", "m5.edi"));
-    bool kept = Directory.EnumerateFiles(inbox, "*", SearchOption.AllDirectories).Any(f => File.ReadAllBytes(f).AsSpan().SequenceEqual(foreign));
+    bool kept = false;
+    foreach (string found in (await arrived.ListAsync("")).Keys)
+    {
+        kept |= await arrived.HoldsAsync(found, foreign);
+    }
     string? refusal = audits.FirstOrDefault(a => a.Contains("Login Denied", StringComparison.Ordinal) && a.Contains("signer", StringComparison.Ordinal));
     Check(!kept && refusal is not null && uploads.Count == fromPeer.Length, $"receive m5 (wrong signer): kept={kept} uploads={uploads.Count} refusal: {refusal ?? "none seen"}");
 }

@@ -13,6 +13,9 @@ path to the LibreOffice processes alone.
 The keyboard is driven through XTEST, the way a person would use the program; the UNO bridge is only used to read what the
 program shows. Each run gets homes and profiles of its own and no session bus. The request log and screenshots stay in
 the work directory.
+
+The share is on local disk, or on the storage target that OFT_TARGET names; then start a stand-in with ../target.sh and set
+STORE_DLL to ../Store, built.
 """
 import argparse
 import base64
@@ -271,6 +274,9 @@ class Share:
         wait("the share", lambda: os.path.exists(ready) and "carol " in open(ready, encoding="utf-8").read(), 60)
         self.values = dict(line.split(" ", 1) for line in open(ready, encoding="utf-8").read().splitlines())
         self.values["alice"] = self.values.pop("password")
+        self.dotnet = dotnet
+        self.local = os.environ.get("OFT_TARGET", "local") == "local"
+        self.copies = os.path.join(work, "copies")
         self.data = os.path.join(self.directory, "data", "alice")
         self.certificate = os.path.join(self.directory, "test-certificate.pem")
         self.address = f"https://localhost:{self.values['port']}/"
@@ -288,8 +294,32 @@ class Share:
             return [t.text for t in ElementTree.fromstring(reply.read()).iter("{DAV:}href") if t.text.startswith("opaquelocktoken")
                     or t.text.startswith("urn:uuid")]
 
+    def store(self, *arguments):
+        return subprocess.run([self.dotnet, os.environ["STORE_DLL"], *arguments], check=True, stdout=subprocess.PIPE,
+                              encoding="utf-8").stdout
+
+    def current(self, name):
+        """A file with what the share holds under the name now; none is there when it holds nothing."""
+        if self.local:
+            return os.path.join(self.data, name)
+        copy = os.path.join(self.copies, name)
+        self.store("get", "alice", name, copy)
+        return copy
+
+    def document(self, name, lines):
+        """Puts a document on the share behind the server's back."""
+        if self.local:
+            write_document(os.path.join(self.data, name), lines)
+            return
+        os.makedirs(self.copies, exist_ok=True)
+        staged = os.path.join(self.copies, "new-" + name)
+        write_document(staged, lines)
+        self.store("put", staged, "alice", name)
+
     def files(self):
-        return sorted(os.listdir(self.data))
+        if self.local:
+            return sorted(os.listdir(self.data))
+        return sorted({line.split("/")[0] for line in self.store("ls", "alice").splitlines()})
 
     def mark(self, text):
         with open(os.path.join(self.directory, "steps.log"), "a", encoding="utf-8") as log:
@@ -299,21 +329,20 @@ class Share:
 
 
 def matches(share, document, name, step, typed):
-    path = os.path.join(share.data, name)
     try:
         # Only the file is watched until it has arrived: asking the program meanwhile can hold up its own saving.
-        wait("the save", lambda: typed in saved(path), 45)
-        wait("the saved file", lambda: saved(path) == shown(document) and not document.isModified(), 30)
+        wait("the save", lambda: typed in saved(share.current(name)), 45)
+        wait("the saved file", lambda: saved(share.current(name)) == shown(document) and not document.isModified(), 30)
         check(step + ": the file on the server is what the program shows", True)
     except TimeoutError:
         check(step + ": the file on the server is what the program shows", False,
-              f"server {saved(path)!r}, shown {shown(document)!r}, modified {document.isModified()}")
+              f"server {saved(share.current(name))!r}, shown {shown(document)!r}, modified {document.isModified()}")
 
 
 def edit_and_save(share, work, extension, user):
     name = "letter" + extension
     copy = "copy" + extension
-    write_document(os.path.join(share.data, name), ["first line", "second line"])
+    share.document(name, ["first line", "second line"])
     share.mark("open " + name)
     office = Office(work, user, share.certificate, share.address + name)
     office.login(user, share.values[user])
@@ -366,7 +395,7 @@ def edit_and_save(share, work, extension, user):
 
 def locked(share, work):
     name = "letter.odt"
-    write_document(os.path.join(share.data, name), ["first line", "second line"])
+    share.document(name, ["first line", "second line"])
     share.mark("first user opens")
     first = Office(work, "alice", share.certificate, share.address + name)
     first.login("alice", share.values["alice"])
@@ -408,7 +437,7 @@ def locked(share, work):
 def refreshed(share, work):
     """The share grants locks of 40 seconds: a document left open for longer has to keep its lock."""
     name = "letter.odt"
-    write_document(os.path.join(share.data, name), ["first line"])
+    share.document(name, ["first line"])
     share.mark("open")
     office = Office(work, "alice", share.certificate, share.address + name)
     office.login("alice", share.values["alice"])

@@ -6,7 +6,9 @@ using System.Text;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.As2;
 using RecursiveAI.OneFileTransfer.Events;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Sessions;
+using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Users;
 
 // Usage: As2Host <peer> <work-directory> <our-port> <peer-url> [<peer-receipt-url>]
@@ -30,7 +32,7 @@ using var peerCertificate = X509CertificateLoader.LoadCertificateFromFile(Path.C
 var identity = new As2Identity { Name = "ofx", Keys = [new As2KeyPair(key)] };
 
 // The peer sends under one name per way of sending, so that each has its own directory here.
-string[] names = peerReceiptUrl is null ? [peer] : [peer, peer + "-async", peer + "-zip", peer + "-zipafter"];
+string[] names = peerReceiptUrl is null ? [peer] : [peer, peer + "-async", peer + "-zip", peer + "-zipafter", peer + "-async-zip"];
 As2Partner[] partners =
 [
     .. names.Select(name => new As2Partner
@@ -44,7 +46,11 @@ As2Partner[] partners =
 using var store = new As2FileStore(Path.Combine(work, "state"));
 var uploads = new ConcurrentQueue<string>();
 var receipts = new ConcurrentDictionary<string, TaskCompletionSource<As2ReceiptEvent>>();
-var users = new StaticUserProvider(names.Select(n => new StaticUser(n, Storage.Local(Path.Combine(work, "inbox")))));
+// What arrives, and what our client sends from, is on local disk or the target the environment names.
+Storage inbox = InteropTarget.Create(Storage.Local(Path.Combine(work, "inbox")));
+Storage outbox = InteropTarget.Create(Storage.Local(Path.Combine(work, "outbox"), "{user}"));
+Console.WriteLine($"target: {InteropTarget.Name}");
+var users = new StaticUserProvider(names.Select(n => new StaticUser(n, inbox)));
 Directory.CreateDirectory(Path.Combine(work, "inbox"));
 await using As2Server server = As2Server.Start(new As2ServerSettings
 {
@@ -94,8 +100,14 @@ if (peerReceiptUrl is not null)
     sends.Add(("async", to with { AsynchronousReceiptUrl = ourUrl }));
     sends.Add(("zip", to with { Compression = As2Compression.BeforeSigning }));
     sends.Add(("zipafter", to with { Compression = As2Compression.AfterSigning }));
+    sends.Add(("async-zip", to with { Compression = As2Compression.BeforeSigning, AsynchronousReceiptUrl = ourUrl }));
     // OpenAS2 does not open AES-GCM yet answers "processed": only the integrity check shows it, and it must.
     sends.Add(("gcm-unopened", to with { Cipher = As2ContentCipher.Aes256Gcm }));
+}
+
+if (peer == "pyas2")
+{
+    sends.Add(("zip", to with { Compression = As2Compression.BeforeSigning }));
 }
 
 foreach ((string name, As2Partner partner) in sends)
@@ -106,7 +118,8 @@ foreach ((string name, As2Partner partner) in sends)
     try
     {
         using var client = new As2Client(new As2ClientSettings { Identity = identity, Partner = partner, Store = store, MaxAttempts = 1, Timeout = TimeSpan.FromSeconds(30) });
-        As2SendResult result = await client.SendAsync(new MemoryStream(content), file);
+        await new StoredFiles(outbox, identity.Name).WriteAsync(file, new MemoryStream(content));
+        As2SendResult result = await client.SendAsync(outbox, file);
         MessageDispositionNotification? receipt = result.Receipt;
         if (result.IsReceiptPending)
         {
@@ -141,7 +154,7 @@ foreach (string name in names)
 {
     string? upload = uploads.FirstOrDefault(u => u.StartsWith(name + "/", StringComparison.Ordinal));
     byte[] expected = File.Exists(Path.Combine(work, "outgoing", name)) ? File.ReadAllBytes(Path.Combine(work, "outgoing", name)) : [];
-    bool same = upload is not null && expected.Length > 0 && File.ReadAllBytes(Path.Combine(work, "inbox", upload)).AsSpan().SequenceEqual(expected);
+    bool same = upload is not null && expected.Length > 0 && await new StoredFiles(inbox, name).HoldsAsync(upload[(name.Length + 1)..], expected);
     Check(same, $"receive from {name}: {upload ?? "nothing arrived"}");
 }
 
