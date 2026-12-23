@@ -36,6 +36,8 @@ case ${OFT_TARGET:-local} in
         exit 77
         ;;
 esac
+# The local directory is a setting no other storage type takes.
+[ "${OFT_TARGET:-local}" = local ] || sed -i 's/, "directory": "data\/files\/{user}"//' "$host/appsettings.json"
 # A sample built with SFTP reads a second settings file and needs a host key.
 sftp=()
 if compgen -G "$(dirname "$dll")/*OneFileTransfer.Sftp.dll" >/dev/null; then
