@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A short check of the S3, Azure Blob and Google Cloud Storage clients against the services themselves, with scripts that
+       create what they need and delete it again. See README.md. The services' REST APIs are called directly. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>$(LibName).Interop.Cloud</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.Linq" />
+    <Using Include="System.Text" />
+    <Using Include="System.Net.Http" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/OneFileTransfer.Ftp/OneFileTransfer.Ftp.csproj" />
+  </ItemGroup>
+
+</Project>
