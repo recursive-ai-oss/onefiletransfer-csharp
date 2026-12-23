@@ -226,10 +226,14 @@ public sealed partial class FtpClient : IAsyncDisposable
     /// <param name="source">What to send.</param>
     /// <param name="remotePath">The remote file.</param>
     /// <param name="resume">
-    /// Send only what the server's file is short of, appending it. It trusts that the file there is the start of the source.
+    /// Send only what the server's file is short of. It trusts that the file there is the start of the source. Where the server
+    /// will not carry on, because it no longer has the cut upload, the whole file is sent again (the result's
+    /// <c>StartOffset</c> is then 0) if that loses nothing: the source can be read again, and there is no file at the path or it
+    /// is the start of the source, which is checked by reading it. Otherwise nothing is replaced and the call fails.
     /// </param>
     /// <param name="cancellationToken">Cancels.</param>
     /// <exception cref="TransferProtocolException">The server did not end up with a file of the size sent.</exception>
+    /// <exception cref="PathConflictException">The server will not carry on, and the file there could not be replaced safely.</exception>
     public async Task<TransferResult> UploadAsync(TransferSource source, string remotePath, bool resume = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -307,7 +311,13 @@ public sealed partial class FtpClient : IAsyncDisposable
     private Task<TransferResult> DownloadCoreAsync(FtpConnection connection, string remotePath, TransferSink sink, bool resume, CancellationToken cancellationToken) =>
         ExplainedAsync(connection, Refused.Download, remotePath, () => RetrieveAsync(connection, remotePath, sink, resume, cancellationToken), cancellationToken);
 
-    private async Task<TransferResult> RetrieveAsync(FtpConnection connection, string remotePath, TransferSink sink, bool resume, CancellationToken cancellationToken)
+    private async Task<TransferResult> RetrieveAsync(
+        FtpConnection connection,
+        string remotePath,
+        TransferSink sink,
+        bool resume,
+        CancellationToken cancellationToken,
+        bool report = true)
     {
         long? size = await connection.TrySizeAsync(remotePath, cancellationToken).ConfigureAwait(false);
         if (size > _settings.MaxFileBytes)
@@ -339,7 +349,10 @@ public sealed partial class FtpClient : IAsyncDisposable
                             }
 
                             await sink.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                            _settings.Progress?.Report(new TransferProgress(remotePath, offset + received, size));
+                            if (report)
+                            {
+                                _settings.Progress?.Report(new TransferProgress(remotePath, offset + received, size));
+                            }
                         }
                     }
                     finally
@@ -378,11 +391,79 @@ public sealed partial class FtpClient : IAsyncDisposable
         }
 
         await source.OpenAsync(offset, cancellationToken).ConfigureAwait(false);
+        if (offset == 0)
+        {
+            return await SendFileAsync(connection, source, remotePath, "STOR", 0, length, cancellationToken).ConfigureAwait(false);
+        }
+
+        // REST before STOR (RFC 3659 section 5) says where the data goes, so a server that no longer has the cut upload can
+        // refuse. APPE cannot say it, and would add the rest of the file to whatever is there now.
+        if (connection.HasFeature("REST"))
+        {
+            try
+            {
+                return await SendFileAsync(connection, source, remotePath, "STOR", offset, length, cancellationToken).ConfigureAwait(false);
+            }
+            catch (FileTransferException refusal) when (refusal.ReplyCode is 550 && !connection.IsClosed)
+            {
+                return await StartOverAsync(connection, source, remotePath, length, refusal, cancellationToken).ConfigureAwait(false);
+            }
+            catch (FileTransferException refusal) when (refusal.ReplyCode is 451 or 500 or 501 or 502 or 504 or 554 && !connection.IsClosed)
+            {
+                // The server does not take REST for an upload; nothing was sent.
+            }
+        }
+
+        return await SendFileAsync(connection, source, remotePath, "APPE", offset, length, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Sends the whole file instead, where that loses nothing: there is no file, or it is the start of the source.
+    private async Task<TransferResult> StartOverAsync(
+        FtpConnection connection,
+        TransferSource source,
+        string remotePath,
+        long? length,
+        FileTransferException refusal,
+        CancellationToken cancellationToken)
+    {
+        if (!source.CanRewind)
+        {
+            throw TransferSink.StartCheck.Refused(refusal);
+        }
+
+        if (await connection.TrySizeAsync(remotePath, cancellationToken).ConfigureAwait(false) is { } there and > 0)
+        {
+            var check = new TransferSink.StartCheck(source);
+            if (there <= length)
+            {
+                await RetrieveAsync(connection, remotePath, check, resume: false, cancellationToken, report: false).ConfigureAwait(false);
+            }
+
+            if (!(there <= length) || !check.Matches)
+            {
+                throw TransferSink.StartCheck.Refused(refusal);
+            }
+        }
+
+        await source.OpenAsync(0, cancellationToken).ConfigureAwait(false);
+        return await SendFileAsync(connection, source, remotePath, "STOR", 0, length, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Sends the source, already open at the offset. A refusal before any data leaves the source untouched.
+    private async Task<TransferResult> SendFileAsync(
+        FtpConnection connection,
+        TransferSource source,
+        string remotePath,
+        string verb,
+        long offset,
+        long? length,
+        CancellationToken cancellationToken)
+    {
         long sent = 0;
         await connection.TransferAsync(
-            offset > 0 ? "APPE" : "STOR",
+            verb,
             remotePath,
-            offset: 0,
+            offset: verb == "APPE" ? 0 : offset,
             upload: true,
             async channel =>
             {

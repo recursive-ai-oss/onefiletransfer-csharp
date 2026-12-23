@@ -1,3 +1,4 @@
+using System.Globalization;
 using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -130,7 +131,8 @@ internal sealed class ReorderBudget(long capacity)
 /// <summary>
 /// A file open for writing. Storage targets take a file from start to end and publish it whole, so: writes that arrive early
 /// are held until the gap is filled; a write that goes back fails the upload; and an existing file opened without truncation
-/// may be carried on from any point, provided the result is not shorter than it was. Anything else fails, the upload is
+/// may be carried on from any point, provided the result is not shorter than it was and no cut upload could have been lost
+/// (see <c>StartAsync</c>). Anything else fails, the upload is
 /// discarded and the old file stays.
 /// </summary>
 internal sealed class WriteHandle : Handle
@@ -277,6 +279,12 @@ internal sealed class WriteHandle : Handle
                 return;
             }
 
+            // A client that carries on a new file the server has lost all trace of: appending would drop the missing start.
+            if (_append && offset > 0 && _upload is { Length: 0 } && !KeptAreKnown)
+            {
+                throw NothingKept();
+            }
+
             // A file opened for appending takes data in the order it arrives, wherever the client says it goes.
             if (_upload is not null && (_append || offset == _upload.Length))
             {
@@ -389,11 +397,34 @@ internal sealed class WriteHandle : Handle
         }
         else if (count > 0 && (_append || offset <= _existingLength))
         {
+            // Writing after old bytes is what a client resuming does (OpenSSH reput appends at the length STAT gave). Only
+            // a write of the whole file from its start is sure not to join the rest of a cut upload to something else.
+            if (_append || offset > 0)
+            {
+                if (_suspendedLength is { } kept)
+                {
+                    throw new OperationNotSupportedException(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"An upload of this file was cut after {kept} bytes: resume there, or send the whole file."));
+                }
+
+                if (_existingLength > 0 && !KeptAreKnown)
+                {
+                    throw NothingKept();
+                }
+            }
+
             var options = _append ? new UploadOptions { Append = true } : new UploadOptions { RestartAt = offset };
             _required = _append ? 0 : _existingLength;
             _upload = await _session.OpenUploadAsync(Path, options, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    // Whether "no kept upload" means that no upload of this file was cut and then lost.
+    private bool KeptAreKnown => _settings.ResumeInterruptedUploads && _session.KeepsSuspendedUploads;
+
+    private static OperationNotSupportedException NothingKept() =>
+        new("No cut upload of this file is kept here: send the whole file.");
 
     // A small write still costs an entry to hold, so it is not counted as only its own bytes.
     private static int Cost(int bytes) => Math.Max(bytes, 1024);

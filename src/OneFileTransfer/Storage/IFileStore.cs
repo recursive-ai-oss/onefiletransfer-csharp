@@ -115,10 +115,13 @@ public interface IFileUpload : IAsyncDisposable
 public interface IResumableUpload : IFileUpload
 {
     /// <summary>
-    /// Keeps what was written for <see cref="IResumableFileStore.ResumeWriteAsync"/>, replacing any upload already suspended for
-    /// the same path, and ends this object. The store may round the kept length down to a part or block boundary.
+    /// Keeps what was written for <see cref="IResumableFileStore.ResumeWriteAsync"/> by the same owner, replacing any upload
+    /// that owner already has suspended for the same path, and ends this object. The store may round the kept length down to a
+    /// part or block boundary.
     /// </summary>
-    ValueTask SuspendAsync(CancellationToken cancellationToken = default);
+    /// <param name="owner">Who the upload belongs to, for a session the user's name; compared exactly.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    ValueTask SuspendAsync(string owner, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -190,7 +193,8 @@ public interface IFileStore
 }
 
 /// <summary>
-/// A store that keeps interrupted uploads. At most one is kept per path. Its uploads from
+/// A store that keeps interrupted uploads. At most one is kept for each path and owner, and an owner never sees, continues or
+/// drops another's: a store that keeps uploads across a restart keeps their owners with them. Its uploads from
 /// <see cref="IFileStore.BeginWriteAsync"/> implement <see cref="IResumableUpload"/>.
 /// </summary>
 public interface IResumableFileStore : IFileStore
@@ -202,17 +206,17 @@ public interface IResumableFileStore : IFileStore
     /// </summary>
     bool KeepsSuspendedUploads => false;
 
-    /// <summary>The length of the upload suspended for a path, or null if there is none.</summary>
-    ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, CancellationToken cancellationToken = default);
+    /// <summary>The length of the upload an owner has suspended for a path, or null if there is none.</summary>
+    ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Continues the suspended upload for a path with the options it began with, or returns null. Its
+    /// Continues the upload an owner has suspended for a path, with the options it began with, or returns null. Its
     /// <see cref="IFileUpload.Length"/> says where to carry on. The store hands it out only once.
     /// </summary>
-    ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, CancellationToken cancellationToken = default);
+    ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default);
 
-    /// <summary>Drops the suspended upload for a path, if any.</summary>
-    ValueTask DiscardSuspendedAsync(VirtualPath path, CancellationToken cancellationToken = default);
+    /// <summary>Drops the upload an owner has suspended for a path, if any.</summary>
+    ValueTask DiscardSuspendedAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default);
 }
 
 /// <summary>One uploaded part.</summary>

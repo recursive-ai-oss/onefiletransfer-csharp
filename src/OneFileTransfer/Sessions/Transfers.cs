@@ -260,7 +260,7 @@ public sealed class FileUpload : IAsyncDisposable
             await _session.StoreCallAsync(
                 async () =>
                 {
-                    await resumable.SuspendAsync(cancellationToken).ConfigureAwait(false);
+                    await resumable.SuspendAsync(_session.User.Name, cancellationToken).ConfigureAwait(false);
                     return true;
                 },
                 AuditAction.Upload,

@@ -193,26 +193,26 @@ public sealed partial class LocalFileStoreTests : IDisposable
     public async Task SuspendedUploadsResumeOnceAndFollowTheirDirectory()
     {
         IResumableUpload upload = (IResumableUpload)await BeginAsync("/d/big.bin", "first ", overwrite: false);
-        await upload.SuspendAsync();
-        Assert.Equal(6, await _store.GetSuspendedLengthAsync(P("/d/big.bin")));
+        await upload.SuspendAsync("o");
+        Assert.Equal(6, await _store.GetSuspendedLengthAsync(P("/d/big.bin"), "o"));
         Assert.Empty(await ListAsync(_store, "/", recursive: true));
 
         // The parent appears after the upload was set aside.
         await _store.CreateDirectoryAsync(P("/d"));
-        Assert.Equal(6, await _store.GetSuspendedLengthAsync(P("/d/big.bin")));
+        Assert.Equal(6, await _store.GetSuspendedLengthAsync(P("/d/big.bin"), "o"));
 
         var restarted = new LocalFileStore(_root);
-        await using (IResumableUpload resumed = (await restarted.ResumeWriteAsync(P("/d/big.bin")))!)
+        await using (IResumableUpload resumed = (await restarted.ResumeWriteAsync(P("/d/big.bin"), "o"))!)
         {
-            Assert.Null(await restarted.ResumeWriteAsync(P("/d/big.bin")));
+            Assert.Null(await restarted.ResumeWriteAsync(P("/d/big.bin"), "o"));
             Assert.Equal(6, resumed.Length);
             await resumed.WriteAsync("second"u8.ToArray());
-            await resumed.SuspendAsync();
+            await resumed.SuspendAsync("o");
         }
 
         await PutAsync("/d/keep", "k");
         await _store.MoveAsync(P("/d"), P("/e"), overwrite: false);
-        await using (IResumableUpload again = (await _store.ResumeWriteAsync(P("/d/big.bin")))!)
+        await using (IResumableUpload again = (await _store.ResumeWriteAsync(P("/d/big.bin"), "o"))!)
         {
             await again.CommitAsync();
         }
@@ -221,13 +221,13 @@ public sealed partial class LocalFileStoreTests : IDisposable
 
         await using (var next = (IResumableUpload)await BeginAsync("/e/x", "abc"))
         {
-            await next.SuspendAsync();
+            await next.SuspendAsync("o");
         }
 
         await _store.MoveAsync(P("/e"), P("/f"), overwrite: false);
-        Assert.Equal(3, await _store.GetSuspendedLengthAsync(P("/f/x")));
-        await _store.DiscardSuspendedAsync(P("/f/x"));
-        Assert.Null(await _store.GetSuspendedLengthAsync(P("/f/x")));
+        Assert.Equal(3, await _store.GetSuspendedLengthAsync(P("/f/x"), "o"));
+        await _store.DiscardSuspendedAsync(P("/f/x"), "o");
+        Assert.Null(await _store.GetSuspendedLengthAsync(P("/f/x"), "o"));
         Assert.Empty(Reserved());
     }
 
@@ -263,11 +263,11 @@ public sealed partial class LocalFileStoreTests : IDisposable
 
         await using (var old = (IResumableUpload)await BeginAsync("/d/old", "x"))
         {
-            await old.SuspendAsync();
+            await old.SuspendAsync("o");
         }
 
         var expired = new LocalFileStore(_root, TimeSpan.Zero);
-        Assert.Null(await expired.GetSuspendedLengthAsync(P("/d/old")));
+        Assert.Null(await expired.GetSuspendedLengthAsync(P("/d/old"), "o"));
     }
 
     [Fact]
@@ -403,7 +403,7 @@ public sealed partial class LocalFileStoreTests : IDisposable
             await Refused(path, () => _store.MoveAsync(P(path), P("/renamed"), true).AsTask());
             await Refused(path, () => _store.MoveAsync(P("/real/file"), P(path), true).AsTask());
             await Refused(path, () => _store.SetLastModifiedAsync(P(path), DateTimeOffset.UnixEpoch).AsTask());
-            await Refused(path, () => _store.GetSuspendedLengthAsync(P(path)).AsTask());
+            await Refused(path, () => _store.GetSuspendedLengthAsync(P(path), "o").AsTask());
         }
 
         TestContext.Current.TestOutputHelper!.WriteLine($"file links made: {fileLinks}; refused for 13 operations each: {string.Join(' ', paths)}");

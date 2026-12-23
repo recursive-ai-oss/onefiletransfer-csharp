@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 
 namespace RecursiveAI.OneFileTransfer.Stores;
@@ -38,6 +39,13 @@ public sealed record GcsClientSettings
 
     /// <summary>Retry and timeout settings.</summary>
     public CloudRetrySettings Retry { get; init; } = new();
+
+    /// <summary>
+    /// Root certificates to trust <em>instead of</em> the system's for the service's requests, for one behind a private authority
+    /// or with a self-signed certificate. The name and validity dates are still checked; revocation is not. Requests that fetch
+    /// credentials are not affected. Cannot be combined with <see cref="HttpHandler"/>.
+    /// </summary>
+    public X509Certificate2Collection? TrustedRoots { get; init; }
 
     /// <summary>Sends the requests; by default a shared handler that follows no redirects.</summary>
     public HttpMessageHandler? HttpHandler { get; init; }

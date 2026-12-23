@@ -11,6 +11,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - `Permissions.Overwrite`: replacing a file needs it on every protocol, so a user without it can add files and never replace one.
 - Every `Listen` takes `onError`; without a handler, errors in callbacks are written to standard error without their messages.
 - The S3 client takes its region from the AWS profile when nothing else names one.
+- The S3, Azure Blob and GCS clients can trust a private certificate (`TrustedRoots`).
+- SFTP writes that add to a file are refused where a cut upload may have been lost, instead of joining new data to an older file.
+- The FTP client resumes uploads with `REST` and `STOR`; when the FTP or SFTP server no longer has the cut upload, the client sends the whole file again where that loses nothing.
+- Kept uploads belong to the user who made them. `IResumableFileStore` and `IResumableUpload.SuspendAsync` take the owner.
 - An FTP resume is refused where the storage target cannot vouch for the position, so that old data is never joined to new.
 - Server safeguards an operator can see and set: failed TLS handshakes and refused FTP data connections in the audit records, a minimum response rate on the HTTP server, and cancellation of HTTP requests whose client has gone.
 - The one-line servers take `onUpload` as `(user, path, stream)` and a `preCommit` hook; each server has `RunAsync`, which stops it on Ctrl+C or `SIGTERM`.

@@ -111,7 +111,7 @@ public sealed class AzureBlobClient
             throw new ArgumentException("The endpoint may not carry a query or credentials.", nameof(settings));
         }
 
-        _http = new CloudHttp(Settings.HttpHandler, Settings.Retry, Settings.TimeProvider);
+        _http = new CloudHttp(CloudHttp.Trusting(Settings.TrustedRoots, Settings.HttpHandler), Settings.Retry, Settings.TimeProvider);
     }
 
     /// <summary>The settings.</summary>

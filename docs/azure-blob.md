@@ -16,6 +16,8 @@ Containers must exist. A user name goes into a container name only if the result
 
 A connection string may hold `AccountName`, `AccountKey`, `SharedAccessSignature`, `BlobEndpoint`, `DefaultEndpointsProtocol`, `EndpointSuffix` or `UseDevelopmentStorage=true`.
 
+A service behind a private authority, or with a self-signed certificate, is trusted with `TrustedRoots` in the client settings: these roots replace the system's for the service's requests, and the name and dates are still checked (revocation is not). Requests that fetch credentials are not affected.
+
 ## Credentials
 
 A credential is an account key (Shared Key), a shared access signature or a Microsoft Entra access token. Without one in the settings or connection string, the first configured source is used:

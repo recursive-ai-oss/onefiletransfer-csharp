@@ -315,14 +315,14 @@ public abstract class CloudPeerTests
         await using (var upload = (IResumableUpload)await store.BeginWriteAsync(P("r"), new FileWriteOptions()))
         {
             await upload.WriteAsync(content.AsMemory(0, (2 * Block) + 300_000));
-            await upload.SuspendAsync();
+            await upload.SuspendAsync("o");
         }
 
-        long kept = (await store.GetSuspendedLengthAsync(P("r")))!.Value;
+        long kept = (await store.GetSuspendedLengthAsync(P("r"), "o"))!.Value;
         Note($"kept {kept}");
         Assert.InRange(kept, 2 * Block, (2 * Block) + 300_000);
         Assert.Null(await store.StatAsync(P("r")));
-        await using (IResumableUpload resumed = (await store.ResumeWriteAsync(P("r")))!)
+        await using (IResumableUpload resumed = (await store.ResumeWriteAsync(P("r"), "o"))!)
         {
             Assert.Equal(kept, resumed.Length);
             await resumed.WriteAsync(content.AsMemory((int)resumed.Length));
@@ -333,9 +333,9 @@ public abstract class CloudPeerTests
 
         var second = (IResumableUpload)await store.BeginWriteAsync(P("s"), new FileWriteOptions());
         await second.WriteAsync(Content(2 * Block));
-        await second.SuspendAsync();
-        await store.DiscardSuspendedAsync(P("s"));
-        Assert.Null(await store.GetSuspendedLengthAsync(P("s")));
+        await second.SuspendAsync("o");
+        await store.DiscardSuspendedAsync(P("s"), "o");
+        Assert.Null(await store.GetSuspendedLengthAsync(P("s"), "o"));
         Assert.Equal(["r"], await AllKeysAsync(container));
     }
 

@@ -1,4 +1,5 @@
 // Fetches a partner's outbox over SFTP straight into S3. Try it against the SftpServer sample.
+using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -16,10 +17,16 @@ await using var client = await SftpClient.ConnectAsync(new SftpConnectionSetting
 });
 
 // Objects land under from-acme/ in the bucket "inbound".
-// The S3Server sample stands in for S3 here, over plain HTTP, which is only safe on this machine. For AWS, leave out the
-// settings and the endpoint: credentials then come from the usual AWS places.
+// The S3Server sample stands in for S3 here. Its certificate is self-signed, so it is named as the one to trust. For AWS,
+// leave out the settings and the endpoint: credentials then come from the usual AWS places.
 // The keys are alice's from users.json.
-var s3 = new S3ClientSettings { Credentials = AwsCredentialProviders.Static("SAMPLEALICE", "sample-secret-alice-not-for-real-use") };
-var target = Storage.S3("inbound", "from-acme", s3, endpoint: "http://127.0.0.1:9100");
+var roots = new X509Certificate2Collection();
+roots.ImportFromPemFile("server.pem");
+var s3 = new S3ClientSettings
+{
+    Credentials = AwsCredentialProviders.Static("SAMPLEALICE", "sample-secret-alice-not-for-real-use"),
+    TrustedRoots = roots,
+};
+var target = Storage.S3("inbound", "from-acme", s3, endpoint: "https://127.0.0.1:9100");
 var result = await client.DownloadDirectoryAsync("outbox", target);
 Console.WriteLine($"Fetched {result.Files} files, {result.BytesTransferred} bytes.");

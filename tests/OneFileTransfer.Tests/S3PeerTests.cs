@@ -443,22 +443,22 @@ public class S3PeerTests
         await using (var upload = (IResumableUpload)await store.BeginWriteAsync(P("r"), new FileWriteOptions()))
         {
             await upload.WriteAsync(content.AsMemory(0, (2 * Part) + 50));
-            await upload.SuspendAsync();
+            await upload.SuspendAsync("o");
         }
 
-        Assert.Equal(2 * Part, await store.GetSuspendedLengthAsync(P("r")));
+        Assert.Equal(2 * Part, await store.GetSuspendedLengthAsync(P("r"), "o"));
         Assert.Null(await store.StatAsync(P("r")));
-        await using IResumableUpload resumed = (await store.ResumeWriteAsync(P("r")))!;
+        await using IResumableUpload resumed = (await store.ResumeWriteAsync(P("r"), "o"))!;
         await resumed.WriteAsync(content.AsMemory((int)resumed.Length));
         await resumed.CommitAsync();
         Assert.Equal(SHA256.HashData(content), SHA256.HashData(await ReadAsync(store, "r")));
 
         var second = (IResumableUpload)await store.BeginWriteAsync(P("s"), new FileWriteOptions());
         await second.WriteAsync(Content(2 * Part));
-        await second.SuspendAsync();
-        await store.DiscardSuspendedAsync(P("s"));
+        await second.SuspendAsync("o");
+        await store.DiscardSuspendedAsync(P("s"), "o");
         await AssertNoPendingUploadsAsync(store);
-        Assert.Null(await store.GetSuspendedLengthAsync(P("s")));
+        Assert.Null(await store.GetSuspendedLengthAsync(P("s"), "o"));
     }
 
     private static async Task<TransferSession> SessionAsync(Storage storage, Func<PreCommitEvent, ValueTask<bool>>? hook = null)

@@ -380,8 +380,9 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
     private static bool IsTemp(string name) => name.StartsWith(TempPrefix, StringComparison.Ordinal) && IsHex(name.AsSpan(TempPrefix.Length), 32);
 
     private static bool IsSuspended(string name) =>
-        name.Length == SuspendedPrefix.Length + 34 && name.StartsWith(SuspendedPrefix, StringComparison.Ordinal)
-        && IsHex(name.AsSpan(SuspendedPrefix.Length, 32), 32) && name[^2] == '-' && name[^1] is 'o' or 'n';
+        name.Length == SuspendedPrefix.Length + 67 && name.StartsWith(SuspendedPrefix, StringComparison.Ordinal)
+        && IsHex(name.AsSpan(SuspendedPrefix.Length, 32), 32) && name[SuspendedPrefix.Length + 32] == '-'
+        && IsHex(name.AsSpan(SuspendedPrefix.Length + 33, 32), 32) && name[^2] == '-' && name[^1] is 'o' or 'n';
 
     private static bool IsHex(ReadOnlySpan<char> text, int length) => text.Length == length && !text.ContainsAnyExcept(HexDigits);
 

@@ -20,6 +20,8 @@ The library uses the JSON API. Its generation preconditions apply to every way o
 - **V4 signed URLs:** `SignUrlAsync` signs with a service account's key (`GOOG4-RSA-SHA256`, only the host header signed, unsigned payload), valid from 1 second to 7 days. A signed URL is a credential.
 - **Names** are sent as given. A name with a `.` or `..` segment, or longer than 1024 bytes, is refused.
 
+A service behind a private authority, or with a self-signed certificate, is trusted with `TrustedRoots` in the client settings: these roots replace the system's for the service's requests, and the name and dates are still checked (revocation is not). Requests that fetch credentials are not affected.
+
 ## Credentials
 
 Application Default Credentials, the first source that is configured:

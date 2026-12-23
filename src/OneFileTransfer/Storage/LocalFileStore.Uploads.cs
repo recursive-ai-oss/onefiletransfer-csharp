@@ -24,20 +24,20 @@ public sealed partial class LocalFileStore
     }
 
     /// <inheritdoc/>
-    public ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, CancellationToken cancellationToken = default) => Run<long?>(() =>
+    public ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default) => Run<long?>(() =>
     {
         lock (_lock)
         {
-            return FindSuspended(path).FirstOrDefault()?.Length;
+            return FindSuspended(path, owner).FirstOrDefault()?.Length;
         }
     }, cancellationToken);
 
     /// <inheritdoc/>
-    public ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, CancellationToken cancellationToken = default) => Run<IResumableUpload?>(() =>
+    public ValueTask<IResumableUpload?> ResumeWriteAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default) => Run<IResumableUpload?>(() =>
     {
         lock (_lock)
         {
-            if (FindSuspended(path).FirstOrDefault() is not { } kept)
+            if (FindSuspended(path, owner).FirstOrDefault() is not { } kept)
             {
                 return null;
             }
@@ -62,11 +62,11 @@ public sealed partial class LocalFileStore
     }, cancellationToken);
 
     /// <inheritdoc/>
-    public ValueTask DiscardSuspendedAsync(VirtualPath path, CancellationToken cancellationToken = default) => Run(() =>
+    public ValueTask DiscardSuspendedAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default) => Run(() =>
     {
         lock (_lock)
         {
-            foreach (FileInfo kept in FindSuspended(path))
+            foreach (FileInfo kept in FindSuspended(path, owner))
             {
                 kept.Delete();
             }
@@ -178,9 +178,10 @@ public sealed partial class LocalFileStore
 
     private static string NewTempPath(string directory) => Path.Join(directory, TempPrefix + RandomNumberGenerator.GetHexString(32, lowercase: true));
 
-    // Named for the path below the directory holding it, so that it follows that directory when it is renamed.
-    private static string SuspendedName(IEnumerable<string> names, bool overwrite) =>
-        SuspendedPrefix + PathHash(names) + (overwrite ? "-o" : "-n");
+    // Named for the path below the directory holding it, so that it follows that directory when it is renamed, and for its
+    // owner, so that it is still theirs after a restart.
+    private static string SuspendedName(IEnumerable<string> names, string owner, bool overwrite) =>
+        SuspendedPrefix + PathHash(names) + "-" + PathHash([owner]) + (overwrite ? "-o" : "-n");
 
     private static void CheckCanHoldFile(VirtualPath path, Location at, bool overwrite)
     {
@@ -199,15 +200,15 @@ public sealed partial class LocalFileStore
         }
     }
 
-    // The suspended uploads for a path, the deepest first. One made before a parent directory existed sits higher up.
-    private List<FileInfo> FindSuspended(VirtualPath path)
+    // The suspended uploads of one owner for a path, the deepest first. One made before a parent directory existed sits higher up.
+    private List<FileInfo> FindSuspended(VirtualPath path, string owner)
     {
         List<FileInfo> found = [];
         foreach ((string directory, IEnumerable<string> names) in Holders(path))
         {
             foreach (bool overwrite in (ReadOnlySpan<bool>)[true, false])
             {
-                var file = new FileInfo(Path.Join(directory, SuspendedName(names, overwrite)));
+                var file = new FileInfo(Path.Join(directory, SuspendedName(names, owner, overwrite)));
                 if (file.Exists && !IsLink(file) && !TryRemove(file.FullName, file, _suspendedLifetime))
                 {
                     found.Add(file);
@@ -284,14 +285,14 @@ public sealed partial class LocalFileStore
             }
         }, cancellationToken);
 
-        public ValueTask SuspendAsync(CancellationToken cancellationToken = default)
+        public ValueTask SuspendAsync(string owner, CancellationToken cancellationToken = default)
         {
             RequireWriting();
             return Run(() =>
             {
                 lock (store._lock)
                 {
-                    foreach (FileInfo previous in store.FindSuspended(path))
+                    foreach (FileInfo previous in store.FindSuspended(path, owner))
                     {
                         previous.Delete();
                     }
@@ -299,7 +300,7 @@ public sealed partial class LocalFileStore
                     File.SetLastWriteTimeUtc(handle, DateTime.UtcNow);
                     handle.Dispose();
                     string directory = Path.GetDirectoryName(temp)!;
-                    File.Move(temp, Path.Join(directory, SuspendedName(NamesOf(path).Skip(store.DepthOf(directory)), overwrite)), overwrite: true);
+                    File.Move(temp, Path.Join(directory, SuspendedName(NamesOf(path).Skip(store.DepthOf(directory)), owner, overwrite)), overwrite: true);
                     _done = true;
                 }
             }, cancellationToken);

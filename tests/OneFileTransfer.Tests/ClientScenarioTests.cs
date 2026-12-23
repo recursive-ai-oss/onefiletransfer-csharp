@@ -92,7 +92,7 @@ public sealed class ClientScenarioTests : IDisposable
                     Port = ftp.Server.LocalEndPoint.Port,
                     UserName = "alice",
                     Password = Rig.Password,
-                    CertificateHostName = "test certificate",
+                    CertificateHostName = "test.invalid",
                     AcceptAnyCertificate = true,
                     Progress = progress,
                 }));
