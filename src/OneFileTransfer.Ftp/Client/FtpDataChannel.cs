@@ -14,6 +14,12 @@ internal sealed class FtpDataChannel(Stream stream, TimeSpan timeout, Cancellati
     /// <summary>True once something, data or an orderly end, has been read from the server.</summary>
     public bool HasRead { get; private set; }
 
+    /// <summary>True once any data has arrived.</summary>
+    public bool Received { get; private set; }
+
+    /// <summary>True once any data has been handed to the connection, whether or not it got there.</summary>
+    public bool Sent { get; private set; }
+
     public async ValueTask<int> ReadAsync(Memory<byte> buffer)
     {
         _idle.CancelAfter(timeout);
@@ -21,6 +27,7 @@ internal sealed class FtpDataChannel(Stream stream, TimeSpan timeout, Cancellati
         {
             int read = await stream.ReadAsync(buffer, _idle.Token).ConfigureAwait(false);
             HasRead = true;
+            Received |= read > 0;
             return read;
         }
         catch (Exception e) when (e is IOException or OperationCanceledException)
@@ -36,6 +43,7 @@ internal sealed class FtpDataChannel(Stream stream, TimeSpan timeout, Cancellati
     public async ValueTask WriteAsync(ReadOnlyMemory<byte> data)
     {
         _idle.CancelAfter(timeout);
+        Sent |= !data.IsEmpty;
         try
         {
             await stream.WriteAsync(data, _idle.Token).ConfigureAwait(false);

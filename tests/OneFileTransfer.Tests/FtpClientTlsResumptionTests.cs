@@ -38,48 +38,142 @@ public sealed class FtpClientTlsResumptionTests
         };
         await using FtpClient client = await FtpClient.ConnectAsync(settings);
 
+        // Other connections to the same name in this process, as an HTTPS client would make them.
+        using X509Certificate2 other = HttpRig.SelfSigned("other");
+        using var otherTls = new TlsSettings(other);
+        using var stop = new CancellationTokenSource();
+        await ConnectElsewhereAsync(otherTls, protocols, "localhost");
+        Task beside = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                await ConnectElsewhereAsync(otherTls, protocols, "localhost");
+            }
+        });
+
         for (int i = 0; i < 3; i++)
         {
-            var received = new MemoryStream();
-            await client.DownloadAsync("/file", received);
-            Assert.Equal("content", Encoding.ASCII.GetString(received.ToArray()));
+            await DownloadAsync(client);
             await client.UploadAsync(new MemoryStream("content"u8.ToArray()), "/file");
         }
 
+        await stop.CancelAsync();
+        await beside;
         Assert.Equal(6, server.Resumed.Count);
         Assert.DoesNotContain(false, server.Resumed);
+        Assert.Equal(1, server.Logins);
+    }
+
+    // A connection to another server under exactly the name the client sent replaces the session the platform holds for it,
+    // so the next data connection cannot resume.
+    [Theory]
+    [InlineData(SslProtocols.Tls12)]
+    [InlineData(SslProtocols.Tls12 | SslProtocols.Tls13)]
+    public async Task ARefusedTransferIsTriedAgainAfterANewLogin(SslProtocols protocols)
+    {
+        using X509Certificate2 certificate = HttpRig.SelfSigned("server");
+        using var tls = new TlsSettings(certificate);
+        using X509Certificate2 other = HttpRig.SelfSigned("other");
+        using var otherTls = new TlsSettings(other);
+        Assert.SkipUnless(
+            await PlatformResumesAsync(tls, protocols), "this platform's TLS does not resume a session between two .NET streams");
+        using var server = new DemandingServer(tls, protocols);
+        await using FtpClient client = await FtpClient.ConnectAsync(Settings(server, protocols));
+        Task Displace() => ConnectElsewhereAsync(otherTls, protocols, server.ControlName!);
+
+        await DownloadAsync(client);
+        await Displace();
+        await DownloadAsync(client);
+        Assert.Equal((2, 1), (server.Logins, server.Refused));
+
+        await Displace();
+        await client.UploadAsync(new MemoryStream("content"u8.ToArray()), "/file");
+        Assert.Equal((3, 2), (server.Logins, server.Refused));
+        Assert.Equal(["content"], server.Stored);
+
+        // The listing is made inside the directory, so the new connection has to stand there too.
+        await Displace();
+        Assert.Single(await client.ListAsync("dir"));
+        Assert.Equal((4, 3), (server.Logins, server.Refused));
+        Assert.Equal(["dir"], server.ListedIn);
+
+        // A source that cannot be read again is not sent twice.
+        await Displace();
+        var failure = await Assert.ThrowsAsync<TransferProtocolException>(
+            () => client.UploadAsync(new ForwardOnly("content"u8.ToArray()), "/file"));
+        Assert.Equal(522, failure.ReplyCode);
+        Assert.Equal(["content"], server.Stored);
+    }
+
+    [Theory]
+    [InlineData("download")]
+    [InlineData("upload")]
+    public async Task AServerThatGoesOnRefusingIsGivenThreeTries(string direction)
+    {
+        using X509Certificate2 certificate = HttpRig.SelfSigned("server");
+        using var tls = new TlsSettings(certificate);
+        const SslProtocols Protocols = SslProtocols.Tls12 | SslProtocols.Tls13;
+        using var server = new DemandingServer(tls, Protocols) { RefuseAll = true };
+        await using FtpClient client = await FtpClient.ConnectAsync(Settings(server, Protocols));
+
+        var received = new MemoryStream();
+        var failure = await Assert.ThrowsAsync<TransferProtocolException>(() => direction == "download"
+            ? client.DownloadAsync("/file", received)
+            : client.UploadAsync(new MemoryStream("content"u8.ToArray()), "/file"));
+
+        Assert.Equal(522, failure.ReplyCode);
+        Assert.Equal((3, 3), (server.Logins, server.Refused));
+        Assert.Empty(server.Stored);
+        Assert.Equal(0, received.Length);
+    }
+
+    private static FtpClientSettings Settings(DemandingServer server, SslProtocols protocols) => new()
+    {
+        Host = "127.0.0.1",
+        Port = server.Port,
+        CertificateHostName = "localhost",
+        AcceptAnyCertificate = true,
+        TlsProtocols = protocols,
+    };
+
+    private static async Task DownloadAsync(FtpClient client)
+    {
+        var received = new MemoryStream();
+        await client.DownloadAsync("/file", received);
+        Assert.Equal("content", Encoding.ASCII.GetString(received.ToArray()));
     }
 
     private static async Task<bool> PlatformResumesAsync(TlsSettings tls, SslProtocols protocols)
     {
+        await ConnectElsewhereAsync(tls, protocols, "probe.localhost");
+        return await ConnectElsewhereAsync(tls, protocols, "probe.localhost");
+    }
+
+    // One TLS connection of its own to a server with that certificate. Says whether it resumed an earlier one.
+    private static async Task<bool> ConnectElsewhereAsync(TlsSettings tls, SslProtocols protocols, string name)
+    {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        bool resumed = false;
-        for (int i = 0; i < 2; i++)
+        using var client = new TcpClient();
+        Task connect = client.ConnectAsync((IPEndPoint)listener.LocalEndpoint);
+        using TcpClient accepted = await listener.AcceptTcpClientAsync();
+        await connect;
+        var recorded = new Recording(accepted.GetStream());
+        using var server = new SslStream(recorded);
+        using var peer = new SslStream(client.GetStream(), false, (_, presented, _, _) => presented!.GetCertHashString() == tls.Certificate.GetCertHashString());
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Task serve = Task.Run(async () =>
         {
-            using var client = new TcpClient();
-            Task connect = client.ConnectAsync((IPEndPoint)listener.LocalEndpoint);
-            using TcpClient accepted = await listener.AcceptTcpClientAsync();
-            await connect;
-            var recorded = new Recording(accepted.GetStream());
-            using var server = new SslStream(recorded);
-            using var peer = new SslStream(client.GetStream(), false, (_, presented, _, _) => presented!.GetCertHashString() == tls.Certificate.GetCertHashString());
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            Task serve = Task.Run(async () =>
-            {
-                await server.AuthenticateAsServerAsync(Options(tls, protocols), limit.Token);
-                await server.WriteAsync("x"u8.ToArray(), limit.Token);
-            });
-            await peer.AuthenticateAsClientAsync(
-                new SslClientAuthenticationOptions { TargetHost = "probe.localhost", EnabledSslProtocols = protocols }, limit.Token);
+            await server.AuthenticateAsServerAsync(Options(tls, protocols), limit.Token);
+            await server.WriteAsync("x"u8.ToArray(), limit.Token);
+        });
+        await peer.AuthenticateAsClientAsync(
+            new SslClientAuthenticationOptions { TargetHost = name, EnabledSslProtocols = protocols }, limit.Token);
 
-            // Reading is what takes in the session ticket of TLS 1.3.
-            await peer.ReadExactlyAsync(new byte[1], limit.Token);
-            await serve;
-            resumed = recorded.Resumed();
-        }
-
-        return resumed;
+        // Reading is what takes in the session ticket of TLS 1.3.
+        await peer.ReadExactlyAsync(new byte[1], limit.Token);
+        await serve;
+        return recorded.Resumed();
     }
 
     private static SslServerAuthenticationOptions Options(TlsSettings tls, SslProtocols protocols)
@@ -87,6 +181,11 @@ public sealed class FtpClientTlsResumptionTests
         SslServerAuthenticationOptions options = tls.CreateServerOptions();
         options.EnabledSslProtocols = protocols;
         return options;
+    }
+
+    private sealed class ForwardOnly(byte[] content) : MemoryStream(content)
+    {
+        public override bool CanSeek => false;
     }
 
     /// <summary>Keeps the start of what is written through it.</summary>
@@ -190,7 +289,7 @@ public sealed class FtpClientTlsResumptionTests
         }
     }
 
-    /// <summary>One FTPS session that answers 522 to a data connection whose TLS session is new.</summary>
+    /// <summary>FTPS sessions, one after another, that answer 522 to a data connection whose TLS session is new.</summary>
     private sealed class DemandingServer : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -211,6 +310,19 @@ public sealed class FtpClientTlsResumptionTests
         /// <summary>One entry for each data connection.</summary>
         public List<bool> Resumed { get; } = [];
 
+        public bool RefuseAll { get; init; }
+
+        public int Logins { get; private set; }
+
+        public int Refused { get; private set; }
+
+        /// <summary>The name the client sent on the latest control connection.</summary>
+        public string? ControlName { get; private set; }
+
+        public List<string> Stored { get; } = [];
+
+        public List<string> ListedIn { get; } = [];
+
         public void Dispose()
         {
             _stop.Cancel();
@@ -219,7 +331,16 @@ public sealed class FtpClientTlsResumptionTests
 
         private async Task ServeAsync()
         {
-            using TcpClient client = await _listener.AcceptTcpClientAsync(_stop.Token);
+            while (!_stop.IsCancellationRequested)
+            {
+                using TcpClient client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                await SessionAsync(client);
+            }
+        }
+
+        private async Task SessionAsync(TcpClient client)
+        {
+            string directory = "/";
             Stream control = client.GetStream();
             await SendAsync(control, "220 demanding");
             TcpListener? data = null;
@@ -232,11 +353,16 @@ public sealed class FtpClientTlsResumptionTests
                         var secured = new SslStream(control);
                         await secured.AuthenticateAsServerAsync(Options(_tls, _protocols), _stop.Token);
                         control = secured;
+                        ControlName = secured.TargetHostName;
                         break;
-                    case "USER" or "PASS":
+                    case "USER":
+                        Logins++;
                         await SendAsync(control, "230 in");
                         break;
-                    case "PBSZ" or "PROT" or "TYPE":
+                    case "PASS":
+                        await SendAsync(control, "230 in");
+                        break;
+                    case "PBSZ" or "PROT" or "TYPE" or "NOOP":
                         await SendAsync(control, "200 ok");
                         break;
                     case "PWD":
@@ -251,8 +377,12 @@ public sealed class FtpClientTlsResumptionTests
                         data.Start();
                         await SendAsync(control, $"229 ok (|||{((IPEndPoint)data.LocalEndpoint).Port}|)");
                         break;
-                    case "RETR" or "STOR":
-                        await TransferAsync(control, data!, line.StartsWith("RETR", StringComparison.Ordinal));
+                    case "CWD":
+                        directory = line[4..];
+                        await SendAsync(control, "250 there");
+                        break;
+                    case "RETR" or "STOR" or "LIST":
+                        await TransferAsync(control, data!, line.Split(' ')[0], directory);
                         break;
                     case "QUIT":
                         await SendAsync(control, "221 bye");
@@ -266,7 +396,7 @@ public sealed class FtpClientTlsResumptionTests
             data?.Dispose();
         }
 
-        private async Task TransferAsync(Stream control, TcpListener listener, bool sending)
+        private async Task TransferAsync(Stream control, TcpListener listener, string verb, string directory)
         {
             using TcpClient data = await listener.AcceptTcpClientAsync(_stop.Token);
             await SendAsync(control, "150 here it comes");
@@ -275,20 +405,28 @@ public sealed class FtpClientTlsResumptionTests
             await secured.AuthenticateAsServerAsync(Options(_tls, _protocols), _stop.Token);
             bool resumed = recorded.Resumed();
             Resumed.Add(resumed);
-            if (!resumed)
+            if (!resumed || RefuseAll)
             {
+                Refused++;
                 data.Close();
                 await SendAsync(control, "522 session reuse required");
                 return;
             }
 
-            if (sending)
+            if (verb == "STOR")
             {
-                await secured.WriteAsync("content"u8.ToArray(), _stop.Token);
+                var content = new MemoryStream();
+                await secured.CopyToAsync(content, _stop.Token);
+                Stored.Add(Encoding.ASCII.GetString(content.ToArray()));
+            }
+            else if (verb == "LIST")
+            {
+                ListedIn.Add(directory);
+                await secured.WriteAsync("-rw-r--r-- 1 a a 7 Jan 1 2020 file\r\n"u8.ToArray(), _stop.Token);
             }
             else
             {
-                await secured.CopyToAsync(Stream.Null, _stop.Token);
+                await secured.WriteAsync("content"u8.ToArray(), _stop.Token);
             }
 
             await secured.ShutdownAsync();
