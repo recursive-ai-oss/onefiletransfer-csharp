@@ -197,6 +197,11 @@ listings a folder download of ours ended with part of the committed file and exi
 downloading that one file by name, which asks `STAT`, gets only that many bytes of it, as a user who may write and has a
 kept upload there. OpenSSH `get` and `get -r` (10.2p1) read the whole committed file.
 
+**A client that reads only up to the length `STAT` gives gets a short copy** of a file over which the same user has a kept
+upload, and no error. It lasts until that upload is gone: the user resumes and completes it, uploads the file again from
+the start, deletes the file or renames another onto it, or the storage target lets the kept upload expire. Other users are
+given the committed length.
+
 While an upload is suspended, a write that appends from another position than its length is refused. A write that does
 not append, from any other position but the start, never fills what comes
 before it from the older file: a position short of the suspended length is refused, and one beyond it (the older file's

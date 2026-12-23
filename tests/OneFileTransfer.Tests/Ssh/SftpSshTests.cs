@@ -51,6 +51,7 @@ public sealed class SftpSshTests
     {
         await using var rig = new SshRig();
         await using SftpClient client = await rig.ConnectAsync();
+        Assert.Same(rig.Host, rig.Server.Host);
         using var source = new PausedStream();
         Task sending = client.UploadAsync(source, "f");
         await source.Stalled.Task.WaitAsync(TimeSpan.FromSeconds(20));

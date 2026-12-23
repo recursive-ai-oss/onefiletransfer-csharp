@@ -24,7 +24,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
-- `TransferHost.EndSessionsAsync` ends a user's open sessions on every server that shares the host, with the transfers in them; `TransferSession.Ended` and the `EndSession` audit action go with it.
+- `TransferHost.EndSessionsAsync` ends a user's open sessions on every server that shares the host, with the transfers in them; Every server gives its host as `Host`, also one started with `Listen`; `TransferSession.Ended` and the `EndSession` audit action go with it.
 - `TransferResult.LengthNotConfirmed` marks an FTP download from a server that gives no size, where nothing shows that the file arrived whole.
 - The local storage target checks a file opened for writing on Windows and macOS as it does one opened for reading, and writes its own small records without following what is at their names.
 - A cloud storage listing that stops moving on fails with a storage error instead of being followed without end.

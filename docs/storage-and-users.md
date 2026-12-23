@@ -29,8 +29,14 @@ Nothing is reachable without an authentication provider. A provider receives a p
 
 A session keeps the `User` it logged in with: removing the user or changing their rights does not touch a connection that
 is already open. After changing the provider, call `TransferHost.EndSessionsAsync(userName)`. It ends every session of
-that user name on every server that shares the host, so a server that is to be reached this way is started on a host of
-your own (`Start`) or through ASP.NET Core; the one-line `Listen` servers keep their host to themselves. The library's
+that user name on every server that shares the host. Every server has it as `Host`, so for one started with `Listen`:
+
+```csharp
+await server.Host.EndSessionsAsync("alice");
+```
+
+Each `Listen` makes a host of its own; servers that are to be reached with one call share one (`Start`, or ASP.NET Core).
+The library's
 providers do not call it, not even when the password file is read again: they are not tied to a host, and do not work out
 which users changed.
 

@@ -63,12 +63,17 @@ public sealed class SftpServer : IAsyncDisposable
         _accepting = AcceptAsync();
     }
 
+    /// <summary>
+    /// The host this server logs users in on, its own when it was started with <c>Listen</c>. Use it to end a user's sessions
+    /// (<see cref="TransferHost.EndSessionsAsync"/>).
+    /// </summary>
+    public TransferHost Host { get; }
+
     /// <summary>The address and port being listened on.</summary>
     public IPEndPoint LocalEndPoint { get; }
 
     private SftpServerSettings Settings { get; }
 
-    private TransferHost Host { get; }
 
     /// <summary>
     /// Starts a server as the form taking a key does, with its host key kept in a file.

@@ -26,6 +26,12 @@ public sealed class FtpServer : IAsyncDisposable
         _accepting = AcceptAsync();
     }
 
+    /// <summary>
+    /// The host this server logs users in on, its own when it was started with <c>Listen</c>. Use it to end a user's sessions
+    /// (<see cref="TransferHost.EndSessionsAsync"/>).
+    /// </summary>
+    public TransferHost Host => Settings.Host;
+
     /// <summary>The address and port being listened on.</summary>
     public IPEndPoint LocalEndPoint { get; }
 

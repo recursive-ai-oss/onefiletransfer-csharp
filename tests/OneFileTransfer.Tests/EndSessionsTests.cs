@@ -6,6 +6,8 @@ using OneFileTransfer.Tests.As2;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.As2;
 using RecursiveAI.OneFileTransfer.Auditing;
+using RecursiveAI.OneFileTransfer.Ftp;
+using RecursiveAI.OneFileTransfer.S3;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -248,6 +250,41 @@ public sealed class EndSessionsTests
         await Assert.ThrowsAnyAsync<System.Net.Http.HttpRequestException>(() => sending);
         Assert.Empty(bob.Uploads);
         Assert.Null(await bob.Store.StatAsync(VirtualPath.Parse(As2TestPartners.Alice + "/order.edi")));
+    }
+
+    [Fact]
+    public async Task AServerStartedWithListenGivesItsHost()
+    {
+        var users = CallbackAuthenticator.Passwords((name, _) => new User(name, Storage.Memory()));
+        await using FtpServer server = FtpServer.Listen(0, FtpRig.Tls, users, address: IPAddress.Loopback);
+        using FtpProbe ftp = await FtpProbe.ConnectAsync(server.LocalEndPoint);
+        await ftp.ExpectAsync("AUTH TLS", 234);
+        await ftp.SecureAsync();
+        await ftp.ExpectAsync("USER alice", 331);
+        await ftp.ExpectAsync("PASS " + Rig.Password, 230);
+
+        Assert.Equal(1, await server.Host.EndSessionsAsync("alice"));
+
+        await ftp.ExpectAsync(null, 421);
+    }
+
+    [Fact]
+    public async Task TheHttpServersGiveTheHostTheyRunOn()
+    {
+        var host = new Rig().Host;
+        var loopback = new IPEndPoint(IPAddress.Loopback, 0);
+        await using WebDavServer dav = WebDavServer.Start(new WebDavServerSettings { Host = host, EndPoint = loopback, AllowBasicOverPlaintext = true });
+        await using S3Server s3 = S3Server.Start(new S3ServerSettings { Host = host, EndPoint = loopback });
+        TransferHost? as2Host = null;
+        await using As2Bob as2 = As2Bob.Start(configure: s =>
+        {
+            as2Host = s.Host;
+            return s;
+        });
+
+        Assert.Same(host, dav.Host);
+        Assert.Same(host, s3.Host);
+        Assert.Same(as2Host, as2.Server.Host);
     }
 
     private static async Task<string> ExchangeAsync(IPEndPoint server, string request)
