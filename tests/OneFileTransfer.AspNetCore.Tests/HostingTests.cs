@@ -211,8 +211,20 @@ public class HostingTests
         await using Rig rig = await StartAsync();
         using HttpClient http = Rig.Client(Version(http2));
         using var cancel = new CancellationTokenSource();
-        var content = new StreamContent(new StallingStream(() => cancel.CancelAfter(300)));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => http.PutAsync(new Uri(rig.Https, "/dav/partial"), content, cancel.Token));
+        // Given up only once the server has opened the upload: before that there is nothing for it to abort.
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Logs.Logged += e =>
+        {
+            if (e.Id.Name == "Upload" && e.Fields["Outcome"]!.ToString() == "Started")
+            {
+                opened.TrySetResult();
+            }
+        };
+        var content = new StreamContent(new StallingStream());
+        Task put = http.PutAsync(new Uri(rig.Https, "/dav/partial"), content, cancel.Token);
+        await opened.Task.WaitAsync(TimeSpan.FromMinutes(1));
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => put);
 
         await WaitForAsync(() => rig.Logs.Entries.Any(e => e.Id.Name == "Upload" && e.Level == Microsoft.Extensions.Logging.LogLevel.Warning));
         Assert.Empty(rig.Uploaded);
@@ -344,7 +356,7 @@ public class HostingTests
     }
 
     // Gives some bytes, then nothing until the request is given up.
-    private sealed class StallingStream(Action stalled) : Stream
+    private sealed class StallingStream : Stream
     {
         private bool _given;
 
@@ -364,7 +376,6 @@ public class HostingTests
             {
                 _given = true;
                 buffer.Span.Fill(1);
-                stalled();
                 return buffer.Length;
             }
 

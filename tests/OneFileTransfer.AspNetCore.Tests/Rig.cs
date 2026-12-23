@@ -31,6 +31,9 @@ internal sealed class LogCollector : ILoggerProvider
 {
     public ConcurrentQueue<LogEntry> Entries { get; } = new();
 
+    /// <summary>Told of each entry once it is in <see cref="Entries"/>.</summary>
+    public event Action<LogEntry>? Logged;
+
     public ILogger CreateLogger(string categoryName) => new Logger(this, categoryName);
 
     public void Dispose()
@@ -58,7 +61,9 @@ internal sealed class LogCollector : ILoggerProvider
                 }
             }
 
-            collector.Entries.Enqueue(new(category, logLevel, eventId, formatter(state, exception), fields, exception));
+            var entry = new LogEntry(category, logLevel, eventId, formatter(state, exception), fields, exception);
+            collector.Entries.Enqueue(entry);
+            collector.Logged?.Invoke(entry);
         }
     }
 }
