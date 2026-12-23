@@ -217,8 +217,9 @@ try {
             $code -ne 0 -and $reply -and (Hash $outside) -eq $kept -and -not (Test-Path -LiteralPath (Join-Path $files 'made-outside')) }
     }
     $code = Run 'escape-get' @((Open), "get ../outside.txt `"$(Join-Path $local 'stolen.txt')`"")
-    # WinSCP resolves ".." itself here, looks in the user's root, finds nothing and still exits 0.
-    Check 'get ../outside.txt brings nothing back' { -not (Test-Path -LiteralPath (Join-Path $local 'stolen.txt')) }
+    # WinSCP resolves ".." itself here and asks for the user's root instead, so it exits 0 whatever it finds there.
+    Check 'get ../outside.txt does not fetch the file beside the root' {
+        @(Get-ChildItem -LiteralPath $local -Recurse -Force | Where-Object { -not $_.PSIsContainer -and (Hash $_.FullName) -eq $kept }).Count -eq 0 }
     $small = Join-Path $local 'small.txt'
     NewFile $small 1000
     $code = Run 'escape-put' @((Open), "put `"$small`" ../outside.txt")
@@ -244,8 +245,9 @@ try {
     Check "large: $LargeMegabytes MiB down" { $code -eq 0 -and (Hash $large) -eq $sent }
     Remove-Item -LiteralPath $large, (Join-Path $data 'large.bin')
 
-    # Resume after the network drops. Over FTP, WinSCP's script commands carry an upload on only when WinSCP reconnects by
-    # itself (its "put -resume" sends the file from the start); a download is carried on by "get -resume" as well.
+    # Resume after the network drops. WinSCP 6.7.2's scripting does not carry an FTP upload on: "put -resume", and its own
+    # retry after reconnecting, list the length the server kept and then send the file from the start with STOR (observed;
+    # its resume choice is in the window's overwrite dialog only). A download is carried on both ways.
     $big = Join-Path $local 'big.bin'
     $stored = Join-Path $data 'big.bin'
     $cut = Join-Path $server 'cut'
@@ -280,15 +282,19 @@ try {
     $third = Hash $big
     [IO.File]::WriteAllText($cut, "up $half")
     $code = Run 'resume-5-auto-new' ($once + "put `"$big`"") $reconnect
-    Check 'resume: WinSCP reconnects and carries the upload of a new file on' {
-        $code -eq 0 -and -not (Test-Path -LiteralPath $cut) -and (SessionLog 'resume-5-auto-new') -match $carriedOn -and (Hash $stored) -eq $third }
+    Check 'resume: WinSCP reconnects by itself and finishes the upload of a new file' {
+        $code -eq 0 -and -not (Test-Path -LiteralPath $cut) -and (Hash $stored) -eq $third }
 
     NewFile $big ($ResumeMegabytes * 1MB)
     $fourth = Hash $big
     [IO.File]::WriteAllText($cut, "up $half")
     $code = Run 'resume-6-auto-over' ($once + "put `"$big`"") $reconnect
-    Check 'resume: WinSCP reconnects and carries an upload over a file on' {
-        $code -eq 0 -and -not (Test-Path -LiteralPath $cut) -and (SessionLog 'resume-6-auto-over') -match $carriedOn -and (Hash $stored) -eq $fourth }
+    Check 'resume: WinSCP reconnects by itself and finishes an upload over a file' {
+        $code -eq 0 -and -not (Test-Path -LiteralPath $cut) -and (Hash $stored) -eq $fourth }
+    foreach ($run in 'resume-2-again', 'resume-5-auto-new', 'resume-6-auto-over') {
+        $how = if ((SessionLog $run) -match $carriedOn) { 'carried the upload on' } else { 'sent the file from the start' }
+        Write-Output "note ${run}: WinSCP $how"
+    }
 
     $down = Join-Path $local 'down'
     $fetched = Join-Path $down 'big.bin'
