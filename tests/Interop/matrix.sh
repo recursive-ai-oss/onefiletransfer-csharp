@@ -153,6 +153,13 @@ s3_dll() { dll Interop/S3/OneFileTransfer.Interop.S3.csproj; }
 prepare() {
     local row=$1 target=$2 run=$3 curl=${CURL:-curl} lftp=${LFTP:-lftp} rclone=${RCLONE:-rclone} cadaver=${CADAVER:-cadaver}
     command=() version= seen= suite=
+    # Runs a class of the test project. A stand-in's address is only known once it runs.
+    local run_tests=(bash -c 'case $OFT_TARGET in
+            minio | seaweedfs) export ONEFILETRANSFER_S3_ENDPOINT=$OFT_TARGET_ENDPOINT ;;
+            azure) export ONEFILETRANSFER_AZURE_ENDPOINT=$OFT_TARGET_ENDPOINT/devstoreaccount1 ;;
+            gcs) export ONEFILETRANSFER_GCS_ENDPOINT=$OFT_TARGET_ENDPOINT ;;
+        esac
+        exec dotnet "$@"' suite)
     have dotnet && have python3 && have curl || return
     case $row in
     ftp-curl)
@@ -233,7 +240,7 @@ prepare() {
         given ONEFILETRANSFER_SFTP_SERVER && dll OneFileTransfer.Tests/OneFileTransfer.Tests.csproj || return
         version='ssh -V'
         suite=yes
-        command=(dotnet "$dll" --filter-class OneFileTransfer.Tests.SftpPeerTests) ;;
+        command=("${run_tests[@]}" "$dll" -noColor -class OneFileTransfer.Tests.SftpPeerTests) ;;
     webdav-curl)
         have "$curl" && dav_dll || return
         version="$curl --version"
@@ -267,7 +274,7 @@ prepare() {
         have "$rclone" && dll OneFileTransfer.Tests/OneFileTransfer.Tests.csproj || return
         version="$rclone version"
         suite=yes
-        command=(env "ONEFILETRANSFER_RCLONE=$(command -v "$rclone")" dotnet "$dll" --filter-class OneFileTransfer.Tests.WebDavClientPeerTests) ;;
+        command=(env "ONEFILETRANSFER_RCLONE=$(command -v "$rclone")" "${run_tests[@]}" "$dll" -noColor -class OneFileTransfer.Tests.WebDavClientPeerTests) ;;
     s3-aws | s3-rclone | s3-s3cmd | s3-presigned | s3-virtual-host)
         local aws=${AWS:-aws} part=${row#s3-} venv=${S3CMD_VENV:-}
         case $part in
@@ -315,13 +322,7 @@ prepare() {
             *-minio) version="'${OFT_S3_PEERS:-}/minio/bin/minio' --version" ;;
             *) version="'${OFT_S3_PEERS:-}/seaweedfs/bin/weed' version" ;;
         esac
-        # The stand-in's address is only known once it runs.
-        command=(bash -c 'case $OFT_TARGET in
-                minio | seaweedfs) export ONEFILETRANSFER_S3_ENDPOINT=$OFT_TARGET_ENDPOINT ;;
-                azure) export ONEFILETRANSFER_AZURE_ENDPOINT=$OFT_TARGET_ENDPOINT/devstoreaccount1 ;;
-                gcs) export ONEFILETRANSFER_GCS_ENDPOINT=$OFT_TARGET_ENDPOINT ;;
-            esac
-            exec dotnet "$@"' suite "$dll" --filter-class "OneFileTransfer.Tests.$class") ;;
+        command=("${run_tests[@]}" "$dll" -noColor -class "OneFileTransfer.Tests.$class") ;;
     storage-client-cloud-sdk)
         { command -v docker >/dev/null && docker info >/dev/null 2>&1; } || { skip "Docker is not usable"; return; }
         dll Interop/CloudSdk/CloudSdk.csproj || return
@@ -358,17 +359,19 @@ run_row() {
         if dll Interop/Store/Store.csproj; then export STORE_DLL=$dll; else status=1; fi
     fi
     if [ $status -eq 0 ]; then
-        # A private home: no peer reads the caller's own settings or keys.
-        mkdir -p "$run/home"
-        HOME=$run/home timeout -k 20 "${OFT_ROW_MINUTES:-20}m" bash "$here/target.sh" run "$target" "$run/target" -- "${command[@]}" >"$log" 2>&1 </dev/null
+        # A private home and runtime directory: no peer reads the caller's own settings or keys, or reaches its session.
+        mkdir -p "$run/home" && mkdir -m 700 -p "$run/xdg"
+        HOME=$run/home XDG_RUNTIME_DIR=$run/xdg timeout -k 20 "${OFT_ROW_MINUTES:-20}m" bash "$here/target.sh" run "$target" "$run/target" -- "${command[@]}" >"$log" 2>&1 </dev/null
         status=$?
         [ -z "$version" ] || peer=$(eval "$version" 2>&1 | head -n 1)
         [ -z "$seen" ] || peer=$(grep -ao -m 1 "$seen" "$log" | head -n 1)
         if [ $status -eq 0 ] && [ -n "$suite" ]; then
             local succeeded skipped
-            succeeded=$(sed -n 's/^ *succeeded: \([0-9]*\).*/\1/p' "$log" | tail -n 1)
-            skipped=$(sed -n 's/^ *skipped: \([0-9]*\).*/\1/p' "$log" | tail -n 1)
-            if [ "${succeeded:-0}" -eq 0 ]; then
+            # The summary line of the test runner: "Total: 11, Errors: 0, Failed: 0, Skipped: 0, ...".
+            skipped=$(sed -n 's/.*Total: [0-9]*, Errors: .* Skipped: \([0-9]*\).*/\1/p' "$log" | tail -n 1)
+            succeeded=$(sed -n 's/.*Total: \([0-9]*\), Errors: .*/\1/p' "$log" | tail -n 1)
+            succeeded=$((${succeeded:-0} - ${skipped:-0}))
+            if [ "$succeeded" -le 0 ]; then
                 status=77
                 echo "SKIP: every test was skipped" >>"$log"
             else
@@ -382,7 +385,7 @@ run_row() {
             [ -n "$reason" ] || reason=$(sed -n 's/^SKIP: //p' "$log" | tail -n 1)
             result="skipped: $reason" ;;
         *)
-            [ -n "$reason" ] || reason=$(grep -a -m 1 -E '^ *(FAIL|FAILED|failed )' "$log" | cut -c1-200)
+            [ -n "$reason" ] || reason=$(grep -a -m 1 -E '^ *(FAIL|FAILED|failed )|\[FAIL\]' "$log" | cut -c1-200)
             [ $status -ne 124 ] || reason="ran longer than ${OFT_ROW_MINUTES:-20} minutes"
             result="FAIL (exit $status): ${reason:-see $log}" ;;
     esac
@@ -422,6 +425,7 @@ for name in $(compgen -e); do
     case $name in AWS_* | AZURE_* | GOOGLE_* | CLOUDSDK_*) unset "$name" ;; esac
 done
 export AWS_EC2_METADATA_DISABLED=true
+unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
 unset SSH_AUTH_SOCK DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 export IncludeSftp=${IncludeSftp:-true}
 
