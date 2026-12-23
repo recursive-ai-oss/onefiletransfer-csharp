@@ -17,6 +17,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- `TransferResult.LengthNotConfirmed` marks an FTP download from a server that gives no size, where nothing shows that the file arrived whole.
+- The local storage target checks a file opened for writing on Windows and macOS as it does one opened for reading, and writes its own small records without following what is at their names.
+- A cloud storage listing that stops moving on fails with a storage error instead of being followed without end.
 - AS2 can remember across restarts: `stateDirectory` on `As2Server.Listen`, `As2FileStore` in the settings, or `as2:stateDirectory` in ASP.NET Core keeps received messages and sent messages awaiting receipts on disk. Without it they are still kept in memory and forgotten on a restart.
 - The FTP client no longer loses its TLS session to other connections to the same host name in the process, and a transfer a server refuses for lack of session resumption (425, 522) is repeated after a new login where that is safe.
 - A resumed FTP or SFTP download starts again if the remote file's size or modification time changed since the partial copy was begun; with no record of them a small partial copy is fetched again, and a larger one is carried on with `ContentNotCompared` set.

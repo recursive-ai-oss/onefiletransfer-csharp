@@ -63,6 +63,13 @@ public sealed record TransferResult(string RemotePath, long BytesTransferred, lo
     /// </summary>
     public bool ContentNotCompared { get; init; }
 
+    /// <summary>
+    /// True when nothing confirmed that a download arrived whole: an FTP server that does not answer <c>SIZE</c> leaves only
+    /// its reply, and a server can report a transfer complete over a data connection that was cut. The file is delivered all
+    /// the same; check its length or a checksum by other means where that matters. False otherwise.
+    /// </summary>
+    public bool LengthNotConfirmed { get; init; }
+
     /// <summary>The committed entry, for a download into a storage target; otherwise null.</summary>
     public FileEntry? Stored { get; init; }
 }

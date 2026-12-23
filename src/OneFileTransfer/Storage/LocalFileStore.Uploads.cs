@@ -45,10 +45,11 @@ public sealed partial class LocalFileStore
             // The rename succeeds for one caller only, so the upload is handed out once.
             string temp = NewUploadPath(kept.DirectoryName!, path);
             File.Move(kept.FullName, temp, overwrite: true);
+            BeforeOpen?.Invoke(temp);
             SafeFileHandle handle = File.OpenHandle(temp, FileMode.Open, FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous);
             try
             {
-                VerifyOpened(handle, Path.GetRelativePath(_root, temp));
+                VerifyWritten(handle, temp);
                 File.SetLastWriteTimeUtc(handle, DateTime.UtcNow);
             }
             catch
@@ -160,32 +161,73 @@ public sealed partial class LocalFileStore
         }
     }
 
-    // An empty file whose time is that of the upload it stands for.
-    private static void RecordLost(string directory, string pathHash, DateTime cut)
+    // An empty file whose time is that of the upload it stands for. The record's name can be worked out in advance, so it is
+    // never opened: a new file is renamed onto it, which replaces whatever is there and follows nothing.
+    private void RecordLost(string directory, string pathHash, DateTime cut)
     {
         string record = Path.Join(directory, LostPrefix + pathHash);
-        if (File.Exists(record) && File.GetLastWriteTimeUtc(record) >= cut)
+        var present = new FileInfo(record);
+        if (present.Exists && !IsLink(present) && present.LastWriteTimeUtc >= cut)
         {
             return;
         }
 
-        using SafeFileHandle handle = File.OpenHandle(record, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
-        File.SetLastWriteTimeUtc(handle, cut);
+        string temp = NewTempPath(directory);
+        try
+        {
+            using (SafeFileHandle handle = OpenNewTemp(temp))
+            {
+                File.SetLastWriteTimeUtc(handle, cut);
+            }
+
+            File.Move(temp, record, overwrite: true);
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
     }
 
     private SafeFileHandle OpenNewTemp(string temp)
     {
+        BeforeOpen?.Invoke(temp);
         SafeFileHandle handle = File.OpenHandle(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous);
         try
         {
-            VerifyOpened(handle, Path.GetRelativePath(_root, temp));
+            VerifyWritten(handle, temp);
             return handle;
         }
         catch
         {
             handle.Dispose();
-            File.Delete(temp);
+            TryDelete(temp);
             throw;
+        }
+    }
+
+    // Between the walk that chose a file's place and the call that opened it, a directory can have become a link. So before
+    // anything is written the handle is checked where the system can say what it opened, and everywhere the path is walked
+    // once more.
+    private void VerifyWritten(SafeFileHandle handle, string file)
+    {
+        AfterOpen?.Invoke(file);
+        VerifyOpened(handle, Path.GetRelativePath(_root, file));
+        RequireWalked(file);
+    }
+
+    // Every name from the root to a file of this store's own: no link on the way, and a file at the end.
+    private void RequireWalked(string file)
+    {
+        string[] names = Path.GetRelativePath(_root, file).Split(Path.DirectorySeparatorChar);
+        string current = _root;
+        for (int i = 0; i < names.Length; i++)
+        {
+            current = Path.Join(current, names[i]);
+            if (AttributesOf(current) is not { } attributes || (attributes & FileAttributes.ReparsePoint) != 0
+                || ((attributes & FileAttributes.Directory) != 0) == (i == names.Length - 1))
+            {
+                throw new PermissionDeniedException("The path changed while it was being written.");
+            }
         }
     }
 
@@ -219,6 +261,7 @@ public sealed partial class LocalFileStore
         Location at = Locate(path);
         CheckCanHoldFile(path, at, overwrite);
         CreateDirectories(path.Parent);
+        RequireWalked(source);
         held?.Dispose();
         try
         {

@@ -382,7 +382,7 @@ public sealed partial class FtpClient : IAsyncDisposable
         }
 
         FileEntry? stored = await sink.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new TransferResult(remotePath, received, offset) { Stored = stored, ContentNotCompared = notCompared };
+        return new TransferResult(remotePath, received, offset) { Stored = stored, ContentNotCompared = notCompared, LengthNotConfirmed = size is null };
     }
 
     private Task<TransferResult> UploadCoreAsync(FtpConnection connection, TransferSource source, string remotePath, bool resume, CancellationToken cancellationToken) =>

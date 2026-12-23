@@ -79,3 +79,7 @@ Where Azurite 3.38.0 was seen to differ from the documented service:
 
 - A wrong key and an expired shared access signature are answered with `AuthorizationFailure`; the service documents `AuthenticationFailed`.
 - Its token mode (`--oauth basic`) checks a token's claims and lifetime, not its signature.
+
+## Listings that do not end
+
+There is no limit on how many objects a listing may hold. One that stops moving on, by handing back the continuation token it was asked with or by sending page after page with no name beyond those already seen, fails with `RemoteStorageException`.

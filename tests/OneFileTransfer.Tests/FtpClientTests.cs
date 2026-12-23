@@ -40,6 +40,29 @@ public class FtpClientTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADownloadWhoseLengthNothingConfirmsSaysSo(bool answersSize)
+    {
+        using var server = new FakeFtpServer();
+        server.Files["f"] = "content"u8.ToArray();
+        if (!answersSize)
+        {
+            server.Handlers["SIZE"] = (s, _) => s.SendAsync("502 no");
+
+            // A cut data connection that the server reports as complete.
+            server.Handlers["RETR"] = (s, _) => s.TransferAsync(data => data.WriteAsync("cont"u8.ToArray()).AsTask());
+        }
+
+        await using FtpClient client = await FtpClient.ConnectAsync(server.Settings);
+        var received = new MemoryStream();
+        TransferResult result = await client.DownloadAsync("f", received);
+
+        Assert.Equal(!answersSize, result.LengthNotConfirmed);
+        Assert.Equal(answersSize ? "content" : "cont", Encoding.UTF8.GetString(received.ToArray()));
+    }
+
+    [Theory]
     [InlineData("a\r\nDELE b")]
     [InlineData("a\nb")]
     [InlineData("a\0b")]

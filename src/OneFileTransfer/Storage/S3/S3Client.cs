@@ -362,6 +362,7 @@ public sealed class S3Client
         ArgumentException.ThrowIfNullOrEmpty(uploadId);
         List<UploadPart> parts = [];
         string? marker = null;
+        int highest = 0;
         do
         {
             List<KeyValuePair<string, string>> query = [new("uploadId", uploadId)];
@@ -376,12 +377,15 @@ public sealed class S3Client
                 parts.Add(new UploadPart((int)Number(element, "PartNumber"), Number(element, "Size"), Required(element, "ETag").Trim('"')));
             }
 
+            // Parts come in ascending order, so a page that promises more must have brought a higher number.
             string? next = NextToken(root, "NextPartNumberMarker");
-            if (parts.Count > MaxParts || (next is not null && next == marker))
+            int reached = parts.Count == 0 ? 0 : parts.Max(part => part.Number);
+            if (parts.Count > MaxParts || (next is not null && (next == marker || reached <= highest)))
             {
                 throw new RemoteStorageException("The service sent an endless part list.");
             }
 
+            highest = reached;
             marker = next;
         }
         while (marker is not null);

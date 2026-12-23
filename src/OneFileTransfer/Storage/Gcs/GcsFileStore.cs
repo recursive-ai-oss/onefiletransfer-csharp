@@ -259,21 +259,8 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
         }
     }
 
-    private async ValueTask ForEachStagedAsync(Multipart upload, Func<ObjectItem, ValueTask> action, CancellationToken cancellationToken)
-    {
-        string? token = null;
-        do
-        {
-            ObjectPage page = await ListObjectsAsync(upload.Prefix, delimited: false, token, 1000, cancellationToken).ConfigureAwait(false);
-            foreach (ObjectItem item in page.Items)
-            {
-                await action(item).ConfigureAwait(false);
-            }
-
-            token = page.ContinuationToken;
-        }
-        while (token is not null);
-    }
+    private ValueTask ForEachStagedAsync(Multipart upload, Func<ObjectItem, ValueTask> action, CancellationToken cancellationToken) =>
+        ForEachObjectAsync(upload.Prefix, action, cancellationToken);
 
     private async ValueTask CheckNotThereAsync(string key, CancellationToken cancellationToken)
     {
