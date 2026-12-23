@@ -112,9 +112,10 @@ public sealed partial class LocalFileStore
             string fullPath = Path.Join(directory, isDirectory ? name.AsSpan(0, name.Length - 1) : name);
             try
             {
-                // The name may be from an earlier page's read, so what it is now is looked up again.
-                if (AttributesOf(fullPath) is not { } now || (now & FileAttributes.ReparsePoint) != 0
-                    || ((now & FileAttributes.Directory) != 0) != isDirectory)
+                // The name may be from an earlier page's read, so what it is now is looked up again, once: the entry is made
+                // from the same answer. A name that has gone has every attribute set, the link one among them.
+                FileSystemInfo info = isDirectory ? new DirectoryInfo(fullPath) : new FileInfo(fullPath);
+                if (IsLink(info) || ((info.Attributes & FileAttributes.Directory) != 0) != isDirectory)
                 {
                     continue;
                 }
@@ -122,7 +123,7 @@ public sealed partial class LocalFileStore
                 bool isNew = after is null || ObjectFileStore.KeyOrder.Compare(name, after) > 0;
                 if (isNew)
                 {
-                    page.Found.Add((key, Entry(path, isDirectory ? new DirectoryInfo(fullPath) : new FileInfo(fullPath))));
+                    page.Found.Add((key, Entry(path, info)));
                 }
 
                 if (isDirectory && page.Request.Recursive && page.Found.Count <= page.Request.PageSize)

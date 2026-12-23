@@ -14,4 +14,16 @@
     <PackageVersion Include="xunit.v3" Version="4.0.2" />
     <PackageVersion Include="SharpFuzz" Version="2.2.0" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Benchmark project only: the libraries ours are compared with. Run, never linked into a package. -->
+    <PackageVersion Include="FubarDev.FtpServer" Version="3.1.2" />
+    <PackageVersion Include="FubarDev.FtpServer.FileSystem.DotNet" Version="3.1.2" />
+    <PackageVersion Include="FubarDev.WebDavServer.AspNetCore" Version="1.0.2" />
+    <PackageVersion Include="FubarDev.WebDavServer.FileSystem.DotNet" Version="1.0.2" />
+    <PackageVersion Include="FubarDev.WebDavServer.Locking.InMemory" Version="1.0.2" />
+    <PackageVersion Include="FubarDev.WebDavServer.Props.Store.InMemory" Version="1.0.2" />
+    <PackageVersion Include="SSH.NET" Version="2026.0.1" />
+    <!-- A comparator asks for a release with a known vulnerability; this is a later one that it accepts. -->
+    <PackageVersion Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
 </Project>
