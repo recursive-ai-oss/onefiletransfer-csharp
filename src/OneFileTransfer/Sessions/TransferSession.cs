@@ -215,6 +215,26 @@ public sealed partial class TransferSession : IAsyncDisposable
     /// </summary>
     public bool KeepsSuspendedUploads => Store is IResumableFileStore { KeepsSuspendedUploads: true };
 
+    /// <summary>
+    /// Whether a peer may add to the file at a path (append to it, or write from a position inside it) without risking that
+    /// the data is the rest of a lost upload and gets joined to an older file. True when there is no file there or it is empty;
+    /// otherwise false if the storage target can lose suspended uploads (<see cref="KeepsSuspendedUploads"/>), or says it has
+    /// lost one over this file (<see cref="IResumableFileStore.HasLostUploadAsync"/>). Ask only when this user has no
+    /// suspended upload for the path. Needs <see cref="Permissions.Write"/>.
+    /// </summary>
+    public async ValueTask<bool> CanAddToFileAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        Demand(Permissions.Write, AuditAction.Upload, path);
+        FileEntry? file = await FindAsync(path, AuditAction.Upload, path, cancellationToken).ConfigureAwait(false);
+        if (file is not { IsDirectory: false, Length: > 0 })
+        {
+            return true;
+        }
+
+        return Store is IResumableFileStore { KeepsSuspendedUploads: true } store
+            && !await StoreCallAsync(() => store.HasLostUploadAsync(StorePath(path), cancellationToken), AuditAction.Upload, path).ConfigureAwait(false);
+    }
+
     /// <summary>The length of this user's suspended upload for a path, or null. Needs <see cref="Permissions.Write"/>.</summary>
     public async ValueTask<long?> GetResumeLengthAsync(VirtualPath path, CancellationToken cancellationToken = default)
     {
@@ -422,16 +442,29 @@ public sealed partial class TransferSession : IAsyncDisposable
     /// <exception cref="UploadRejectedException">The pre-commit hook refused a file leaving its temporary name.</exception>
     /// <exception cref="PathNotFoundException">There is no source, or no parent for the destination.</exception>
     /// <exception cref="PathConflictException">The destination cannot be replaced, or lies inside the source.</exception>
-    public async ValueTask RenameAsync(VirtualPath source, VirtualPath destination, bool overwrite = false, CancellationToken cancellationToken = default)
+    public ValueTask RenameAsync(VirtualPath source, VirtualPath destination, bool overwrite = false, CancellationToken cancellationToken = default) =>
+        RenameAsync(source, destination, overwrite, checkedBefore: null, cancellationToken);
+
+    // checkedBefore: what CheckBeforeReplacingAsync returned, so that the hook is not asked twice.
+    internal async ValueTask RenameAsync(
+        VirtualPath source,
+        VirtualPath destination,
+        bool overwrite,
+        FileEntry? checkedBefore,
+        CancellationToken cancellationToken)
     {
         Demand(Permissions.Write | Permissions.Delete, AuditAction.Rename, source);
         bool isDirectory = false;
         bool moved = false;
 
         // Outside the change below, so that a slow hook holds up nobody else.
-        FileEntry? checkedFile = Publishes(source, destination)
-            ? await CheckPublishAsync(source, destination, overwrite, cancellationToken).ConfigureAwait(false)
-            : null;
+        FileEntry? checkedFile = checkedBefore;
+        if (checkedFile is null && Publishes(source, destination))
+        {
+            (FileEntry from, _) = await CheckPairAsync(source, destination, overwrite, AuditAction.Rename, cancellationToken).ConfigureAwait(false);
+            checkedFile = await CheckPublishAsync(from, destination, cancellationToken).ConfigureAwait(false);
+        }
+
         FileEntry? published = null;
         await ChangeAsync(
             async () =>
@@ -446,7 +479,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                 if (!isDirectory && Publishes(source, destination))
                 {
                     // Another connection may have written the name again while the hook was reading.
-                    if (checkedFile is null || from.Length != checkedFile.Length || from.LastModified != checkedFile.LastModified || from.ETag != checkedFile.ETag)
+                    if (checkedFile is null || !IsSameContent(checkedFile, from))
                     {
                         throw new PathConflictException("The file changed while it was being checked.");
                     }
@@ -477,6 +510,38 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
 
         await Host.NotifyAsync(Host.Events.OnRename, new RenameEvent(User, Connection, source, destination, isDirectory)).ConfigureAwait(false);
+    }
+
+    // For a protocol that removes what is at the destination before copying there: fails now for what CopyAsync would fail
+    // for afterwards, a tree too large to copy or a quota the copy would pass.
+    internal async ValueTask CheckCopyOverAsync(FileEntry from, FileEntry to, CancellationToken cancellationToken)
+    {
+        long growth = await SizeOfAsync(from, cancellationToken).ConfigureAwait(false) - await SizeOfAsync(to, cancellationToken).ConfigureAwait(false);
+        if (User.QuotaBytes is { } quota && growth > 0)
+        {
+            await CountUsageAsync(cancellationToken).ConfigureAwait(false);
+            if (growth > quota - Ledger.Used)
+            {
+                Audit(AuditAction.Copy, AuditOutcome.Denied, from.Path, to.Path, "quota exceeded");
+                throw new QuotaExceededException();
+            }
+        }
+    }
+
+    private async ValueTask<long> SizeOfAsync(FileEntry entry, CancellationToken cancellationToken)
+    {
+        if (!entry.IsDirectory)
+        {
+            return entry.Length;
+        }
+
+        long size = 0;
+        foreach (FileEntry inside in await CollectAsync(entry.Path, AuditAction.Copy, cancellationToken).ConfigureAwait(false))
+        {
+            size += inside.Length;
+        }
+
+        return size;
     }
 
     /// <summary>
@@ -674,6 +739,15 @@ public sealed partial class TransferSession : IAsyncDisposable
         lock (_lock)
         {
             _transfers.Remove(transfer);
+        }
+    }
+
+    // An interrupted upload that will not be kept although it could be resumed.
+    internal async ValueTask RecordLostUploadAsync(VirtualPath path, CancellationToken cancellationToken)
+    {
+        if (Store is IResumableFileStore store)
+        {
+            await StoreAsync(() => store.RecordLostUploadAsync(StorePath(path), cancellationToken), AuditAction.Upload, path).ConfigureAwait(false);
         }
     }
 

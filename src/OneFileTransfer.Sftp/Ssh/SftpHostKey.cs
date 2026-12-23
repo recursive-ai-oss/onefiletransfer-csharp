@@ -1,6 +1,4 @@
-using System.Security.AccessControl;
 using System.Security.Cryptography;
-using System.Security.Principal;
 using System.Text;
 using RecursiveAI.OneCrypto.Keys;
 using RecursiveAI.OneCrypto.Pkcs;
@@ -34,7 +32,7 @@ public static class SftpHostKey
         string full = Path.GetFullPath(path);
         if (!File.Exists(full))
         {
-            Create(full);
+            OwnerOnlyFile.Create(full, NewKeyFile());
         }
 
         return Load(full);
@@ -89,45 +87,6 @@ public static class SftpHostKey
     private static InvalidDataException NotAKey(string path) =>
         new($"The host key file {path} is not an Ed25519, ECDSA or RSA private key. It has been left as it is.");
 
-    private static void Create(string path)
-    {
-        string directory = Path.GetDirectoryName(path)!;
-        if (OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(directory);
-        }
-        else
-        {
-            Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-
-        // Written under another name and then moved, so that no one reads half a key and an existing file is never replaced.
-        string temporary = Path.Join(directory, ".host-key-" + RandomNumberGenerator.GetHexString(16));
-        byte[] contents = NewKeyFile();
-        try
-        {
-            using (FileStream file = CreatePrivate(temporary))
-            {
-                file.Write(contents);
-                file.Flush(flushToDisk: true);
-            }
-
-            try
-            {
-                File.Move(temporary, path, overwrite: false);
-            }
-            catch (IOException) when (File.Exists(path))
-            {
-                // Another process made the key first; theirs is the one to use.
-            }
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(contents);
-            File.Delete(temporary);
-        }
-    }
-
     private static byte[] NewKeyFile()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -141,24 +100,5 @@ public static class SftpHostKey
         {
             CryptographicOperations.ZeroMemory(encoded);
         }
-    }
-
-    private static FileStream CreatePrivate(string path)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            var security = new FileSecurity();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            using var identity = WindowsIdentity.GetCurrent();
-            security.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
-            return new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, security);
-        }
-
-        return new FileStream(path, new FileStreamOptions
-        {
-            Mode = FileMode.CreateNew,
-            Access = FileAccess.Write,
-            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-        });
     }
 }

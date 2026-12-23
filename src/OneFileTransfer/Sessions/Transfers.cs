@@ -253,6 +253,11 @@ public sealed class FileUpload : IAsyncDisposable
 
             if (_session.Ledger.PendingUploads(_session.User.Name) >= _session.Host.Limits.MaxPendingUploadsPerUser)
             {
+                if (_upload.Length > 0)
+                {
+                    await _session.RecordLostUploadAsync(Path, cancellationToken).ConfigureAwait(false);
+                }
+
                 await EndAsync(State.Aborted, AuditOutcome.Denied, "too many pending uploads").ConfigureAwait(false);
                 throw new LimitExceededException("Too many pending uploads.");
             }

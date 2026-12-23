@@ -203,19 +203,15 @@ file has to be sent again.
 A suspended upload belongs to the user who sent it. Another user of the same directory sees only the committed file, or
 none, and cannot resume or drop it; see [events-and-commits.md](events-and-commits.md#kept-uploads).
 
-S3, Azure Blob and GCS lose suspended uploads when the server restarts, and the file the upload was going to replace
-stays. A client that resumes then takes that older file for its own cut upload, and would add the tail of one file to the
-other. SFTP has nothing that tells this apart from appending to a file, or editing it from some position on (OpenSSH
-`reput` opens with the append flag and writes at the length `STAT` gave; observed with 10.2p1). So on these targets, on
-custom targets that do not set `KeepsSuspendedUploads` or cannot keep uploads at all, and whenever
+A server can lose a suspended upload and keep the file it was going to replace. A client that resumes then takes that
+older file for its own cut upload, and would add the tail of one file to the other. SFTP has nothing that tells this apart
+from appending to a file, or editing it from some position on (OpenSSH `reput` opens with the append flag and writes at the
+length `STAT` gave; observed with 10.2p1). So where an upload over the file may have been lost, and whenever
 `ResumeInterruptedUploads` is off, a write that appends, or starts inside the file, to an existing file that is not empty
 and has no suspended upload is refused with `SSH_FX_OP_UNSUPPORTED`, and the file stays as it was. Writing the whole file
-from its start works, with or without truncating. This gives up appending and in-place editing on those targets.
-
-On targets that keep uploads (local disk, memory) a client may append and edit as before. That assumes, as SFTP clients
-do, that the bytes already held are the start of the file being sent: if nothing was suspended (the server process was
-killed, or a kept upload expired) and an older file is in place, a client that resumes adds the tail of its file to the
-old content.
+from its start works, with or without truncating. On S3, Azure Blob and GCS this is every such file, which gives up
+appending and in-place editing there; on local disk and memory only after an actual loss. See
+[lost uploads](events-and-commits.md#lost-uploads) for the list and what it does not cover.
 
 ## Attributes
 
@@ -262,7 +258,8 @@ cancelled, the remote file is not closed, so that a server which publishes on cl
 in place, as OpenSSH's does, keeps what arrived.
 
 Resuming an upload asks for the remote length and writes from there without truncating; a remote file longer than the
-source is replaced. Where the server already has every byte, one empty write and the close are still sent. A server that
+source is replaced. Where the server already has every byte, one empty write and the close are still sent; what that means for a file that was already that long
+is under [resuming with nothing to send](ftp-client.md#resuming-with-nothing-to-send). A server that
 refuses to write at that position as unsupported, as this library's does once it has lost the cut upload, gets the whole
 file instead if that loses nothing: the source can be read again, and there is no file at the path or the file is the
 start of the source, which the client checks by downloading it. The result's `StartOffset` is then 0. Otherwise the call

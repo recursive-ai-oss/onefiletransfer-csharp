@@ -69,6 +69,21 @@ instead if that loses nothing: the source can be read again, and there is no fil
 the source, which the client checks by downloading it. The result's `StartOffset` is then 0. Otherwise the call fails with
 a path conflict and nothing is replaced; upload without resuming to replace the file.
 
+### Resuming with nothing to send
+
+When the server's file is already as long as the source, nothing is sent, and the length alone does not say that the two
+are the same. The same holds for the SFTP and WebDAV clients.
+
+- A file of up to `MaxResumeCheckBytes` (1 MiB) is downloaded and compared. If it differs the call fails with a path
+  conflict and nothing is replaced.
+- A larger file is not downloaded. The result has `ContentNotCompared` set, as it does when the file cannot be read (a user
+  who may only upload) or the source cannot be read again. Upload without resuming where the content matters.
+- A shorter file is resumed without comparing what is already there: resuming trusts that it is the start of the source.
+
+This client first appends nothing (`APPE`). A server that keeps cut uploads reports the kept length as the size, even
+where every byte had arrived and only the end of the transfer was lost, and the file is not stored until the upload is
+finished. A server that refuses the command has nothing to finish.
+
 ## Recursive transfers
 
 The source tree is read first, then directories are made, then files move over several connections (4 by default; fewer if the server refuses more). Links and special files are skipped and counted. After a failure no further file is started, files under way finish, and the first error is reported.

@@ -18,7 +18,7 @@ public sealed partial class LocalFileStore
             Location at = Locate(path);
             CheckCanHoldFile(path, at, options.Overwrite);
             Directory.CreateDirectory(_root);
-            string temp = NewTempPath(at.Existing);
+            string temp = NewUploadPath(at.Existing, path);
             return new Upload(this, path, temp, OpenNewTemp(temp), options.Overwrite, 0);
         }, cancellationToken);
     }
@@ -43,7 +43,7 @@ public sealed partial class LocalFileStore
             }
 
             // The rename succeeds for one caller only, so the upload is handed out once.
-            string temp = NewTempPath(kept.DirectoryName!);
+            string temp = NewUploadPath(kept.DirectoryName!, path);
             File.Move(kept.FullName, temp, overwrite: true);
             SafeFileHandle handle = File.OpenHandle(temp, FileMode.Open, FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous);
             try
@@ -72,6 +72,91 @@ public sealed partial class LocalFileStore
             }
         }
     }, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask<bool> HasLostUploadAsync(VirtualPath path, CancellationToken cancellationToken = default) => Run(() =>
+    {
+        lock (_lock)
+        {
+            Location at = Locate(path);
+            if (at.Found != Found.File)
+            {
+                return false;
+            }
+
+            // What was cut before the file was last written whole no longer says anything about it, so nothing has to be
+            // cleared when a file is published.
+            DateTime written = File.GetLastWriteTimeUtc(at.FullPath);
+            foreach ((string directory, IEnumerable<string> names) in Holders(path))
+            {
+                foreach (FileInfo info in new DirectoryInfo(directory).EnumerateFiles(Reserved + "?-" + PathHash(names) + "*"))
+                {
+                    if (info.LastWriteTimeUtc >= written && !IsLink(info) && IsOfALostUpload(info))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+    }, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask RecordLostUploadAsync(VirtualPath path, CancellationToken cancellationToken = default) => Run(() =>
+    {
+        lock (_lock)
+        {
+            foreach ((string directory, IEnumerable<string> names) in Holders(path))
+            {
+                RecordLost(directory, PathHash(names), DateTime.UtcNow);
+                break;
+            }
+        }
+    }, cancellationToken);
+
+    // A record of a lost upload, what a killed process left of one, or a suspended one past its time.
+    private bool IsOfALostUpload(FileInfo info)
+    {
+        if (IsLostRecord(info.Name))
+        {
+            return true;
+        }
+
+        if (IsSuspended(info.Name))
+        {
+            return DateTime.UtcNow - info.LastWriteTimeUtc >= _suspendedLifetime;
+        }
+
+        if (!IsTemp(info.Name))
+        {
+            return false;
+        }
+
+        try
+        {
+            // An upload that is still running holds its file unshared.
+            File.OpenHandle(info.FullName, FileMode.Open, FileAccess.Read, FileShare.None).Dispose();
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    // An empty file whose time is that of the upload it stands for.
+    private static void RecordLost(string directory, string pathHash, DateTime cut)
+    {
+        string record = Path.Join(directory, LostPrefix + pathHash);
+        if (File.Exists(record) && File.GetLastWriteTimeUtc(record) >= cut)
+        {
+            return;
+        }
+
+        using SafeFileHandle handle = File.OpenHandle(record, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
+        File.SetLastWriteTimeUtc(handle, cut);
+    }
 
     private SafeFileHandle OpenNewTemp(string temp)
     {
@@ -178,6 +263,11 @@ public sealed partial class LocalFileStore
 
     private static string NewTempPath(string directory) => Path.Join(directory, TempPrefix + RandomNumberGenerator.GetHexString(32, lowercase: true));
 
+    // An upload's temporary file is named for its destination too, so that one left by a killed process is known for what it is.
+    private string NewUploadPath(string directory, VirtualPath path) => Path.Join(
+        directory,
+        UploadPrefix + PathHash(NamesOf(path).Skip(DepthOf(directory))) + "-" + RandomNumberGenerator.GetHexString(32, lowercase: true));
+
     // Named for the path below the directory holding it, so that it follows that directory when it is renamed, and for its
     // owner, so that it is still theirs after a restart.
     private static string SuspendedName(IEnumerable<string> names, string owner, bool overwrite) =>
@@ -209,7 +299,7 @@ public sealed partial class LocalFileStore
             foreach (bool overwrite in (ReadOnlySpan<bool>)[true, false])
             {
                 var file = new FileInfo(Path.Join(directory, SuspendedName(names, owner, overwrite)));
-                if (file.Exists && !IsLink(file) && !TryRemove(file.FullName, file, _suspendedLifetime))
+                if (file.Exists && !IsLink(file) && !Expire(file, _suspendedLifetime))
                 {
                     found.Add(file);
                 }

@@ -162,7 +162,8 @@ public sealed partial class WebDavClient
         TransferSink sink,
         bool resume,
         CancellationToken cancellationToken,
-        RemoteEntry? listed = null)
+        RemoteEntry? listed = null,
+        bool report = true)
     {
         // Looked at first: many servers answer a GET of a directory with a page about it, which is not the file asked for.
         long? size = listed?.Length;
@@ -231,7 +232,7 @@ public sealed partial class WebDavClient
                 await sink.SetValidatorAsync($"{url.AbsoluteUri} {now}", cancellationToken).ConfigureAwait(false);
             }
 
-            long received = await CopyBodyAsync(response, remotePath, sink, offset, size, cancellationToken).ConfigureAwait(false);
+            long received = await CopyBodyAsync(response, remotePath, sink, offset, size, report, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             FileEntry? stored = await sink.CommitAsync(cancellationToken).ConfigureAwait(false);
             return new TransferResult(remotePath, received, offset) { Stored = stored };
@@ -264,6 +265,7 @@ public sealed partial class WebDavClient
         TransferSink sink,
         long offset,
         long? listedSize,
+        bool report,
         CancellationToken cancellationToken)
     {
         long? body = response.Content.Headers.ContentLength;
@@ -299,7 +301,10 @@ public sealed partial class WebDavClient
                 // The time the sink takes is not the server's silence.
                 stall.CancelAfter(System.Threading.Timeout.InfiniteTimeSpan);
                 await sink.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                _settings.Progress?.Report(new TransferProgress(remotePath, offset + received, total));
+                if (report)
+                {
+                    _settings.Progress?.Report(new TransferProgress(remotePath, offset + received, total));
+                }
             }
         }
         finally
@@ -335,7 +340,11 @@ public sealed partial class WebDavClient
 
             if (resume && there is { Kind: RemoteEntryKind.File } && length is not null && there.Length == length)
             {
-                return new TransferResult(remotePath, 0, length.Value);
+                return await TransferSink.StartCheck.UnsentAsync(
+                    new TransferResult(remotePath, 0, length.Value),
+                    source,
+                    _settings.MaxResumeCheckBytes,
+                    check => DownloadCoreAsync(names, remotePath, check, resume: false, cancellationToken, report: false)).ConfigureAwait(false);
             }
         }
 

@@ -20,6 +20,9 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     private readonly SortedSet<string> _keys = new(KeyOrder);
     private readonly Dictionary<string, Blob> _objects = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Key, string Owner), Upload> _suspended = [];
+
+    // When an interrupted upload was last dropped, by key.
+    private readonly Dictionary<string, DateTimeOffset> _lost = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Multipart> _multipart = new(StringComparer.Ordinal);
     private readonly long _capacity;
     private readonly TimeProvider _time;
@@ -57,6 +60,27 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
         {
             string key = KeyOf(path);
             _objects[key] = Find(key) with { LastModified = lastModified };
+        }
+
+        return default;
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<bool> HasLostUploadAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        string key = KeyOf(path);
+        lock (_lock)
+        {
+            return new(_lost.TryGetValue(key, out DateTimeOffset cut) && _objects.TryGetValue(key, out Blob? file) && cut >= file.LastModified);
+        }
+    }
+
+    /// <inheritdoc/>
+    public ValueTask RecordLostUploadAsync(VirtualPath path, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            _lost[KeyOf(path)] = _time.GetUtcNow();
         }
 
         return default;

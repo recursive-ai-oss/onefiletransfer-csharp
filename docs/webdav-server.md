@@ -46,6 +46,11 @@ never names anything above the user's root.
 The session checks each operation. `COPY` needs read and write, `MOVE` write and delete, replacing a collection delete,
 `LOCK` and `PROPPATCH` write. A user without list can read and write known files but not list a collection.
 
+Replacing a collection, or a file by a collection, removes what is there first (RFC 4918 section 9.8.4), and the two steps
+are not atomic. What can refuse the second step is asked before the first: permissions, locks, the pre-commit hook for a
+move from a temporary name, and for `COPY` the size of the tree and the quota. A failure of the storage target itself, or
+a concurrent change, can still leave the destination removed and nothing in its place.
+
 `PUT` onto an existing file, and `COPY` or `MOVE` onto anything that exists, also need Overwrite. One exception: an empty file
 can be filled by a user who holds a lock on it and sends its token, because some desktop clients create a file empty, lock it
 and then send the content. A client that fills an empty file without a lock is refused.

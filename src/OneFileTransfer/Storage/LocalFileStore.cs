@@ -30,6 +30,8 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
     private const string Reserved = ".~oft-";
     private const string TempPrefix = Reserved + "t-";
     private const string SuspendedPrefix = Reserved + "s-";
+    private const string UploadPrefix = Reserved + "u-";
+    private const string LostPrefix = Reserved + "l-";
 
     // An unfinished upload nobody holds open is removed once it has also been untouched this long, so a file system
     // without locking does not lose a live upload that merely stalled.
@@ -178,16 +180,22 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
             // Abandoned and suspended uploads do not keep a directory alive; anything else, listed or not, does.
             List<FileSystemInfo> content = [.. new DirectoryInfo(at.FullPath).EnumerateFileSystemInfos("*", AllEntries)];
             content.RemoveAll(info => !IsLink(info)
-                && ((IsTemp(info.Name) && TryRemove(info.FullName, info, AbandonedAfter))
+                && ((IsTemp(info.Name) && Expire(info, AbandonedAfter))
                     || (info is DirectoryInfo && IsMultipart(info.Name) && TryRemoveExpiredMultipart(info))));
-            if (content.Any(info => IsLink(info) || info is not FileInfo || !IsSuspended(info.Name)))
+            if (content.Any(info => IsLink(info) || info is not FileInfo || !(IsSuspended(info.Name) || IsLostRecord(info.Name))))
             {
                 throw new PathConflictException("The directory is not empty.");
             }
 
-            foreach (FileSystemInfo suspended in content)
+            foreach (FileSystemInfo kept in content)
             {
-                File.Delete(suspended.FullName);
+                File.Delete(kept.FullName);
+            }
+
+            // Removing an abandoned upload above records it, and the directory goes with what the record is about.
+            foreach (string record in Directory.GetFiles(at.FullPath, LostPrefix + "*"))
+            {
+                File.Delete(record);
             }
 
             Directory.Delete(at.FullPath, recursive: false);
@@ -377,7 +385,15 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
 
     private static bool IsLink(FileSystemInfo info) => (info.Attributes & FileAttributes.ReparsePoint) != 0;
 
-    private static bool IsTemp(string name) => name.StartsWith(TempPrefix, StringComparison.Ordinal) && IsHex(name.AsSpan(TempPrefix.Length), 32);
+    // A temporary file: an upload's, named for its destination, or one of the store's own.
+    private static bool IsTemp(string name) =>
+        (name.StartsWith(TempPrefix, StringComparison.Ordinal) && IsHex(name.AsSpan(TempPrefix.Length), 32))
+        || (name.Length == UploadPrefix.Length + 65 && name.StartsWith(UploadPrefix, StringComparison.Ordinal)
+            && IsHex(name.AsSpan(UploadPrefix.Length, 32), 32) && name[UploadPrefix.Length + 32] == '-'
+            && IsHex(name.AsSpan(UploadPrefix.Length + 33), 32));
+
+    private static bool IsLostRecord(string name) =>
+        name.StartsWith(LostPrefix, StringComparison.Ordinal) && IsHex(name.AsSpan(LostPrefix.Length), 32);
 
     private static bool IsSuspended(string name) =>
         name.Length == SuspendedPrefix.Length + 67 && name.StartsWith(SuspendedPrefix, StringComparison.Ordinal)
@@ -520,12 +536,29 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
     {
         if (info is FileInfo && (IsTemp(info.Name) || IsSuspended(info.Name)))
         {
-            TryRemove(info.FullName, info, IsTemp(info.Name) ? AbandonedAfter : _suspendedLifetime);
+            Expire(info, IsTemp(info.Name) ? AbandonedAfter : _suspendedLifetime);
         }
         else if (info is DirectoryInfo && IsMultipart(info.Name))
         {
             TryRemoveExpiredMultipart(info);
         }
+    }
+
+    // Removes an upload's file once it is old enough. What it was for is recorded: its sender may still try to resume it.
+    private static bool Expire(FileSystemInfo info, TimeSpan age)
+    {
+        DateTime cut = info.LastWriteTimeUtc;
+        if (!TryRemove(info.FullName, info, age))
+        {
+            return false;
+        }
+
+        if (info.Name.StartsWith(UploadPrefix, StringComparison.Ordinal) || IsSuspended(info.Name))
+        {
+            RecordLost(Path.GetDirectoryName(info.FullName)!, info.Name.Substring(UploadPrefix.Length, 32), cut);
+        }
+
+        return true;
     }
 
     // Removes a reserved file that nobody holds open and that has been untouched for long enough.

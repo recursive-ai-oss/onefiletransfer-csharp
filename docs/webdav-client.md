@@ -10,8 +10,9 @@ rules and results as the [FTP client](ftp-client.md) and the [SFTP client](sftp.
 The three agree on errors (missing is path not found, already there or of the wrong kind is path conflict, refused is
 permission denied), replace files on upload and download, and do not replace on rename unless asked. Recursive transfers
 read the whole tree first, skip links, stop starting files after a failure and have the same limits. A resumed upload sends
-nothing if the server already has all of it (SFTP still sends the empty write that publishes it) and everything if the
-server's file is longer than the source.
+nothing if the server already has all of it (FTP and SFTP still send the empty write that publishes a cut upload) and
+everything if the server's file is longer than the source. A file that is already as long as the source is
+[compared, or marked as not compared](ftp-client.md#resuming-with-nothing-to-send).
 
 Where it differs:
 

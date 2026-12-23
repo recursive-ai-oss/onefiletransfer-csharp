@@ -349,7 +349,14 @@ public sealed partial class SftpClient
         }
 
         (await RequestAsync(id => Request(PacketType.Close, id).Bytes(handle), cancellationToken).ConfigureAwait(false)).EnsureOk();
-        return new TransferResult(remotePath, position - offset, offset);
+        var result = new TransferResult(remotePath, position - offset, offset);
+        return offset > 0 && position == offset
+            ? await TransferSink.StartCheck.UnsentAsync(
+                result,
+                source,
+                _settings.MaxResumeCheckBytes,
+                check => DownloadCoreAsync(remotePath, check, resume: false, cancellationToken, report: false)).ConfigureAwait(false)
+            : result;
     }
 
     // Sends the whole file instead, where that loses nothing: there is no file, or it is the start of the source.
