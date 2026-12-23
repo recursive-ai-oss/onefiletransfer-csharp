@@ -36,8 +36,16 @@ case ${OFT_TARGET:-local} in
         exit 77
         ;;
 esac
+# A sample built with SFTP reads a second settings file and needs a host key.
+sftp=()
+if compgen -G "$(dirname "$dll")/*OneFileTransfer.Sftp.dll" >/dev/null; then
+    cp "$sample/appsettings.Sftp.json" "$host/"
+    mkdir -p "$host/data"
+    ssh-keygen -q -t ed25519 -N "" -f "$host/data/ssh_host_ed25519_key"
+    sftp=("--FileTransfer:sftp:port=$(port)")
+fi
 serve() {
-    dotnet "$dll" --contentRoot "$host" ${storage[@]+"${storage[@]}"} "--Kestrel:Endpoints:Https:Url=$url" --FileTransfer:ftp:port="$ftp" "$@" >>"$work/host.log" 2>&1 &
+    dotnet "$dll" --contentRoot "$host" ${storage[@]+"${storage[@]}"} "--Kestrel:Endpoints:Https:Url=$url" --FileTransfer:ftp:port="$ftp" ${sftp[@]+"${sftp[@]}"} "$@" >>"$work/host.log" 2>&1 &
     pid=$!
     for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$https") 2>/dev/null && return; sleep 0.1; done
     echo "the server did not start"; cat "$work/host.log"; exit 1

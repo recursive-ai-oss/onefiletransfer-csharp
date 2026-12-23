@@ -129,7 +129,7 @@ dll() {
     name=$(basename "$1" .csproj)
     case $1 in samples/*) project=$repo/$1 ;; esac
     assembly=$name.dll
-    case $name in OneFileTransfer.Tests) assembly='OneFileTransfer.Tests.dll' ;; esac
+    case $name in AspNetCoreHost) assembly='*.Samples.AspNetCoreHost.dll' ;; esac
     if [[ $built != *" $name "* ]] && { [ -z "${OFT_DRIVERS:-}" ] || ! compgen -G "$drivers/bin/$name/*/$assembly" >/dev/null; }; then
         if ! ONEFILETRANSFER_ARTIFACTS=$drivers dotnet build "$project" -v quiet -clp:NoSummary >"$work/build-$name.log" 2>&1; then
             reason="the driver $name did not build; see $work/build-$name.log"
