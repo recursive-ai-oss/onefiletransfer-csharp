@@ -220,13 +220,25 @@ public static class As2MessageReader
     /// <exception cref="TransferProtocolException">AS2-From, AS2-To or Message-ID is missing or malformed.</exception>
     /// <exception cref="AuthenticationFailedException">The partner is unknown, or the message is not addressed to us.</exception>
     /// <exception cref="LimitExceededException">The body is larger than <see cref="As2Limits.MaxMessageBytes"/>.</exception>
-    public static async Task<As2IncomingMessage> ReadAsync(
+    public static Task<As2IncomingMessage> ReadAsync(
         As2Identity identity,
         Func<string, As2Partner?> partners,
         As2Headers headers,
         Stream body,
         As2Settings? settings = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ReadAsync(identity, partners, headers, body, settings, null, cancellationToken);
+
+    // The server's own entry: beforeOpening runs once the message has arrived and before any of it is decrypted or verified,
+    // so that a sender who is slow to send holds up nobody's turn.
+    internal static async Task<As2IncomingMessage> ReadAsync(
+        As2Identity identity,
+        Func<string, As2Partner?> partners,
+        As2Headers headers,
+        Stream body,
+        As2Settings? settings,
+        Func<Task>? beforeOpening,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(partners);
@@ -257,6 +269,11 @@ public static class As2MessageReader
                 ReceiptRequest = As2IncomingReceiptRequest.Read(headers, partner),
             };
             SpoolStream received = await spools.CopyAsync(body, settings.Limits.MaxMessageBytes, cancellationToken).ConfigureAwait(false);
+            if (beforeOpening is not null)
+            {
+                await beforeOpening().ConfigureAwait(false);
+            }
+
             try
             {
                 await OpenAsync(message, identity, new MimeEntity(headers, received, 0, 0, received.Length), received.Length, spools, cancellationToken).ConfigureAwait(false);

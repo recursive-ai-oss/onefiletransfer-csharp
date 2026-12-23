@@ -161,7 +161,7 @@ For CBC messages without a good signature the response, like the receipt, is the
 
 ### Back-off and limits
 
-Unknown names, the dispositions `authentication-failed`, `integrity-check-failed`, `insufficient-message-security` and `decryption-failed`, `decompression-failed` where no signature had verified, and receipts that are not the partner's count as failed logins for the peer's address and the partner's user name, with the back-off of the shared limits. Which count is decided by what the peer is told, never by the hidden reason. Connection limits and request timeouts are the shared ones, and `MaxFileBytes` also bounds a message and what it decompresses to, where it is lower than the AS2 limits.
+Unknown names, the dispositions `authentication-failed`, `integrity-check-failed`, `insufficient-message-security` and `decryption-failed`, `decompression-failed` where no signature had verified, and receipts that are not the partner's count as failed logins for the peer's address and the partner's user name, with the back-off of the shared limits. Which count is decided by what the peer is told, never by the hidden reason. Checking a message or receipt is the login here, so no more are checked at once for one address than logins may be in progress, fewer after a failure; the rest wait their turn once they have arrived, and are answered 503 with `Retry-After` if none comes within the time to log in. Connection limits and request timeouts are the shared ones, and `MaxFileBytes` also bounds a message and what it decompresses to, where it is lower than the AS2 limits.
 
 ### Delayed receipts
 

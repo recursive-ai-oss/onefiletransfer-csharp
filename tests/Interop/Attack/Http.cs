@@ -439,8 +439,8 @@ internal static class As2Escape
 
             await check.TryAsync("filename", hostile.Name, named && utf8, async () =>
                 ToReply(await PostAsync(port, check.Capture, content, disposition: Quoted(hostile.Path))));
-            // An encoded name that is not UTF-8 is kept as written, so it then holds no separator to refuse.
-            await check.TryAsync("filename*", hostile.Name, named && utf8, async () =>
+            // An encoded name that is not UTF-8 is a bad name whatever it spells.
+            await check.TryAsync("filename*", hostile.Name, named || !utf8, async () =>
                 ToReply(await PostAsync(port, check.Capture, content, disposition: "attachment; filename*=UTF-8''" + encoded)));
             await check.TryAsync("attachments", hostile.Name, named && utf8, async () =>
             {

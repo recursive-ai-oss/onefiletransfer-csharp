@@ -106,13 +106,11 @@ public sealed class As2Handler : IAsyncDisposable
         string? userName = partner?.UserName ?? partner?.Name;
         try
         {
-            host.ThrowIfBackingOff(connection, userName ?? string.Empty);
+            host.ThrowIfBlocked(connection, userName ?? string.Empty);
         }
         catch (AuthenticationFailedException e)
         {
-            exchange.ResponseHeaders["Retry-After"] =
-                Math.Ceiling((e.RetryAfter ?? TimeSpan.FromSeconds(1)).TotalSeconds).ToString(CultureInfo.InvariantCulture);
-            Reply(exchange, 429);
+            ReplyBackingOff(exchange, e);
             return;
         }
 
@@ -151,6 +149,16 @@ public sealed class As2Handler : IAsyncDisposable
             {
                 await MessageAsync(exchange, connection, partner, headers, body).ConfigureAwait(false);
             }
+        }
+        catch (AuthenticationFailedException e) when (e.RetryAfter is not null && !exchange.ResponseStarted)
+        {
+            // The wait began while this request waited its turn.
+            ReplyBackingOff(exchange, e);
+        }
+        catch (NoTurnException) when (!exchange.ResponseStarted)
+        {
+            exchange.ResponseHeaders["Retry-After"] = "5";
+            Reply(exchange, 503);
         }
         catch (FileTransferException e) when (!exchange.ResponseStarted)
         {
@@ -206,6 +214,18 @@ public sealed class As2Handler : IAsyncDisposable
         exchange.StatusCode = status;
         exchange.ResponseContentLength = 0;
     }
+
+    private static void ReplyBackingOff(HttpExchange exchange, AuthenticationFailedException refusal)
+    {
+        exchange.ResponseHeaders["Retry-After"] =
+            Math.Ceiling((refusal.RetryAfter ?? TimeSpan.FromSeconds(1)).TotalSeconds).ToString(CultureInfo.InvariantCulture);
+        Reply(exchange, 429);
+    }
+
+    // Checking a signature is this server's password check: only so many from one address are in progress at once, fewer after
+    // a failure, and the rest wait.
+    private async Task<LoginThrottle.Attempt> TurnAsync(TransferConnection connection, string userName, CancellationToken cancellationToken) =>
+        await _settings.Host.WaitForAttemptAsync(connection, userName, cancellationToken).ConfigureAwait(false) ?? throw new NoTurnException();
 
     private static bool IsAllowedReceiptUrl(As2Partner partner, string option) =>
         Uri.TryCreate(option.Trim(), UriKind.Absolute, out Uri? url)
@@ -273,13 +293,32 @@ public sealed class As2Handler : IAsyncDisposable
         TransferHost host = _settings.Host;
         string userName = partner.UserName ?? partner.Name;
         CancellationToken cancellationToken = exchange.Aborted;
-        using As2IncomingMessage message = await As2MessageReader.ReadAsync(
-            _settings.Identity, _ => partner, headers, body, _processing, cancellationToken).ConfigureAwait(false);
+        LoginThrottle.Attempt? turn = null;
+        As2IncomingMessage read;
+        try
+        {
+            read = await As2MessageReader.ReadAsync(
+                _settings.Identity,
+                _ => partner,
+                headers,
+                body,
+                _processing,
+                async () => turn = await TurnAsync(connection, userName, cancellationToken).ConfigureAwait(false),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            turn?.Release();
+            throw;
+        }
+
+        using As2IncomingMessage message = read;
 
         // A receipt we could not sign must be found out before anything is stored, or the partner never learns that it was.
         DateTimeOffset now = _processing.TimeProvider.GetUtcNow();
         if (message.ReceiptRequest is { IsSigned: true } && !_settings.Identity.Keys.Any(k => k.IsValidAt(now)))
         {
+            turn!.Release();
             Report(new AuthenticationFailedException("None of our certificates is valid now, so no receipt can be signed."));
             Reply(exchange, 503);
             return;
@@ -296,11 +335,21 @@ public sealed class As2Handler : IAsyncDisposable
                 || message.Disposition == As2Disposition.DecryptionFailed
                 // Expanding costs far more than sending, so a sender who has proved nothing backs off.
                 || (message.Disposition == As2Disposition.DecompressionFailed && !message.IsSignatureVerified);
-            host.ReportRefusal(connection, userName, message.Failure!.Message, unauthenticated);
+            if (unauthenticated)
+            {
+                host.RefuseAttempt(turn!, connection, userName, message.Failure!.Message);
+            }
+            else
+            {
+                turn!.Release();
+                host.ReportRefusal(connection, userName, message.Failure!.Message, isAuthenticationFailure: false);
+            }
+
             receipt = await ReceiptForAsync(message, cancellationToken).ConfigureAwait(false);
         }
         else
         {
+            turn!.Release();
             string id = As2Http.Key(message.MessageId);
             if (!TryReserve(partner.Name, id, message.SignatureDigests))
             {
@@ -633,8 +682,18 @@ public sealed class As2Handler : IAsyncDisposable
         }
 
         content.Position = 0;
-        MessageDispositionNotification receipt = await MessageDispositionNotification.ReadAsync(
-            _settings.Identity, partner, sent, headers, content, _processing, cancellationToken).ConfigureAwait(false);
+        LoginThrottle.Attempt turn = await TurnAsync(connection, userName, cancellationToken).ConfigureAwait(false);
+        MessageDispositionNotification receipt;
+        try
+        {
+            receipt = await MessageDispositionNotification.ReadAsync(
+                _settings.Identity, partner, sent, headers, content, _processing, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            turn.Release();
+            throw;
+        }
 
         // Only a receipt that could be the partner's may use up the waiting message; anything else would let a stranger
         // answer in its place.
@@ -642,10 +701,12 @@ public sealed class As2Handler : IAsyncDisposable
             && (receipt.IsSigned || sent.Receipt != As2ReceiptRequest.SignedReceipt);
         if (!authentic)
         {
-            host.ReportRefusal(connection, userName, receipt.Failure?.Message ?? "receipt refused", isAuthenticationFailure: true);
+            host.RefuseAttempt(turn, connection, userName, receipt.Failure?.Message ?? "receipt refused");
             Reply(exchange, 400);
             return;
         }
+
+        turn.Release();
 
         if (!await StoreCallAsync(() => _settings.Store.RemoveSentAsync(partner.Name, id, cancellationToken)).ConfigureAwait(false))
         {
@@ -762,6 +823,9 @@ public sealed class As2Handler : IAsyncDisposable
     }
 
     // The bytes already read to tell a receipt from a message, then the rest.
+    // No turn came free in time: nothing is wrong with the message, so the sender is asked to come back.
+    private sealed class NoTurnException : Exception;
+
     private sealed class PrefixedStream(ReadOnlyMemory<byte> prefix, Stream rest) : Stream
     {
         public override bool CanRead => true;
