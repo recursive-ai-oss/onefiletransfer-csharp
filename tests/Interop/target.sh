@@ -23,7 +23,8 @@ served() {
         echo "$1/$2/$3"
     else
         local copy=${OFT_COPIES:?}/$2/${3:-.root}
-        store get "$2" "$3" "$copy" >&2 || echo "could not read $2/$3 from the target" >&2
+        # A copy that could not be made must not look like a file that is not there: the whole check ends.
+        store get "$2" "$3" "$copy" >&2 || { echo "FAILED: could not read $2/$3 from the target" >&2; kill $$; }
         echo "$copy"
     fi
 }

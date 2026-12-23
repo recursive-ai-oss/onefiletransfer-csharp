@@ -30,7 +30,7 @@ switch (args[0])
             {
                 Directory.Delete(file, recursive: true);
             }
-            else
+            else if (File.Exists(file))
             {
                 File.Delete(file);
             }

@@ -39,8 +39,7 @@ mkdir /docs
 put big.bin /docs/big.bin
 get /docs/big.bin got.bin
 put half.bin /docs/resume.bin
-reput big.bin /docs/resume.bin
-get /docs/resume.bin got-reput.bin
+@RESUME@
 reget /docs/big.bin partial.bin
 ls -la /docs
 rename /docs/resume.bin /docs/renamed.bin
@@ -56,8 +55,11 @@ get /docs/copied.txt copied.txt
 df /
 version'
 
+# An object store cannot add to a committed file, so appending with reput is refused there (checked further down).
+append=$'reput big.bin /docs/resume.bin\nget /docs/resume.bin got-reput.bin'
 targets='local memory'
-oft_local || targets=$OFT_TARGET
+oft_local || { targets=$OFT_TARGET; append='pwd'; }
+batch=${batch/@RESUME@/"$append"}
 for target in $targets; do
   rm -rf "$work/local/got.bin" "$work/local/got-reput.bin" "$work/local/fetched" "$work/local/copied.txt" "$work/root"
   oft_local || store rm test ""
@@ -71,7 +73,7 @@ for target in $targets; do
 
   run "$target" "$options" "$batch" || fail "$target session (see $work/$target.err)"
   cmp "$work/local/big.bin" "$work/local/got.bin" || fail "$target get"
-  cmp "$work/local/big.bin" "$work/local/got-reput.bin" || fail "$target reput"
+  ! oft_local || cmp "$work/local/big.bin" "$work/local/got-reput.bin" || fail "$target reput"
   cmp "$work/local/big.bin" "$work/local/partial.bin" || fail "$target reget"
   cmp "$work/local/tree/a.txt" "$work/local/copied.txt" || fail "$target copy"
   diff -r "$work/local/tree" "$work/local/fetched" || fail "$target recursive"
@@ -89,8 +91,11 @@ sleep 2
 ! there cut.bin || fail "a cut upload was published"
 ! grep -q '^onUpload' "$work/cut.log" || fail "onUpload fired for a cut upload"
 grep -E '^audit Upload' "$work/cut.log" | sed 's/^/cut: /'
-run resume "--local $work/root --log $work/cut.log" 'reput big.bin /cut.bin
-get /cut.bin got-cut.bin' || fail "resume (see $work/resume.err)"
+# An object target's kept upload is known only to the server process that received it, so the next session sends it again.
+again=reput
+oft_local || again=put
+run resume "--local $work/root --log $work/cut.log" "$again big.bin /cut.bin
+get /cut.bin got-cut.bin" || fail "resume (see $work/resume.err)"
 cmp "$work/local/big.bin" "$work/local/got-cut.bin" || fail "resume content"
 grep -E '^(audit Upload|onUpload)' "$work/cut.log" | tail -3 | sed 's/^/resumed: /'
 
@@ -113,6 +118,10 @@ refused no-mkdir "$local_root --permissions read,write,list" 'mkdir /x'
 refused quota "--memory --quota 1500000" 'put big.bin /x'
 refused pre-commit "$local_root --reject virus" 'put half.bin /virus.bin'
 ! there virus.bin || fail "a rejected upload was stored"
+if ! oft_local; then
+  refused reput-committed "$local_root" $'put half.bin /committed.bin\nreput big.bin /committed.bin'
+  cmp "$work/local/half.bin" "$(served "$work/root" test committed.bin)" || fail "a refused reput changed the file"
+fi
 refused no-owners "$local_root" 'chown 0 /cut.bin'
 refused symlink "$local_root" 'symlink /cut.bin /link'
 refused hardlink "$local_root" 'ln /cut.bin /link'
