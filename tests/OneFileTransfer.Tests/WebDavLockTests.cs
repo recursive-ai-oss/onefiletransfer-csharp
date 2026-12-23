@@ -171,6 +171,23 @@ public sealed class WebDavLockTests
         Assert.Equal(["/new"], rig.Uploads);
     }
 
+    // Such a user is told nothing about what is there: a lock on a file answers as one on a free name, as PUT does.
+    [Fact]
+    public async Task AUserWhoMayNotLookCannotTellALockOnAFileFromOneOnAFreeName()
+    {
+        await using var rig = new WebDavRig();
+        await rig.Status("PUT", "/f", "f");
+        foreach (string name in new[] { "/f", "/free" })
+        {
+            var reply = await rig.Send("LOCK", name, WebDavRig.LockInfo(), "writer");
+            Assert.Equal(201, reply.Status);
+            Assert.Equal(204, await rig.Status("DELETE", name, user: "writer", headers: If(reply.Headers["Lock-Token"])));
+        }
+
+        // The file the lock was taken on is deleted all the same.
+        Assert.Empty(await rig.Files());
+    }
+
     [Fact]
     public async Task LocksPerUserAreLimited()
     {

@@ -51,6 +51,7 @@ internal sealed class WebDavRig : IAsyncDisposable
                         "reader" => Permissions.ReadOnly,
                         "keeper" => Permissions.All & ~Permissions.Delete,
                         "blind" => Permissions.All & ~Permissions.List,
+                        "writer" => Permissions.All & ~(Permissions.Read | Permissions.List),
                         "dropbox" => Permissions.All & ~Permissions.Overwrite,
                         _ => Permissions.All,
                     },

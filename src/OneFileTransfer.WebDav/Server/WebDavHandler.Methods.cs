@@ -185,9 +185,20 @@ public sealed partial class WebDavHandler
             {
                 await request.Session.DeleteDirectoryAsync(request.Path, recursive: true, exchange.Aborted).ConfigureAwait(false);
             }
-            else if (entry is not null || !placeholder)
+            else
             {
-                await request.Session.DeleteFileAsync(request.Path, exchange.Aborted).ConfigureAwait(false);
+                try
+                {
+                    // A user who may not look cannot tell a name that only a lock holds from a file the lock was taken on.
+                    if (entry is not null || !placeholder || (request.Session.User.Permissions & (Permissions.Read | Permissions.List)) == 0)
+                    {
+                        await request.Session.DeleteFileAsync(request.Path, exchange.Aborted).ConfigureAwait(false);
+                    }
+                }
+                catch (PathNotFoundException) when (placeholder)
+                {
+                    // There was only the lock.
+                }
             }
 
             _locks.RemoveTree(request.Store, storePath);
