@@ -39,5 +39,5 @@ Logs and the servers' files go under `OFT_WORK`, which must not be below `/tmp`,
 
 `as2-mendelson` drives a window and takes several minutes; `PART` (see `As2/mendelson.sh`) runs one part of it.
 
-The scripts for Windows and macOS (`Sftp/winscp.ps1`, `WebDav/windows.ps1`, `WebDav/office.ps1`, `WebDav/macos.sh`)
+The scripts for Windows and macOS (`Ftp/winscp.ps1`, `Sftp/winscp.ps1`, `WebDav/windows.ps1`, `WebDav/office.ps1`, `WebDav/macos.sh`)
 are run by hand and are not rows, and neither are the checks against the real cloud services ([Cloud](Cloud/README.md)).

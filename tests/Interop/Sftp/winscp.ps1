@@ -315,7 +315,7 @@ try {
     Start-Sleep -Seconds 1
     $events = (ServerLog).Substring($seen).Trim()
     Write-Output "note onUpload for a 300 kB file, WinSCP's defaults: $events"
-    Check 'event: the temporary name is what onUpload names by default' { $code -eq 0 -and $events -match 'path=/report\.csv\.filepart ' }
+    Check 'event: with WinSCP''s temporary name onUpload names the file, once' { $code -eq 0 -and $events -match '^upload user=lena path=/report\.csv bytes=300000 sha256=\w+$' }
     $code = Run 'event-3-replace' @((Open ''), "put `"$report`"") @('/loglevel=1')
     Check 'event: the file is replaced through the temporary name' { $code -eq 0 -and (Hash (Join-Path $data 'report.csv')) -eq (Hash $report) }
     Fresh $data
