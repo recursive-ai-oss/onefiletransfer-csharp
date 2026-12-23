@@ -2,6 +2,8 @@
 
 `Storage.Gcs(...)` keeps files as objects in a Cloud Storage bucket. `GcsClient` is the client under it, and `GcsFileStore` the storage target.
 
+It is tested against the fake-gcs-server emulator only, not against live Cloud Storage. Try it with your own project before you rely on it.
+
 ```csharp
 Storage.Gcs("uploads");                    // gs://uploads/<user>/...
 Storage.Gcs("files-{user}");               // a bucket per user
@@ -68,7 +70,7 @@ ONEFILETRANSFER_GCS_ENDPOINT=http://127.0.0.1:39212 dotnet test --project tests/
 docker rm -f fake-gcs
 ```
 
-`ONEFILETRANSFER_GCS_LARGE_BYTES` turns on a large streaming upload; start the server with `fake-gcs-files` for it. The library has not been run against live Cloud Storage.
+`ONEFILETRANSFER_GCS_LARGE_BYTES` turns on a large streaming upload; start the server with `fake-gcs-files` for it.
 
 Where fake-gcs-server 1.56.1 was seen to differ from the documented service:
 

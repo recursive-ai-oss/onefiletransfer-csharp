@@ -2,6 +2,8 @@
 
 `Storage.AzureBlob(...)` keeps files as block blobs in an Azure Blob Storage container. `AzureBlobClient` is the REST client under it, and `AzureBlobFileStore` the storage target.
 
+It is tested against the Azurite emulator only, not against live Azure. Try it with your own account before you rely on it.
+
 ```csharp
 Storage.AzureBlob("uploads", settings: new() { AccountName = "myaccount" });   // uploads/<user>/...
 Storage.AzureBlob("files-{user}");                                             // a container per user
