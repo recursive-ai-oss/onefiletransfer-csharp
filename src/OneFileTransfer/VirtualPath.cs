@@ -213,6 +213,26 @@ public readonly struct VirtualPath : IEquatable<VirtualPath>
     /// <summary>Ordinal inequality.</summary>
     public static bool operator !=(VirtualPath left, VirtualPath right) => !left.Equals(right);
 
+    // The child of this path for a name read from a directory, or false when the name or the whole path is not allowed.
+    // Unlike parsing the whole path again, only what the name adds is looked at.
+    internal bool TryAppend(string name, out VirtualPath child)
+    {
+        child = Root;
+        if (!IsValidName(name))
+        {
+            return false;
+        }
+
+        string value = $"{_value}/{name}";
+        if (Encoding.UTF8.GetByteCount(value) > MaxPathBytes)
+        {
+            return false;
+        }
+
+        child = new VirtualPath(value);
+        return true;
+    }
+
     private static VirtualPath Join(IReadOnlyCollection<string> names)
     {
         if (names.Count == 0)

@@ -172,3 +172,59 @@ public sealed partial class LocalFileStoreTests
         }
     }
 }
+
+public sealed partial class LocalFileStoreTests
+{
+    // What is at a name changes after its directory has been read and before the page that reports it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatChangesBetweenPagesIsReportedAsItNowIsOrNotAtAll(bool recursive)
+    {
+        foreach (string file in (string[])["/d/a", "/d/b-gone", "/d/c-to-directory", "/d/f-to-link", "/d/g-resized", "/d/h"])
+        {
+            await PutAsync(file, "x");
+        }
+
+        await _store.CreateDirectoryAsync(P("/d/d-to-file"));
+        await PutAsync("/d/e-to-link/inside", "x");
+        File.WriteAllText(Path.Join(_outside, "inside"), "secret");
+
+        var store = new LocalFileStore(_root);
+        ListPage first = await store.ListAsync(P("/d"), new ListRequest { Recursive = recursive, PageSize = 1 });
+        Assert.Equal("/d/a", Assert.Single(first.Entries).Path.Value);
+        long reads = store.DirectoryReads;
+
+        string At(string name) => Path.Join(_root, "d", name);
+        File.Delete(At("b-gone"));
+        File.Delete(At("c-to-directory"));
+        Directory.CreateDirectory(At("c-to-directory"));
+        Directory.Delete(At("d-to-file"));
+        File.WriteAllText(At("d-to-file"), "now a file");
+        Directory.Delete(At("e-to-link"), recursive: true);
+        DirectoryLink(At("e-to-link"), _outside);
+        File.Delete(At("f-to-link"));
+
+        // Windows may not allow a link to a file; a link to a directory can always be made.
+        if (!TryFileLink(At("f-to-link"), Path.Join(_outside, "secret.txt")))
+        {
+            DirectoryLink(At("f-to-link"), _outside);
+        }
+
+        File.WriteAllText(At("g-resized"), "longer");
+
+        List<string> rest = [];
+        string? token = first.ContinuationToken;
+        while (token is not null)
+        {
+            ListPage page = await store.ListAsync(P("/d"), new ListRequest { Recursive = recursive, PageSize = 1, ContinuationToken = token });
+            rest.AddRange(page.Entries.Select(e => e.Path.Value + (e.IsDirectory ? "/" : "") + " " + e.Length));
+            token = page.ContinuationToken;
+        }
+
+        Assert.Equal(["/d/g-resized 6", "/d/h 1"], rest);
+
+        // The names came from the first read, so it was the look at each entry that left the others out.
+        Assert.Equal(reads, store.DirectoryReads);
+    }
+}
