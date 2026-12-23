@@ -1,8 +1,6 @@
 using System.Net;
-using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Security.Principal;
 using System.Text;
 
 namespace RecursiveAI.OneFileTransfer.Tls;
@@ -120,71 +118,7 @@ public static class SelfSignedCertificate
         // Started a little in the past, for a client whose clock is behind.
         DateTimeOffset now = DateTimeOffset.UtcNow;
         using X509Certificate2 certificate = request.CreateSelfSigned(now.AddHours(-1), now.AddDays(365));
-        Write(keyPath, key.ExportPkcs8PrivateKeyPem(), isPrivate: true);
-        Write(certificatePath, certificate.ExportCertificatePem() + "\n", isPrivate: false);
-    }
-
-    // Written under another name and then moved, so that no one reads half a file and an existing one is never replaced.
-    private static void Write(string path, string text, bool isPrivate)
-    {
-        string directory = Path.GetDirectoryName(path)!;
-        if (OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(directory);
-        }
-        else
-        {
-            Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-
-        string temporary = Path.Join(directory, ".pem-" + RandomNumberGenerator.GetHexString(16));
-        byte[] contents = Encoding.ASCII.GetBytes(text);
-        try
-        {
-            using (FileStream file = CreateNew(temporary, isPrivate))
-            {
-                file.Write(contents);
-                file.Flush(flushToDisk: true);
-            }
-
-            try
-            {
-                File.Move(temporary, path, overwrite: false);
-            }
-            catch (IOException) when (File.Exists(path))
-            {
-                // Another process got there first. Loading says whether what it left is a pair.
-            }
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(contents);
-            File.Delete(temporary);
-        }
-    }
-
-    private static FileStream CreateNew(string path, bool isPrivate)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            if (!isPrivate)
-            {
-                return new FileStream(path, FileMode.CreateNew, FileAccess.Write);
-            }
-
-            var security = new FileSecurity();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            using var identity = WindowsIdentity.GetCurrent();
-            security.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
-            return new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, security);
-        }
-
-        UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        return new FileStream(path, new FileStreamOptions
-        {
-            Mode = FileMode.CreateNew,
-            Access = FileAccess.Write,
-            UnixCreateMode = isPrivate ? mode : mode | UnixFileMode.GroupRead | UnixFileMode.OtherRead,
-        });
+        OwnerOnlyFile.Create(keyPath, Encoding.ASCII.GetBytes(key.ExportPkcs8PrivateKeyPem()));
+        OwnerOnlyFile.Create(certificatePath, Encoding.ASCII.GetBytes(certificate.ExportCertificatePem() + "\n"), ownerOnly: false);
     }
 }

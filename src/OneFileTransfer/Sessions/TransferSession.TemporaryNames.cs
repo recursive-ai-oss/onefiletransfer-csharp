@@ -20,9 +20,9 @@ public sealed partial class TransferSession
     // Runs the pre-commit hook over a temporary file for the name it is about to get, and returns what it saw. It runs
     // whatever the name: without memory there is no knowing that the hook ever saw this content, which could have been
     // renamed or copied to the temporary name.
-    private async ValueTask<FileEntry?> CheckPublishAsync(VirtualPath source, VirtualPath destination, bool overwrite, CancellationToken cancellationToken)
+    private async ValueTask<FileEntry?> CheckPublishAsync(FileEntry from, VirtualPath destination, CancellationToken cancellationToken)
     {
-        (FileEntry from, _) = await CheckPairAsync(source, destination, overwrite, AuditAction.Rename, cancellationToken).ConfigureAwait(false);
+        VirtualPath source = from.Path;
         if (from.IsDirectory)
         {
             return null;
@@ -43,4 +43,27 @@ public sealed partial class TransferSession
 
         return from;
     }
+
+    // For a protocol that replaces a directory, or a file by a directory, by removing what is there and then renaming: asks
+    // the pre-commit hook, which may refuse, while the destination is still untouched. Pass the result to RenameAsync.
+    internal async ValueTask<FileEntry?> CheckBeforeReplacingAsync(VirtualPath source, VirtualPath destination, CancellationToken cancellationToken)
+    {
+        if (!Publishes(source, destination))
+        {
+            return null;
+        }
+
+        FileEntry from = await FindAsync(source, AuditAction.Rename, source, cancellationToken).ConfigureAwait(false) ?? throw new PathNotFoundException();
+        FileEntry? checkedFile = await CheckPublishAsync(from, destination, cancellationToken).ConfigureAwait(false);
+        if (checkedFile is not null
+            && !IsSameContent(checkedFile, await FindAsync(source, AuditAction.Rename, source, cancellationToken).ConfigureAwait(false)))
+        {
+            throw new PathConflictException("The file changed while it was being checked.");
+        }
+
+        return checkedFile;
+    }
+
+    private static bool IsSameContent(FileEntry before, FileEntry? now) =>
+        now is not null && now.Length == before.Length && now.LastModified == before.LastModified && now.ETag == before.ETag;
 }

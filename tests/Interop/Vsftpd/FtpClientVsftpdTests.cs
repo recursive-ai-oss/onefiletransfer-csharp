@@ -73,6 +73,16 @@ public sealed class FtpClientVsftpdTests : IDisposable
         Assert.Equal(500_000, completed.StartOffset);
         Assert.Equal(content, File.ReadAllBytes(server.FileAt("half.bin")));
 
+        // With nothing left to send the client appends nothing, to finish a cut upload where there is one, and compares.
+        TransferResult twice = await client.ResumeUploadAsync(new MemoryStream(content[..1000]), "small.bin");
+        twice = await client.ResumeUploadAsync(new MemoryStream(content[..1000]), "small.bin");
+        Assert.Equal((1000L, 0L, false), (twice.StartOffset, twice.BytesTransferred, twice.ContentNotCompared));
+        Assert.Equal(content[..1000], File.ReadAllBytes(server.FileAt("small.bin")));
+        Assert.True((await client.ResumeUploadAsync(file, "half.bin")).ContentNotCompared);
+        await Assert.ThrowsAsync<PathConflictException>(() => client.ResumeUploadAsync(new MemoryStream(new byte[1000]), "small.bin"));
+        Assert.Equal(content[..1000], File.ReadAllBytes(server.FileAt("small.bin")));
+        await client.DeleteFileAsync("small.bin");
+
         await client.RenameAsync("half.bin", "sub/moved.bin");
         Assert.True(File.Exists(server.FileAt("sub/moved.bin")));
         await Assert.ThrowsAsync<PathNotFoundException>(() => client.DownloadAsync("half.bin", new MemoryStream()));

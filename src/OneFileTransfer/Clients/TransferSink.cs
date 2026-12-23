@@ -100,6 +100,37 @@ public abstract class TransferSink : IAsyncDisposable
             + "Upload the whole file to replace it.",
             refusal);
 
+        private long _count;
+
+        /// <summary>
+        /// Ends a resume that found nothing to send, the file at the path being as long as the source. A file of up to
+        /// <paramref name="maxBytes"/> is downloaded and compared; where that is not done, or cannot be, the result says so.
+        /// </summary>
+        /// <exception cref="PathConflictException">The contents differ. Nothing is replaced.</exception>
+        public static async Task<TransferResult> UnsentAsync(TransferResult result, TransferSource source, long maxBytes, Func<TransferSink, Task> download)
+        {
+            if (result.Length > maxBytes || !source.CanRewind)
+            {
+                return result with { ContentNotCompared = true };
+            }
+
+            var check = new StartCheck(source);
+            try
+            {
+                await download(check).ConfigureAwait(false);
+            }
+            catch (FileTransferException e) when (e is PermissionDeniedException or PathNotFoundException or OperationNotSupportedException || e.ReplyCode is 550)
+            {
+                // The user may upload and not read, for one.
+                return result with { ContentNotCompared = true };
+            }
+
+            return check.Matches && check._count == result.Length
+                ? result
+                : throw new PathConflictException(
+                    "The file at the path is as long as the source and its content differs. Upload without resuming to replace it.");
+        }
+
         /// <summary>False once the file has differed from the source or gone on past its end.</summary>
         public bool Matches { get; private set; } = true;
 
@@ -130,6 +161,7 @@ public abstract class TransferSink : IAsyncDisposable
                 read += more;
             }
 
+            _count += data.Length;
             Matches = read == data.Length && data.Span.SequenceEqual(expected.Span);
         }
 

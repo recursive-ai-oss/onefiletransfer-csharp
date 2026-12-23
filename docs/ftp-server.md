@@ -82,8 +82,10 @@ An upload that is cut off is kept for resume where the storage target can, and d
   - The cost: a downloading client also asks for the size, and curl stops at that many bytes and reports success. So after `SIZE` has given a length shorter than the file, `RETR` of it on the same connection gets 450 until the kept upload is finished or dropped (lftp, which would have coped, is refused too: the server cannot tell them apart).
 - `APPE` continues a kept upload; so does `REST n` then `STOR` when `n` is its length.
 - A kept upload belongs to the user who sent it: others see only the committed file, or none ([kept uploads](events-and-commits.md#kept-uploads)). Any other `STOR` by that user to the same name, or their deleting the file, drops it. `REST n` then `STOR` with any other `n` above 0 gets 550 and changes nothing: restarting from the committed file then would join its bytes to the rest of the file that was being sent.
-- S3, Azure Blob and GCS lose kept uploads when the server restarts, and the file a kept upload was going to replace stays. A position the client learned before then would join the old file to the new one, so on these targets, on a custom store that does not set `KeepsSuspendedUploads`, and on one that cannot keep uploads at all, `REST n` then `STOR` with `n` above 0 and no kept upload gets 550: the client has to send the whole file. `APPE` names no position and cannot be checked: it appends to the file that is there.
-- On the local disk and memory targets, without a kept upload, `APPE` appends to the file and `REST n` then `STOR` keeps its first `n` bytes. `REST n` then `RETR` sends from byte `n`.
+- Without a kept upload, `APPE` appends to the file and `REST n` then `STOR` keeps its first `n` bytes, unless an upload over that file may have been lost: then both get 550, the file stays as it was and the reply says to send the whole file. On S3, Azure Blob, GCS and targets that cannot keep uploads this is every non-empty file, so there is no appending there; on local disk and memory it is only after an actual loss ([lost uploads](events-and-commits.md#lost-uploads)). `APPE` to a new or empty file works everywhere.
+- `APPE` with no data to a file changes nothing: 226, and no upload event.
+- `REST n` then `RETR` sends from byte `n`.
+- Observed after a restart on an S3 target: curl 8.18.0 `-C -` sends `SIZE` then `APPE`, gets the 550 and fails (exit 25), and the old file stays. lftp 4.9.3 `put -c` gets the 550 to `REST`, `STOR` and then sends the whole file from 0.
 
 ## Limits and stopping
 

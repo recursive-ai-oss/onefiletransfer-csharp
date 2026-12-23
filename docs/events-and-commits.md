@@ -24,6 +24,33 @@ keeps it that long. One is kept for each path and user.
 
 A custom target implements this through the `owner` argument of `IResumableFileStore` and `IResumableUpload`.
 
+### Lost uploads
+
+A client that resumes assumes the server still has what it sent. If the server has lost that and an older file is at the
+path, the client would add the end of one file to the start of the other. FTP and SFTP cannot say whether an append means
+this or is a deliberate one, so the server refuses to add to a file whenever an upload over it may have been lost. It
+counts as adding: FTP `APPE`, `REST n` then `STOR` with `n` above 0, and an SFTP write that appends or starts inside the
+file, each with no kept upload, on a file that is not empty.
+
+| Target | Refused |
+|---|---|
+| S3, Azure Blob, GCS, custom targets that do not set `KeepsSuspendedUploads` or cannot keep uploads | always: a restart loses every kept upload and leaves no trace |
+| local disk | after a process was killed during an upload over the file, a kept upload of it expired, or a cut one was over `MaxPendingUploadsPerUser` |
+| memory | after a cut upload over the file was over `MaxPendingUploadsPerUser` |
+
+On local disk and memory everything else appends and edits as before. The refusal ends when the file is next written
+whole, after the upload that was lost, or is deleted. It applies to every user of the file, since the temporary file a
+killed process leaves does not say whose it was. A custom target that keeps uploads can report its own losses through
+`IResumableFileStore.HasLostUploadAsync`.
+
+What this does not cover:
+
+- An upload the server refused (quota, file size, the pre-commit hook) was answered with an error and leaves no record. A
+  client that resumes it anyway, over an older file, mixes the two.
+- A power cut or crash of the machine can lose the temporary file itself.
+- FTP and SFTP clients take whatever is at the path for the start of their file. Where another user or program put a
+  different file there, resuming joins them.
+
 ## The one-line servers
 
 `SftpServer.Listen`, `FtpServer.Listen`, `WebDavServer.Listen`, `S3Server.Listen` and `As2Server.Listen` take the two hooks as plain callbacks:

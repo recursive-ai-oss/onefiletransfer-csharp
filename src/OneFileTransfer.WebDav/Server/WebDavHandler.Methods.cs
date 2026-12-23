@@ -314,9 +314,20 @@ public sealed partial class WebDavHandler
 
         using (_locks.Begin(request.Store, request.Principal, request.Tokens, storeSource, [.. needs]))
         {
-            // §9.8.4: an overwritten collection is deleted first, so that nothing of it remains.
+            // §9.8.4: an overwritten collection is deleted first, so that nothing of it remains. Whatever can refuse what
+            // follows is asked before that.
+            FileEntry? checkedSource = null;
             if (replaceTree)
             {
+                if (move)
+                {
+                    checkedSource = await session.CheckBeforeReplacingAsync(source, destination, aborted).ConfigureAwait(false);
+                }
+                else if (!shallow || !from.IsDirectory)
+                {
+                    await session.CheckCopyOverAsync(from, to!, aborted).ConfigureAwait(false);
+                }
+
                 if (to!.IsDirectory)
                 {
                     await session.DeleteDirectoryAsync(destination, recursive: true, aborted).ConfigureAwait(false);
@@ -334,7 +345,7 @@ public sealed partial class WebDavHandler
 
             if (move)
             {
-                await session.RenameAsync(source, destination, overwrite: to is not null && !replaceTree, aborted).ConfigureAwait(false);
+                await session.RenameAsync(source, destination, overwrite: to is not null && !replaceTree, checkedSource, aborted).ConfigureAwait(false);
                 _locks.RemoveTree(request.Store, storeSource);
             }
             else if (shallow && from.IsDirectory)

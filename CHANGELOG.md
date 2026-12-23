@@ -11,6 +11,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - `Permissions.Overwrite`: replacing a file needs it on every protocol, so a user without it can add files and never replace one.
 - Every `Listen` takes `onError`; without a handler, errors in callbacks are written to standard error without their messages.
 - The S3 client takes its region from the AWS profile when nothing else names one.
+- FTP `APPE` is refused where a cut upload may have been lost, as `REST` and SFTP appends are, and local disk and memory now notice an upload lost to a killed process, expiry or the pending-upload limit.
+- A resumed upload with nothing to send compares small files and marks the result `ContentNotCompared` otherwise; the FTP client also finishes a cut upload the server still holds.
+- A WebDAV `MOVE` or `COPY` that would be refused no longer removes the directory it was going to replace.
 - The S3, Azure Blob and GCS clients can trust a private certificate (`TrustedRoots`).
 - SFTP writes that add to a file are refused where a cut upload may have been lost, instead of joining new data to an older file.
 - The FTP client resumes uploads with `REST` and `STOR`; when the FTP or SFTP server no longer has the cut upload, the client sends the whole file again where that loses nothing.

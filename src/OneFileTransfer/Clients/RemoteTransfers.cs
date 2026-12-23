@@ -53,6 +53,13 @@ public sealed record TransferResult(string RemotePath, long BytesTransferred, lo
     /// <summary>The size of the file at the destination.</summary>
     public long Length => StartOffset + BytesTransferred;
 
+    /// <summary>
+    /// True when a resumed upload found the server's file already as long as the source, sent nothing, and did not compare the
+    /// two: the file may differ. Upload without resuming to be sure. False whenever data was sent, or the contents were compared
+    /// and are the same.
+    /// </summary>
+    public bool ContentNotCompared { get; init; }
+
     /// <summary>The committed entry, for a download into a storage target; otherwise null.</summary>
     public FileEntry? Stored { get; init; }
 }

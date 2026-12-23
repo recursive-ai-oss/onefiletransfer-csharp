@@ -113,6 +113,13 @@ public sealed record FtpClientSettings
     /// <summary>The largest directory listing in bytes; 32 MiB.</summary>
     public int MaxListingBytes { get; init; } = 32 * 1024 * 1024;
 
+    /// <summary>
+    /// When a resumed upload finds the server's file already as long as the source, the file is downloaded and compared if it is
+    /// no larger than this; 1 MiB. A larger one is not downloaded, and the result has
+    /// <see cref="TransferResult.ContentNotCompared"/> set. 0 never downloads.
+    /// </summary>
+    public long MaxResumeCheckBytes { get; init; } = 1024 * 1024;
+
     /// <summary>The largest file a download may bring; 16 GiB.</summary>
     public long MaxFileBytes { get; init; } = 16L * 1024 * 1024 * 1024;
 

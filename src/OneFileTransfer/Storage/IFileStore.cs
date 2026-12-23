@@ -206,6 +206,19 @@ public interface IResumableFileStore : IFileStore
     /// </summary>
     bool KeepsSuspendedUploads => false;
 
+    /// <summary>
+    /// Asked of a store that <see cref="KeepsSuspendedUploads"/>: whether an upload over the file at a path has been lost all
+    /// the same, to a process that was killed or an upload that expired, since the file was written. A server then refuses to
+    /// add to the file. False by default.
+    /// </summary>
+    ValueTask<bool> HasLostUploadAsync(VirtualPath path, CancellationToken cancellationToken = default) => new(false);
+
+    /// <summary>
+    /// Told that an interrupted upload over a path is being dropped although its sender may resume it, so that
+    /// <see cref="HasLostUploadAsync"/> says so. Does nothing by default.
+    /// </summary>
+    ValueTask RecordLostUploadAsync(VirtualPath path, CancellationToken cancellationToken = default) => default;
+
     /// <summary>The length of the upload an owner has suspended for a path, or null if there is none.</summary>
     ValueTask<long?> GetSuspendedLengthAsync(VirtualPath path, string owner, CancellationToken cancellationToken = default);
 

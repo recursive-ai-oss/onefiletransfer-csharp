@@ -408,7 +408,8 @@ internal sealed class WriteHandle : Handle
                         $"An upload of this file was cut after {kept} bytes: resume there, or send the whole file."));
                 }
 
-                if (_existingLength > 0 && !KeptAreKnown)
+                if (_existingLength > 0
+                    && (!_settings.ResumeInterruptedUploads || !await _session.CanAddToFileAsync(Path, cancellationToken).ConfigureAwait(false)))
                 {
                     throw NothingKept();
                 }
@@ -420,7 +421,7 @@ internal sealed class WriteHandle : Handle
         }
     }
 
-    // Whether "no kept upload" means that no upload of this file was cut and then lost.
+    // Whether "no kept upload" means that no upload of a new file was cut and then lost.
     private bool KeptAreKnown => _settings.ResumeInterruptedUploads && _session.KeepsSuspendedUploads;
 
     private static OperationNotSupportedException NothingKept() =>

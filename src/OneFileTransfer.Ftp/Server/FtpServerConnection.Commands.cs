@@ -720,11 +720,12 @@ internal sealed partial class FtpServerConnection
 
                 upload = await session.ResumeUploadAsync(path, cancellationToken: _abort).ConfigureAwait(false);
             }
-            else if (offset > 0 && !session.KeepsSuspendedUploads)
+            else if ((append || offset > 0) && !await session.CanAddToFileAsync(path, _abort).ConfigureAwait(false))
             {
-                // The client may have this position from a kept upload that has since been lost, to a restart for one. The file
-                // now there is an older one, and keeping its first bytes would join old data to new.
-                await ReplyAsync(550, "No cut upload of this file is kept here: send the whole file.").ConfigureAwait(false);
+                // The client may be resuming an upload that has since been lost, to a restart for one. The file now there is
+                // an older one, and adding to it, by APPE or after its first REST bytes, would join old data to new.
+                await ReplyAsync(550, "No cut upload of this file is kept here, so adding to it could mix two files: send the whole file, without resuming.")
+                    .ConfigureAwait(false);
                 return;
             }
 
@@ -735,12 +736,12 @@ internal sealed partial class FtpServerConnection
                 _abort).ConfigureAwait(false);
             await using (upload.ConfigureAwait(false))
             {
-                await ReceiveAsync(channel, upload, resumed, unique ? $"FILE: {path.Name}" : "Opening the data connection.").ConfigureAwait(false);
+                await ReceiveAsync(channel, upload, resumed, append && !resumed && upload.Replaces, unique ? $"FILE: {path.Name}" : "Opening the data connection.").ConfigureAwait(false);
             }
         }
     }
 
-    private async Task ReceiveAsync(DataChannel channel, FileUpload upload, bool resumed, string opening)
+    private async Task ReceiveAsync(DataChannel channel, FileUpload upload, bool resumed, bool appendsToFile, string opening)
     {
         bool secure = _tls is not null && _protected;
         await ReplyAsync(150, opening).ConfigureAwait(false);
@@ -760,8 +761,10 @@ internal sealed partial class FtpServerConnection
 
                 byte[] buffer = new byte[TransferBufferBytes];
                 int read;
+                bool received = false;
                 while ((read = await data.ReadAsync(buffer).ConfigureAwait(false)) > 0)
                 {
+                    received = true;
                     await upload.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                     keep = true;
                 }
@@ -789,6 +792,14 @@ internal sealed partial class FtpServerConnection
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Appending nothing to a file changes nothing, so it is not published again and raises no upload event. A client
+                // does this to finish a cut upload that already holds every byte, without knowing whether one is kept.
+                if (appendsToFile && !received)
+                {
+                    return new Reply(226, "Nothing to add; the file is unchanged.");
+                }
+
                 await upload.CompleteAsync(cancellationToken).ConfigureAwait(false);
                 return new Reply(226, "Transfer complete.");
             }

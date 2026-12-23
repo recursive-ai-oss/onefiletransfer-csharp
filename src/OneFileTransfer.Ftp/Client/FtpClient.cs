@@ -386,7 +386,8 @@ public sealed partial class FtpClient : IAsyncDisposable
             offset = there > length ? 0 : there;
             if (offset > 0 && offset == length)
             {
-                return new TransferResult(remotePath, 0, offset);
+                await FinishCutUploadAsync(connection, remotePath, offset, cancellationToken).ConfigureAwait(false);
+                return await CheckUnsentAsync(connection, source, new TransferResult(remotePath, 0, offset), cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -414,8 +415,53 @@ public sealed partial class FtpClient : IAsyncDisposable
             }
         }
 
-        return await SendFileAsync(connection, source, remotePath, "APPE", offset, length, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await SendFileAsync(connection, source, remotePath, "APPE", offset, length, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileTransferException refusal) when (refusal.ReplyCode is 550 && !connection.IsClosed)
+        {
+            return await StartOverAsync(connection, source, remotePath, length, refusal, cancellationToken).ConfigureAwait(false);
+        }
     }
+
+    // A server that keeps cut uploads gives the kept length as the size, even when every byte had arrived and only the end of
+    // the transfer was lost: the file is then not stored yet. Appending nothing finishes it, and changes no finished file. A
+    // server that refuses the command has nothing to finish.
+    private static async Task FinishCutUploadAsync(FtpConnection connection, string remotePath, long length, CancellationToken cancellationToken)
+    {
+        bool accepted = false;
+        try
+        {
+            await connection.TransferAsync(
+                "APPE",
+                remotePath,
+                offset: 0,
+                upload: true,
+                _ =>
+                {
+                    accepted = true;
+                    return Task.CompletedTask;
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileTransferException e) when (!accepted && e.ReplyCode >= 500 && !connection.IsClosed)
+        {
+            return;
+        }
+
+        if (await connection.TrySizeAsync(remotePath, cancellationToken).ConfigureAwait(false) is { } stored && stored != length)
+        {
+            throw new TransferProtocolException("The server's file is not the size that was sent.");
+        }
+    }
+
+    private Task<TransferResult> CheckUnsentAsync(FtpConnection connection, TransferSource source, TransferResult result, CancellationToken cancellationToken) =>
+        TransferSink.StartCheck.UnsentAsync(
+            result,
+            source,
+            _settings.MaxResumeCheckBytes,
+            check => RetrieveAsync(connection, result.RemotePath, check, resume: false, cancellationToken, report: false));
 
     // Sends the whole file instead, where that loses nothing: there is no file, or it is the start of the source.
     private async Task<TransferResult> StartOverAsync(
@@ -489,6 +535,12 @@ public sealed partial class FtpClient : IAsyncDisposable
                 }
             },
             cancellationToken).ConfigureAwait(false);
+
+        // A source of unknown length that ran out where the server's file ends.
+        if (verb == "APPE" && sent == 0)
+        {
+            return await CheckUnsentAsync(connection, source, new TransferResult(remotePath, 0, offset), cancellationToken).ConfigureAwait(false);
+        }
 
         // A server that lost part of the file can still say 226. One that moves files away on receipt gives no size.
         if (await connection.TrySizeAsync(remotePath, cancellationToken).ConfigureAwait(false) is { } stored && stored != offset + sent)
