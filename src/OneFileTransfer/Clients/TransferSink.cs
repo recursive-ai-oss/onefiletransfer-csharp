@@ -97,24 +97,31 @@ public abstract class TransferSink : IAsyncDisposable
         string? recorded = resume ? await GetValidatorAsync(cancellationToken).ConfigureAwait(false) : null;
         long offset = await BeginAsync(resume, size, cancellationToken).ConfigureAwait(false);
 
-        // The first line is the time, the rest names the file and its size.
+        // The first line is the time, the rest names the file and its size. A question mark before the time says that part of
+        // the copy was carried on without proof, which no later match of the record can make good.
         string time = size is null || modified is not { } at ? "-" : at.UtcTicks.ToString(CultureInfo.InvariantCulture);
         string file = string.Create(CultureInfo.InvariantCulture, $"{size} {source}");
-        string version = time + "\n" + file;
         bool same = false;
         if (offset > 0)
         {
             string[] was = recorded?.Split('\n', 2) ?? [];
-            bool changed = was.Length > 0 && (was.Length != 2 || was[1] != file || (was[0] != time && was[0] != "-" && time != "-"));
-            same = recorded == version && time != "-";
+            bool unproven = was.Length == 2 && was[0].StartsWith('?');
+            string then = was.Length == 2 ? was[0].TrimStart('?') : "-";
+            bool changed = was.Length > 0 && (was.Length != 2 || was[1] != file || (then != time && then != "-" && time != "-"));
+            same = !unproven && then == time && time != "-" && !changed && was.Length == 2;
             if (changed || (!same && offset <= maxUncheckedBytes))
             {
                 await RestartAsync(cancellationToken).ConfigureAwait(false);
                 offset = 0;
             }
+            else if (!same)
+            {
+                // A time once known is kept, so that a later change still shows where the server does not give it now.
+                time = "?" + (time == "-" ? then : time);
+            }
         }
 
-        await SetValidatorAsync(version, cancellationToken).ConfigureAwait(false);
+        await SetValidatorAsync(time + "\n" + file, cancellationToken).ConfigureAwait(false);
         return (offset, offset > 0 && !same);
     }
 

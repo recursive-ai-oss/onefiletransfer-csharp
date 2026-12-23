@@ -69,6 +69,8 @@ resume:
 - No record that settles it (none was made, the server gives no time, or the process that held it has ended): a partial copy
   of up to `MaxResumeCheckBytes` (1 MiB) is fetched again from the beginning; a longer one is carried on and the result has
   `ContentNotCompared` set. Download without resuming where the content matters.
+- A copy once carried on in that way stays unproven: every later resume of it reports the same, or fetches it again within
+  the limit, until it is taken from the start. A change of size or time still starts it again.
 
 Starting again replaces what the partial file or the stream held. A file that changes without changing its size or its
 modification time, within the second that `MDTM` and SFTP report, is not detected. A record is made for an FTP download into

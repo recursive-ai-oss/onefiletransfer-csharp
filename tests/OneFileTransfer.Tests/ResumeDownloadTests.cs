@@ -229,6 +229,56 @@ public sealed class ResumeDownloadTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData("ftp", false, false)]
+    [InlineData("ftp", false, true)]
+    [InlineData("ftp", true, false)]
+    [InlineData("ftp", true, true)]
+    [InlineData("sftp", false, false)]
+    [InlineData("sftp", false, true)]
+    [InlineData("sftp", true, false)]
+    [InlineData("sftp", true, true)]
+    public async Task AnUnprovenPartStaysReportedAfterAnotherCut(string protocol, bool toFile, bool changes)
+    {
+        var store = new MemoryFileStore(64 * 1024 * 1024);
+        byte[] content = RandomNumberGenerator.GetBytes(Length);
+        await SeedSourceAsync(store, protocol, content, First);
+        byte[] foreign = RandomNumberGenerator.GetBytes(5000);
+        string path = Path.Join(_directory, "twice");
+        using var stream = new MemoryStream();
+        stream.Write(foreign);
+        if (toFile)
+        {
+            await File.WriteAllBytesAsync(path + ".partial", foreign);
+        }
+
+        TransferSink Sink() => toFile ? TransferSink.ToFile(path, keepPartial: true) : TransferSink.ToStream(stream);
+        using var cancel = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => DownloadAsync(protocol, store, Sink(), resume: true, maxCheck: 100, cancel));
+        if (changes)
+        {
+            content = RandomNumberGenerator.GetBytes(Length);
+            await SeedSourceAsync(store, protocol, content, First.AddDays(1));
+        }
+
+        TransferResult result = await DownloadAsync(protocol, store, Sink(), resume: true, maxCheck: 100);
+
+        byte[] got = toFile ? await File.ReadAllBytesAsync(path) : stream.ToArray();
+        if (changes)
+        {
+            Assert.Equal((0L, false), (result.StartOffset, result.ContentNotCompared));
+            Assert.Equal(content, got);
+        }
+        else
+        {
+            Assert.InRange(result.StartOffset, 5001, Length - 1);
+            Assert.True(result.ContentNotCompared);
+            Assert.Equal(foreign, got[..5000]);
+            Assert.Equal(content[5000..], got[5000..]);
+        }
+    }
+
+    [Theory]
     [InlineData("ftp")]
     [InlineData("sftp")]
     public async Task APartialCopyOfUnknownOriginIsFetchedAgainOrReported(string protocol)
