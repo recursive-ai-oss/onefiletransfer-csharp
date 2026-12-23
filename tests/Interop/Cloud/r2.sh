@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-# Cloudflare R2: create, check, delete. "cleanup" removes what a killed run left behind. See README.md.
+# Cloudflare R2: check an empty bucket or container, then delete what the run wrote. "cleanup" is for a killed run. See README.md.
 exec bash "$(dirname "$0")/gate.sh" r2 "$@"

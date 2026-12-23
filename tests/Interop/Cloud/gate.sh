@@ -2,7 +2,7 @@
 # Builds the check and runs it in a cleared environment: of the caller's variables only PATH, DOTNET_ROOT, the locale
 # and OFT_GATE_* reach it, and HOME is an empty directory, so no other credential can be picked up. Secrets stay in the
 # environment: none is put on a command line. See README.md.
-# Usage: gate.sh aws|r2|azure|gcs [run|cleanup]
+# Usage: gate.sh aws|r2|azure|gcs [run | cleanup [prefix]]
 set -euo pipefail
 umask 077
 [ $# -ge 1 ] || { echo "usage: $0 aws|r2|azure|gcs [run|cleanup]" >&2; exit 64; }
