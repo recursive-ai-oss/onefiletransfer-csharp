@@ -377,6 +377,7 @@ internal sealed partial class ConfigurationReader
         TimeSpan? skew = settings.Time("maxClockSkew");
         int? documents = settings.Int("maxRequestDocumentBytes");
         int? tags = settings.Int("contentTagCacheEntries");
+        bool? sandbox = settings.Bool("sandboxObjects");
         settings.Done();
         if (documents <= 0)
         {
@@ -395,6 +396,7 @@ internal sealed partial class ConfigurationReader
             MaxClockSkew = skew ?? s.MaxClockSkew,
             MaxRequestDocumentBytes = documents ?? s.MaxRequestDocumentBytes,
             ContentTagCacheEntries = tags ?? s.ContentTagCacheEntries,
+            SandboxObjects = sandbox ?? s.SandboxObjects,
         };
     }
 

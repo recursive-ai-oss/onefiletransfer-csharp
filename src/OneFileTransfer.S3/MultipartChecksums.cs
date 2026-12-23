@@ -165,7 +165,7 @@ internal static class MultipartChecksums
 }
 
 // The checksums of one part as received, tied to the tag the store gave that content.
-internal sealed record PartChecksums(string ETag, IReadOnlyDictionary<string, byte[]> Digests);
+internal sealed record PartChecksums(string ETag, IReadOnlyDictionary<string, byte[]> Digests, DateTimeOffset Modified);
 
 // What is remembered about an upload in progress, as it stood when asked for.
 internal sealed record PendingChecksums(
@@ -188,11 +188,11 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
     private readonly Dictionary<string, int> _partsOfUser = new(StringComparer.Ordinal);
     private long _sequence;
 
-    public void Create(string id, string user, string? algorithm, string? type, string? modificationTime)
+    public void Create(string id, string user, string? algorithm, string? type, string? modificationTime, DateTimeOffset now)
     {
         lock (_uploads)
         {
-            Upload upload = Add(id, user);
+            Upload upload = Add(id, user, now);
             upload.Algorithm = algorithm;
             upload.Type = type;
             upload.ModificationTime = modificationTime;
@@ -207,12 +207,12 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
         }
     }
 
-    public void Record(string id, string user, UploadPart part, IReadOnlyDictionary<string, byte[]> digests)
+    public void Record(string id, string user, UploadPart part, IReadOnlyDictionary<string, byte[]> digests, DateTimeOffset now)
     {
         lock (_uploads)
         {
             // Unknown here when another process, or an earlier run of this one, created it.
-            Upload upload = _uploads.GetValueOrDefault(id) ?? Add(id, user);
+            Upload upload = _uploads.GetValueOrDefault(id) ?? Add(id, user, now);
             if (!upload.Parts.ContainsKey(part.Number))
             {
                 int held = _partsOfUser.GetValueOrDefault(upload.User);
@@ -224,7 +224,17 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
                 _partsOfUser[upload.User] = held + 1;
             }
 
-            upload.Parts[part.Number] = new PartChecksums(part.ETag, digests);
+            upload.Parts[part.Number] = new PartChecksums(part.ETag, digests, now);
+        }
+    }
+
+    // When the upload was created. One this table has not seen counts from the first time it is asked about, so that a client
+    // which clears away old uploads does not take it for one.
+    public DateTimeOffset InitiatedAt(string id, string user, DateTimeOffset now)
+    {
+        lock (_uploads)
+        {
+            return (_uploads.GetValueOrDefault(id) ?? Add(id, user, now)).Initiated;
         }
     }
 
@@ -250,7 +260,7 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
     }
 
     // Makes room by forgetting the oldest, which is the likeliest to have been abandoned.
-    private Upload Add(string id, string user)
+    private Upload Add(string id, string user, DateTimeOffset now)
     {
         Remove(id);
         if (_uploads.Count >= maxUploads)
@@ -258,13 +268,15 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
             Remove(_uploads.MinBy(static u => u.Value.Sequence).Key);
         }
 
-        var upload = new Upload(user, ++_sequence);
+        var upload = new Upload(user, ++_sequence, now);
         _uploads.Add(id, upload);
         return upload;
     }
 
-    private sealed class Upload(string user, long sequence)
+    private sealed class Upload(string user, long sequence, DateTimeOffset initiated)
     {
+        public DateTimeOffset Initiated { get; } = initiated;
+
         public string User { get; } = user;
 
         public long Sequence { get; } = sequence;

@@ -54,6 +54,13 @@ not detected, except that `If-None-Match: *` on a single PUT is enforced by the 
 
 `response-*` query parameters override response fields, as presigned download links use them.
 
+**Stored pages do not run.** Every GET and HEAD answer for an object carries `Content-Security-Policy: sandbox` and
+`X-Content-Type-Options: nosniff`, whatever the content type and however the request is signed, `response-content-type`
+overrides included. A browser shows a stored HTML page but runs none of its script and does not treat it as part of this
+server's origin, which under `MapS3` is the application's own; some browsers also refuse their built-in viewers, such as
+for PDF, under this policy. To serve pages on purpose, use a host name that holds nothing else and set
+`S3ServerSettings.SandboxObjects` to false.
+
 **Not supported:** versioning, tagging, object lock, lifecycle, bucket policies, ACLs, server-side encryption, reading a
 single part (`partNumber` on GET), and browser form uploads (POST). Reading these settings gives the answer of a bucket that
 does not use them (an owner-only ACL, an empty versioning state, or the documented "no such configuration" error). Writing
@@ -151,7 +158,10 @@ to do.
 
 Parts go to the storage target's multipart support and count against the quota until the upload ends. Completing an upload on
 the local disk target copies the parts into the file, which takes time in proportion to its size; a client needs a read
-timeout that allows for it. Unfinished uploads are listed by ListMultipartUploads when this process has seen them.
+timeout that allows for it. Unfinished uploads are listed by ListMultipartUploads when this process has seen them, with `Delimiter` grouping and paging
+by `key-marker` and `upload-id-marker`. The initiator and owner are the user, and the storage class is `STANDARD`.
+`Initiated` and each part's `LastModified` are remembered by the server that took the requests; one that did not reports
+the time it first listed the upload. ListParts returns a part's checksum for the algorithm named when the upload was created.
 
 ## Limits
 

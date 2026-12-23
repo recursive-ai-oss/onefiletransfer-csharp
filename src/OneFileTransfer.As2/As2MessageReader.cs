@@ -162,6 +162,14 @@ public sealed class As2IncomingMessage : IDisposable
     /// <summary>Whether a signature was verified or refused.</summary>
     public bool WasSigned { get; internal set; }
 
+    /// <summary>
+    /// A SHA-256 digest, in lower-case hexadecimal, of the bytes each verified signature covers: the signed attributes, which
+    /// normally hold the content's digest and the signing time, or the content itself when there are none. Empty for an unsigned
+    /// message. The Message-ID is covered by no signature, so this is what recognises a signed message received before under
+    /// any Message-ID. A signer that sends no signing time gives identical content the same digest every time.
+    /// </summary>
+    public IReadOnlyList<string> SignatureDigests { get; internal set; } = [];
+
     internal bool IsSignatureVerified { get; set; }
 
     internal bool IsCbc { get; set; }
@@ -251,7 +259,7 @@ public static class As2MessageReader
             SpoolStream received = await spools.CopyAsync(body, settings.Limits.MaxMessageBytes, cancellationToken).ConfigureAwait(false);
             try
             {
-                await OpenAsync(message, identity, new MimeEntity(headers, received, 0, 0, received.Length), spools, cancellationToken).ConfigureAwait(false);
+                await OpenAsync(message, identity, new MimeEntity(headers, received, 0, 0, received.Length), received.Length, spools, cancellationToken).ConfigureAwait(false);
             }
             // Under unvouched CBC nothing may escape: a server's error response would tell bad padding from good as well as a receipt.
             catch (Exception e) when (e is not OperationCanceledException
@@ -296,7 +304,7 @@ public static class As2MessageReader
     }
 
     private static async Task OpenAsync(
-        As2IncomingMessage message, As2Identity identity, MimeEntity entity, Spools spools, CancellationToken cancellationToken)
+        As2IncomingMessage message, As2Identity identity, MimeEntity entity, long received, Spools spools, CancellationToken cancellationToken)
     {
         As2Partner partner = message.Partner;
         As2Settings settings = spools.Settings;
@@ -306,11 +314,19 @@ public static class As2MessageReader
         while (true)
         {
             string type = entity.ContentType.Value;
+
+            // An outer layer that is not encryption already breaks a profile that requires it: refused before anything is
+            // verified or expanded.
+            if (outermost && partner.RequireEncrypted && type is not ("application/pkcs7-mime" or "application/x-pkcs7-mime"))
+            {
+                throw Refusal.Insufficient("The partner profile requires encryption.");
+            }
+
             if (type == "multipart/signed")
             {
                 Once(message.WasSigned);
                 message.WasSigned = true;
-                (entity, message.Mic, Refusal? signature) =
+                (entity, message.Mic, Refusal? signature, message.SignatureDigests) =
                     await As2Signatures.VerifyDetachedAsync(entity, partner, spools, cancellationToken).ConfigureAwait(false);
                 // The closing boundary of this entity is the last thing in the decrypted data, so no choice of padding leaves it
                 // whole by accident. A CMS wrapper in between states its own length, which whoever forged it chose.
@@ -321,7 +337,13 @@ public static class As2MessageReader
             {
                 Stream cms = await DecodedAsync(entity, spools, cancellationToken).ConfigureAwait(false);
                 SpoolStream content = spools.New(settings.Limits.MaxContentBytes);
-                switch (CmsLayers.ContentType(cms))
+                string contentType = CmsLayers.ContentType(cms);
+                if (outermost && partner.RequireEncrypted && contentType is not (CmsOids.EnvelopedData or CmsOids.AuthEnvelopedData))
+                {
+                    throw Refusal.Insufficient("The partner profile requires encryption.");
+                }
+
+                switch (contentType)
                 {
                     case CmsOids.EnvelopedData or CmsOids.AuthEnvelopedData:
                         // RFC 4130 §4.2 and RFC 5402 §3: encryption is always the last thing applied.
@@ -336,7 +358,16 @@ public static class As2MessageReader
                     case CmsOids.CompressedData:
                         Once(message.WasCompressed);
                         message.WasCompressed = true;
-                        await DecompressAsync(cms, content, settings, cancellationToken).ConfigureAwait(false);
+                        // Only a verified signature lets a message write much more than it brought.
+                        As2Limits limits = settings.Limits;
+                        long bound = message.IsSignatureVerified
+                            ? limits.MaxContentBytes
+                            : Math.Min(limits.MaxContentBytes, Math.Max(
+                                limits.UnverifiedExpansionAllowanceBytes,
+                                received > long.MaxValue / Math.Max(1, limits.MaxUnverifiedExpansionRatio)
+                                    ? long.MaxValue
+                                    : received * limits.MaxUnverifiedExpansionRatio));
+                        await DecompressAsync(cms, content, bound, cancellationToken).ConfigureAwait(false);
                         CmsLayers.RequireWhole(cms);
                         break;
                     case CmsOids.SignedData:
@@ -348,6 +379,9 @@ public static class As2MessageReader
                         message.Mic = new MessageIntegrityCheck(digest, await As2Algorithms.HashAsync(digest, content, cancellationToken).ConfigureAwait(false));
                         CmsLayers.RequireWhole(cms);
                         Verified(message, As2Signatures.Judge(report, partner, settings));
+                        content.Position = 0;
+                        message.SignatureDigests = await As2Signatures.CoveredDigestsAsync(
+                            report.Signers.Select(static s => s.Signer), content, cancellationToken).ConfigureAwait(false);
                         break;
                     default:
                         throw Refusal.Malformed("The CMS content type is not one AS2 uses.");
@@ -482,12 +516,12 @@ public static class As2MessageReader
         throw new Refusal(As2Disposition.DecryptionFailed, new TransferProtocolException("The message is not encrypted to any of our certificates."));
     }
 
-    private static async Task DecompressAsync(Stream cms, Stream output, As2Settings settings, CancellationToken cancellationToken)
+    private static async Task DecompressAsync(Stream cms, Stream output, long maxBytes, CancellationToken cancellationToken)
     {
         try
         {
             await CompressedData.DecompressStreamAsync(
-                cms, output, new CmsLimits { MaxDecompressedBytes = settings.Limits.MaxContentBytes }, cancellationToken).ConfigureAwait(false);
+                cms, output, new CmsLimits { MaxDecompressedBytes = maxBytes }, cancellationToken).ConfigureAwait(false);
             output.Position = 0;
         }
         catch (CmsParseException e)

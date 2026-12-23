@@ -24,6 +24,7 @@ public sealed class As2Handler : IAsyncDisposable
     private readonly As2Settings _processing;
     private readonly Dictionary<string, As2Partner> _partners = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string, string), bool> _inFlight = new();
+    private readonly ConcurrentDictionary<(string, string), bool> _inFlightSigned = new();
     private readonly ConcurrentDictionary<Task, bool> _deliveries = new();
     private readonly SemaphoreSlim _slots;
     private readonly CancellationTokenSource _stopping = new();
@@ -292,14 +293,16 @@ public sealed class As2Handler : IAsyncDisposable
             bool unauthenticated = message.Disposition == As2Disposition.AuthenticationFailed
                 || message.Disposition == As2Disposition.IntegrityCheckFailed
                 || message.Disposition == As2Disposition.InsufficientMessageSecurity
-                || message.Disposition == As2Disposition.DecryptionFailed;
+                || message.Disposition == As2Disposition.DecryptionFailed
+                // Expanding costs far more than sending, so a sender who has proved nothing backs off.
+                || (message.Disposition == As2Disposition.DecompressionFailed && !message.IsSignatureVerified);
             host.ReportRefusal(connection, userName, message.Failure!.Message, unauthenticated);
             receipt = await ReceiptForAsync(message, cancellationToken).ConfigureAwait(false);
         }
         else
         {
             string id = As2Http.Key(message.MessageId);
-            if (!_inFlight.TryAdd((partner.Name, id), true))
+            if (!TryReserve(partner.Name, id, message.SignatureDigests))
             {
                 exchange.ResponseHeaders["Retry-After"] = "5";
                 Reply(exchange, 503);
@@ -314,6 +317,14 @@ public sealed class As2Handler : IAsyncDisposable
                 {
                     // RFC 4130 §5.5: the reply sent before is sent again.
                     receipt = earlier;
+                }
+                else if (await IsRepeatAsync(partner.Name, message.SignatureDigests, cancellationToken).ConfigureAwait(false))
+                {
+                    // RFC 4130 §7.5.5 and §7.5.6: the same signed content under another Message-ID is not delivered again, and
+                    // the receipt says "processed/warning: duplicate-document".
+                    message.Disposition = As2Disposition.Duplicate;
+                    host.ReportRefusal(connection, userName, "signed message received before; not stored again", isAuthenticationFailure: false);
+                    receipt = await ReceiptForAsync(message, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
@@ -352,7 +363,8 @@ public sealed class As2Handler : IAsyncDisposable
                     {
                         try
                         {
-                            await _settings.Store.AddReceivedAsync(partner.Name, id, receipt, CancellationToken.None).ConfigureAwait(false);
+                            await _settings.Store
+                                .AddReceivedAsync(partner.Name, id, receipt, message.SignatureDigests, CancellationToken.None).ConfigureAwait(false);
                         }
                         catch (Exception e)
                         {
@@ -364,7 +376,7 @@ public sealed class As2Handler : IAsyncDisposable
             }
             finally
             {
-                _inFlight.TryRemove((partner.Name, id), out _);
+                Release(partner.Name, id, message.SignatureDigests, message.SignatureDigests.Count);
             }
         }
 
@@ -383,6 +395,49 @@ public sealed class As2Handler : IAsyncDisposable
             await exchange.ResponseBody.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             await ScheduleAsync(url, receipt).ConfigureAwait(false);
         }
+    }
+
+    // One delivery at a time of a Message-ID, and of a signed content under whatever Message-IDs.
+    private bool TryReserve(string partnerName, string messageId, IReadOnlyList<string> digests)
+    {
+        if (!_inFlight.TryAdd((partnerName, messageId), true))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < digests.Count; i++)
+        {
+            if (!_inFlightSigned.TryAdd((partnerName, digests[i]), true))
+            {
+                Release(partnerName, messageId, digests, i);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void Release(string partnerName, string messageId, IReadOnlyList<string> digests, int reserved)
+    {
+        for (int i = 0; i < reserved; i++)
+        {
+            _inFlightSigned.TryRemove((partnerName, digests[i]), out _);
+        }
+
+        _inFlight.TryRemove((partnerName, messageId), out _);
+    }
+
+    private async Task<bool> IsRepeatAsync(string partnerName, IReadOnlyList<string> digests, CancellationToken cancellationToken)
+    {
+        foreach (string digest in digests)
+        {
+            if (await StoreCallAsync(() => _settings.Store.HasReceivedSignedAsync(partnerName, digest, cancellationToken)).ConfigureAwait(false))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static async Task<As2StoredReceipt> ReceiptForAsync(As2IncomingMessage message, CancellationToken cancellationToken)

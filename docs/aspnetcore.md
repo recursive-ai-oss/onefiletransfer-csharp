@@ -35,7 +35,7 @@ repeat values. Relative file and directory names start at the content root. Dura
 | `storage` | Targets by name; `default` is the one a user without `storage` gets |
 | `limits` | The properties of `TransferLimits` ([limits](limits.md)) |
 | `temporaryUploadSuffixes` | Endings of [temporary upload names](events-and-commits.md#uploads-under-a-temporary-name); replaces the default, `[]` turns it off |
-| `s3` | `region`, `baseHostName`, `maxClockSkew`, `maxRequestDocumentBytes`, `contentTagCacheEntries` |
+| `s3` | `region`, `baseHostName`, `maxClockSkew`, `maxRequestDocumentBytes`, `contentTagCacheEntries`, `sandboxObjects` |
 | `webDav` | `realm`, `allowBasicOverPlaintext`, `credentialCacheLifetime`, `allowInfiniteDepth`, `maxLockTimeout`, `maxLocksPerUser`, `maxLocks`, `maxPropertyBytesPerUser`, `maxPropertyBytes` |
 | `ftp` | `address`, `port`, `certificate`, `implicitTls`, `allowPlaintextLogin`, `allowClearDataConnections`, `allowAnonymous`, `allowActiveMode`, `passivePorts` (`50000-50100`), `publicAddress`, `dataConnectionTimeout`. Its presence starts the server |
 | `sftp` | `address`, `port` (22), `hostKeys` (a list of `{ "path", "passphrase" }`), `idleTimeout`, `maxVersion`, `maxDataBytes`, `maxOpenHandles`, `maxPendingRequests`, `reorderWindowBytes`, `maxReorderBytes`, `resumeInterruptedUploads` ([sftp](sftp.md)). Its presence starts the server. Needs a build with SFTP |

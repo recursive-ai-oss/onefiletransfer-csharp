@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using RecursiveAI.OneFileTransfer.Limits;
 
 namespace RecursiveAI.OneFileTransfer.Sessions;
@@ -33,7 +34,7 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         {
             DateTimeOffset now = time.GetUtcNow();
             string? addressKey = remote is null ? null : "a:" + AddressKey(remote.Address);
-            string? userKey = userName is null ? null : "u:" + userName.ToUpperInvariant();
+            string? userKey = userName is null ? null : UserKey(userName);
             retryAfter = TimeSpan.Zero;
 
             State? address = addressKey is null ? null : Get(addressKey, now);
@@ -75,7 +76,7 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         {
             DateTimeOffset now = time.GetUtcNow();
             State? address = remote is null ? null : Get("a:" + AddressKey(remote.Address), now);
-            State user = Get("u:" + userName.ToUpperInvariant(), now);
+            State user = Get(UserKey(userName), now);
             if (address is not null)
             {
                 address.InFlight++;
@@ -99,9 +100,25 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
                 return false;
             }
 
-            return Find("u:" + userName.ToUpperInvariant(), now) is not { } user
+            return Find(UserKey(userName), now) is not { } user
                 || MayTry(user, limits.MaxLoginFailuresPerUser, int.MaxValue, now, out retryAfter);
         }
+    }
+
+    // Every spelling a user store may read as one name has one counter. ASP.NET Core Identity, for one, compares names after
+    // Unicode normalization form C and without regard to letter case.
+    private static string UserKey(string userName)
+    {
+        try
+        {
+            userName = userName.Normalize(NormalizationForm.FormC);
+        }
+        catch (ArgumentException)
+        {
+            // Not well-formed UTF-16, so there is nothing to normalize.
+        }
+
+        return "u:" + userName.ToUpperInvariant();
     }
 
     internal static string AddressKey(IPAddress address)

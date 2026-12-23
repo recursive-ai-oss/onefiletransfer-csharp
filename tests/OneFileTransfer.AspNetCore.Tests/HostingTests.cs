@@ -64,6 +64,23 @@ public class HostingTests
     }
 
     [Fact]
+    public async Task S3UnderKestrelSandboxesStoredPages()
+    {
+        await using Rig rig = await StartAsync();
+        S3Client s3 = rig.S3();
+        Directory.CreateDirectory(rig.FilePath("bucket"));
+        await s3.PutObjectAsync("bucket", "page.html", "<script>1</script>"u8.ToArray());
+        Uri url = await s3.PresignAsync(HttpMethod.Get, "bucket", "page.html", TimeSpan.FromMinutes(5));
+
+        using var http = new HttpClient(Rig.TrustAll());
+        using HttpResponseMessage response = await http.GetAsync(url);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("sandbox", string.Join(",", response.Headers.GetValues("Content-Security-Policy")));
+        Assert.Equal("nosniff", string.Join(",", response.Headers.GetValues("X-Content-Type-Options")));
+    }
+
+    [Fact]
     public async Task S3IsAlsoServedAtTheRootAndAddressedByHostNameUnderAPrefix()
     {
         await using (Rig rig = await Rig.StartAsync(app => app.MapS3()))

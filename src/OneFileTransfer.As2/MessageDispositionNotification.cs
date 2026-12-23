@@ -71,7 +71,7 @@ public sealed class MessageDispositionNotification
             var entity = new MimeEntity(headers, received, 0, 0, received.Length);
             if (entity.ContentType.Value == "multipart/signed")
             {
-                (entity, _, Refusal? refusal) =
+                (entity, _, Refusal? refusal, _) =
                     await As2Signatures.VerifyDetachedAsync(entity, partner, spools, cancellationToken).ConfigureAwait(false);
                 if (refusal is not null)
                 {

@@ -37,6 +37,10 @@ public sealed record As2Disposition(As2DispositionType Type, As2DispositionModif
     /// <summary>Success.</summary>
     public static As2Disposition Processed { get; } = new(As2DispositionType.Processed);
 
+    /// <summary>The same signed content was received before; this message was not stored again.</summary>
+    public static As2Disposition Duplicate { get; } =
+        new(As2DispositionType.Processed, As2DispositionModifier.Warning, "duplicate-document");
+
     /// <summary>The message could not be decrypted.</summary>
     public static As2Disposition DecryptionFailed { get; } = Error("decryption-failed");
 
