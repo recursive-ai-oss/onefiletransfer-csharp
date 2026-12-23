@@ -11,6 +11,7 @@
 using System.Linq;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Events;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -53,7 +54,8 @@ void Log(string line)
     }
 }
 
-Storage storage = root is null ? Storage.Memory() : Storage.Local(root);
+// With OFT_TARGET set, the files of --local are on that target instead (../Shared/InteropTarget.cs).
+Storage storage = root is null ? Storage.Memory() : InteropTarget.Create(Storage.Local(root));
 var host = new TransferHost(new TransferHostSettings
 {
     Authenticator = new Everyone(new User("test", storage) { Permissions = permissions, QuotaBytes = quota }),

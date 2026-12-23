@@ -4,6 +4,7 @@
 # and "../" escapes. SshNetClient/Program.cs makes the checks.
 #
 # Usage: tests/Interop/Sftp/sshnet.sh [work directory]
+#   STORE_DLL         tests/Interop/Store, built, for a target other than local disk (start one with ../target.sh)
 #   SSHNET_PACKAGES   what tools/fetch-sshnet.sh printed
 #   INTEROP_SFTP_HOST tests/Interop/SftpHost built with IncludeSftp=true; built into the work directory when not set, which
 #                     needs a package source that has OneSsh (RestoreAdditionalProjectSources)
@@ -33,7 +34,7 @@ NUGET_PACKAGES=$work/nuget ONEFILETRANSFER_ARTIFACTS=$work/client-build RestoreA
 client=$(find "$work/client-build" -name SshNetClient.dll -path '*bin*' | head -n 1)
 
 ssh-keygen -q -t ed25519 -N '' -C interop -f "$work/client_key" || exit 1
-cp "$work/client_key.pub" "$work/host/keys/lena"
+cp "$work/client_key.pub" "$work/host/keys/sam"
 
 server=
 stop() { [ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server" 2>/dev/null; }
@@ -52,7 +53,7 @@ result=$?
 
 # The server announces an upload once, when it is committed, and never for one that was cut. Uploads: two logins, the file
 # for the download check, and an old and a resumed new file for each of the two resume checks.
-announced=$(grep -c '^upload user=lena ' "$work/server.log")
+announced=$(grep -c '^upload user=sam ' "$work/server.log")
 if [ "$announced" -eq 7 ]; then
     echo "ok   one upload event for each committed upload, none for a cut one: $announced"
 else

@@ -16,4 +16,8 @@
     <ProjectReference Include="../../../src/OneFileTransfer.Ftp/OneFileTransfer.Ftp.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../Shared/InteropTarget.cs" />
+  </ItemGroup>
+
 </Project>

@@ -23,6 +23,7 @@ set -euo pipefail
 PART=${PART:-all}
 case $PART in all | send | receive-http | receive-https-sync | receive-https-async | receive-wrong-signer) ;; *) echo "no such part: $PART" >&2; exit 64 ;; esac
 here=$(cd "$(dirname "$0")" && pwd -P)
+. "$here/../target.sh"
 tools=$(cd "$here/../../../tools" && pwd -P)
 
 if [ -z "${MENDELSON_INSIDE:-}" ]; then
@@ -40,16 +41,21 @@ if [ -z "${MENDELSON_INSIDE:-}" ]; then
     account_home=$(getent passwd "$(id -u)" | cut -d: -f6)
     dotnet=$(command -v dotnet)
     dotnet_root=$(dirname "$(readlink -f "$dotnet")")
-    exec env -i PATH=/usr/bin:/bin HOME="$account_home" LANG=C.UTF-8 XDG_RUNTIME_DIR="$WORK/xdg" DISPLAY=:99 \
+    oft_bridge_out "$WORK"
+    status=0
+    env -i ${OFT_TARGET:+OFT_TARGET="$OFT_TARGET" OFT_TARGET_ENDPOINT="${OFT_TARGET_ENDPOINT:-}" OFT_TARGET_BUCKET="${OFT_TARGET_BUCKET:-}"} PATH=/usr/bin:/bin HOME="$account_home" LANG=C.UTF-8 XDG_RUNTIME_DIR="$WORK/xdg" DISPLAY=:99 \
         MENDELSON_INSIDE=1 PART="$PART" MENDELSON_HOME="$(realpath "$MENDELSON_HOME")" JAVA_HOME="$(realpath "$JAVA_HOME")" \
         XDOTOOL_ROOT="$(realpath "$XDOTOOL_ROOT")" MENDELSON_PEER_DLL="$(realpath "$MENDELSON_PEER_DLL")" WORK="$WORK" \
         DOTNET_ROOT="$dotnet_root" DOTNET_CLI_TELEMETRY_OPTOUT=1 \
         bwrap --die-with-parent --unshare-net --unshare-pid --dev-bind / / --proc /proc --tmpfs /tmp \
         --bind "$WORK/home" "$account_home" --ro-bind "$dotnet_root" "$dotnet_root" \
         --ro-bind "$(realpath "$here/../../..")" "$(realpath "$here/../../..")" --bind "$WORK" "$WORK" \
-        --ro-bind "$WORK/hosts" /etc/hosts "$here/mendelson.sh"
+        --ro-bind "$WORK/hosts" /etc/hosts "$here/mendelson.sh" || status=$?
+    [ -z "${oft_bridge_pid:-}" ] || kill "$oft_bridge_pid" 2>/dev/null
+    exit $status
 fi
 
+oft_bridge_in "$WORK"
 cd "$WORK"
 xvfb_pid= java_pid= peer_pid=
 stop() {

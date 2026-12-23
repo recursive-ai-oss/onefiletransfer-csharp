@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Our clients against other people's servers, with their local side on any storage target. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/InteropTarget.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/OneFileTransfer.Ftp/OneFileTransfer.Ftp.csproj" />
+    <ProjectReference Include="../../../src/OneFileTransfer.Sftp/OneFileTransfer.Sftp.csproj" />
+    <ProjectReference Include="../../../src/OneFileTransfer.WebDav/OneFileTransfer.WebDav.csproj" />
+  </ItemGroup>
+
+</Project>

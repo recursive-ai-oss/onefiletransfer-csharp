@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Events;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Interop.S3;
 using RecursiveAI.OneFileTransfer.S3;
 using RecursiveAI.OneFileTransfer.Sessions;
@@ -86,6 +87,12 @@ else if (azure is not null)
     await new AzureBlobClient(settings).CreateContainerAsync(container);
     storage = Storage.AzureBlob(container, "{user}", settings);
     target = "Azure Blob";
+}
+
+if (!InteropTarget.IsLocal)
+{
+    storage = InteropTarget.Create(storage);
+    target = InteropTarget.Name;
 }
 
 var users = new StaticUserProvider(names.Select(n => new StaticUser(n, storage)

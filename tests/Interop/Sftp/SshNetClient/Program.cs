@@ -4,7 +4,8 @@ using Renci.SshNet;
 using Renci.SshNet.Common;
 
 // SSH.NET, as a black box, against SftpServer.Listen (tests/Interop/SftpHost --listen), which sshnet.sh starts. Every upload
-// is checked by reading the server's disk, and cuts are made by the relay in front of the server.
+// is checked against what the server holds (its disk, or the storage target OFT_TARGET names, read with the Store tool that
+// STORE_DLL names), and cuts are made by the relay in front of the server.
 //
 // Usage: SshNetClient <host work directory> <client work directory> <private key> ; SFTPHOST_PASSWORD, PORT, RELAY_PORT and
 // FINGERPRINT in the environment.
@@ -18,16 +19,38 @@ string password = Variable("SFTPHOST_PASSWORD");
 int port = int.Parse(Variable("PORT"), System.Globalization.CultureInfo.InvariantCulture);
 int relayPort = int.Parse(Variable("RELAY_PORT"), System.Globalization.CultureInfo.InvariantCulture);
 string fingerprint = Variable("FINGERPRINT")["SHA256:".Length..].TrimEnd('=');
-string served = Path.Combine(host, "files", "lena");
+string target = Environment.GetEnvironmentVariable("OFT_TARGET") is { Length: > 0 } given ? given : "local";
+string copies = Path.Combine(local, "stored");
 string cut = Path.Combine(host, "cut");
 int failures = 0;
 
 string Local(string name) => Path.Combine(local, name);
-string Served(string name) => Path.Combine(served, name);
+string Served(string name) => StoredAt("sam", name);
+
+// The path of a file with what the user's path holds now; nothing is there when it holds nothing. On local disk it is the
+// server's own file.
+string StoredAt(string user, string name)
+{
+    if (target == "local")
+    {
+        return Path.Combine(host, "files", user, name);
+    }
+
+    string copy = Path.Combine(copies, user, name);
+    Store("get", user, name, copy);
+    return copy;
+}
+
+void Store(params string[] arguments)
+{
+    using var process = System.Diagnostics.Process.Start("dotnet", [Variable("STORE_DLL"), .. arguments]);
+    process.WaitForExit();
+    Expect(process.ExitCode == 0, "the storage target could not be read");
+}
 
 SftpClient Connect(int to, AuthenticationMethod method)
 {
-    var client = new SftpClient(new ConnectionInfo("127.0.0.1", to, "lena", method) { Timeout = TimeSpan.FromSeconds(30) })
+    var client = new SftpClient(new ConnectionInfo("127.0.0.1", to, "sam", method) { Timeout = TimeSpan.FromSeconds(30) })
     {
         OperationTimeout = TimeSpan.FromSeconds(30),
     };
@@ -36,8 +59,8 @@ SftpClient Connect(int to, AuthenticationMethod method)
     return client;
 }
 
-AuthenticationMethod Password(string value) => new PasswordAuthenticationMethod("lena", value);
-AuthenticationMethod Key() => new PrivateKeyAuthenticationMethod("lena", new PrivateKeyFile(keyFile));
+AuthenticationMethod Password(string value) => new PasswordAuthenticationMethod("sam", value);
+AuthenticationMethod Key() => new PrivateKeyAuthenticationMethod("sam", new PrivateKeyFile(keyFile));
 
 byte[] Random(int bytes, string name)
 {
@@ -104,7 +127,7 @@ byte[] content = Random(12 * MiB, "new.bin");
 foreach ((string auth, Func<AuthenticationMethod> method) in new (string, Func<AuthenticationMethod>)[] { ("password", () => Password(password)), ("public key", Key) })
 {
     string directory = auth.Replace(' ', '-');
-    Console.WriteLine($"== SSH.NET, {auth} login, client to server, local disk");
+    Console.WriteLine($"== SSH.NET, {auth} login, client to server, {target} target");
     Check("login", () =>
     {
         using SftpClient client = Connect(port, method());
@@ -151,7 +174,7 @@ foreach ((string auth, Func<AuthenticationMethod> method) in new (string, Func<A
     });
 }
 
-Console.WriteLine("== SSH.NET, transfers cut by the network and resumed (password login, local disk)");
+Console.WriteLine("== SSH.NET, transfers cut by the network and resumed (password login, the same target)");
 Check("download resumed after a cut, over an existing longer local file", () =>
 {
     using (SftpClient client = Connect(port, Password(password)))
@@ -239,10 +262,20 @@ Check("denied login (wrong password)", () =>
 
     throw new InvalidOperationException("the server let the client in");
 });
-string outside = Path.Combine(host, "files", "outside.bin");
+// A file of another user, beside this one's root.
 byte[] secret = RandomNumberGenerator.GetBytes(1024);
-File.WriteAllBytes(outside, secret);
-foreach (string path in new[] { "../outside.bin", "/../outside.bin" })
+File.WriteAllBytes(Local("secret.bin"), secret);
+if (target == "local")
+{
+    Directory.CreateDirectory(Path.Combine(host, "files", "other"));
+    File.WriteAllBytes(Path.Combine(host, "files", "other", "outside.bin"), secret);
+}
+else
+{
+    Store("put", Local("secret.bin"), "other", "outside.bin");
+}
+
+foreach (string path in new[] { "../other/outside.bin", "/../other/outside.bin" })
 {
     Check($"escape, download {path}", () =>
     {
@@ -267,7 +300,7 @@ foreach (string path in new[] { "../outside.bin", "/../outside.bin" })
         }
         catch (SshException e)
         {
-            Same(secret, outside);
+            Same(secret, StoredAt("other", "outside.bin"));
             return $"refused: {e.GetType().Name}: {e.Message}; the file outside is unchanged";
         }
 

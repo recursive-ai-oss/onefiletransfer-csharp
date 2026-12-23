@@ -42,7 +42,7 @@ internal static class ReleaseStory
         string minio = Option("--minio", "");
         string vsftpd = Option("--vsftpd", "");
         bool serve = args.Contains("--serve");
-        if (minio.Length == 0 || (vsftpd.Length == 0 && !serve))
+        if (!serve && (minio.Length == 0 || vsftpd.Length == 0))
         {
             Console.Error.WriteLine("--story needs --minio <path> and, unless serving, --vsftpd <path>");
             return 64;
@@ -63,15 +63,20 @@ internal static class ReleaseStory
         using TlsSettings tls = TlsSettings.FromPem(certificate.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
 
         int minioPort = FreePorts(1);
-        using Process minioServer = StartMinio(minio, Path.Combine(work, "minio"), minioPort);
+        // Serving, sam's files are on the target the environment names, which whoever calls has started.
+        using Process? minioServer = serve ? null : StartMinio(minio, Path.Combine(work, "minio"), minioPort);
         try
         {
-            await WaitUntilListeningAsync(minioServer, minioPort);
+            if (minioServer is not null)
+            {
+                await WaitUntilListeningAsync(minioServer, minioPort);
+            }
+
             var endpoint = new Uri($"http://127.0.0.1:{minioPort}");
             string[] signed = ["-q", "-sS", "--fail", "--aws-sigv4", "aws:amz:us-east-1:s3", "--user", $"{AccessKey}:{SecretKey}"];
 
             // MinIO listens before it is ready, and answers 503 until then.
-            if ((await RunAsync(curl, work, [.. signed, "--retry", "20", "--retry-delay", "1", "-X", "PUT", $"{endpoint}{Bucket}"])).Code != 0)
+            if (!serve && (await RunAsync(curl, work, [.. signed, "--retry", "20", "--retry-delay", "1", "-X", "PUT", $"{endpoint}{Bucket}"])).Code != 0)
             {
                 Console.Error.WriteLine("the bucket could not be made");
                 return 1;
@@ -85,7 +90,11 @@ internal static class ReleaseStory
                 AllowInsecureHttp = true,
             };
             var s3 = Storage.S3(Bucket, settings: settings);
-            var targets = new Dictionary<string, Storage> { ["disk"] = Storage.Local(files), ["s3"] = s3 };
+            var targets = new Dictionary<string, Storage>
+            {
+                ["disk"] = Storage.Local(files),
+                ["s3"] = serve ? InteropTarget.Create(Storage.Local(files)) : s3,
+            };
 
             // The users come from a JSON configuration, as an application would ship it.
             string password = RandomNumberGenerator.GetHexString(32);
@@ -163,8 +172,6 @@ internal static class ReleaseStory
                     PASSWORD={password}
                     CERTIFICATE={authority}
                     FILES={files}
-                    S3_URL={endpoint}{Bucket}
-                    S3_USER={AccessKey}:{SecretKey}
 
                     """);
                 File.Move(environment + ".part", environment);
@@ -229,8 +236,8 @@ internal static class ReleaseStory
         }
         finally
         {
-            minioServer.Kill(entireProcessTree: true);
-            minioServer.WaitForExit(5000);
+            minioServer?.Kill(entireProcessTree: true);
+            minioServer?.WaitForExit(5000);
         }
     }
 

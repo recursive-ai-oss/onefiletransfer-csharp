@@ -16,4 +16,8 @@
     <PackageReference Include="AWSSDK.S3" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../Shared/InteropTarget.cs" />
+  </ItemGroup>
+
 </Project>

@@ -14,11 +14,13 @@
     <Project Path="tests/Interop/Ftp/OneFileTransfer.Interop.Ftp.csproj" />
     <Project Path="tests/Interop/As2/Mendelson/MendelsonPeer.csproj" />
     <Project Path="tests/Interop/As2Host/As2Host.csproj" />
+    <Project Path="tests/Interop/ClientPeer/ClientPeer.csproj" />
     <Project Path="tests/Interop/Cloud/Cloud.csproj" />
     <Project Path="tests/Interop/CloudSdk/CloudSdk.csproj" />
     <Project Path="tests/Interop/S3Sdk/S3Sdk.csproj" />
     <Project Path="tests/Interop/S3/OneFileTransfer.Interop.S3.csproj" />
     <Project Path="tests/Interop/SftpHost/SftpHost.csproj" />
+    <Project Path="tests/Interop/Store/Store.csproj" />
     <Project Path="tests/Interop/Vsftpd/OneFileTransfer.Interop.Vsftpd.csproj" />
     <Project Path="tests/Interop/WebDav/OneFileTransfer.Interop.WebDav.csproj" />
     <Project Path="tests/OneFileTransfer.Tests/OneFileTransfer.Tests.csproj" />

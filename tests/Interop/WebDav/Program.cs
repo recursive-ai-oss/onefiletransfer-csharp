@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Interop;
 using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Sessions;
@@ -60,7 +61,14 @@ string authority = Path.Combine(work, "test-certificate.pem");
 File.WriteAllText(authority, certificate.ExportCertificatePem());
 using TlsSettings tls = TlsSettings.FromPem(certificate.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
 
-Storage local = Storage.Local(Path.Combine(data, "{user}"));
+// Local disk below the work directory, or the target the environment names (../Shared/InteropTarget.cs).
+Storage local = InteropTarget.Create(Storage.Local(Path.Combine(data, "{user}")));
+string only = Option("--only", "");
+if (only is not ("" or "curl" or "cadaver" or "rclone"))
+{
+    Console.WriteLine("no such part: " + only);
+    return 64;
+}
 Storage? remote = null;
 if (s3.Length > 0)
 {
@@ -154,10 +162,21 @@ File.WriteAllBytes(source, content);
 
 foreach (string prefix in remote is null ? [""] : new[] { "", "s3-" })
 {
-    Console.WriteLine(prefix.Length == 0 ? "Local disk storage:" : "S3 storage:");
-    await CurlAsync(prefix + "curl");
-    await CadaverAsync(prefix + "cadaver");
-    await RcloneAsync(prefix + "rclone");
+    Console.WriteLine(prefix.Length == 0 ? $"{InteropTarget.Name} storage:" : "S3 storage:");
+    if (only is "" or "curl")
+    {
+        await CurlAsync(prefix + "curl");
+    }
+
+    if (only is "" or "cadaver")
+    {
+        await CadaverAsync(prefix + "cadaver");
+    }
+
+    if (only is "" or "rclone")
+    {
+        await RcloneAsync(prefix + "rclone");
+    }
 }
 
 Console.WriteLine("Refusals:");
