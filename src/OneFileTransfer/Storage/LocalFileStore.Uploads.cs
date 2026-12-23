@@ -115,6 +115,21 @@ public sealed partial class LocalFileStore
         }
     }, cancellationToken);
 
+    // Before a file's time is changed: a record older than the file is settled, and would count again if the time were put
+    // back behind it. Only the records have names that can be looked up directly. A killed or expired upload that no listing
+    // or lookup has turned into a record yet is left, since finding it means reading the directory on every change of time.
+    private void SettleLostRecords(VirtualPath path, DateTime written)
+    {
+        foreach ((string directory, IEnumerable<string> names) in Holders(path))
+        {
+            var record = new FileInfo(Path.Join(directory, LostPrefix + PathHash(names)));
+            if (record.Exists && !IsLink(record) && record.LastWriteTimeUtc < written)
+            {
+                record.Delete();
+            }
+        }
+    }
+
     // A record of a lost upload, what a killed process left of one, or a suspended one past its time.
     private bool IsOfALostUpload(FileInfo info)
     {

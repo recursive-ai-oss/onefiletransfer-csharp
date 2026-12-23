@@ -287,7 +287,8 @@ public sealed class SftpTests
 
         var half = new MemoryStream();
         half.Write(content, 0, 1234);
-        Assert.Equal(content.Length - 1234, (await pair.Client.ResumeDownloadAsync("big", half)).BytesTransferred);
+        // A copy this small that the client did not record is fetched again.
+        Assert.Equal(content.Length, (await pair.Client.ResumeDownloadAsync("big", half)).BytesTransferred);
         Assert.Equal(content, half.ToArray());
 
         await pair.Client.UploadAsync(new MemoryStream(content, 0, 70_000), "part");

@@ -6,6 +6,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- A resumed FTP or SFTP download starts again if the remote file's size or modification time changed since the partial copy was begun; with no record of them a small partial copy is fetched again, and a larger one is carried on with `ContentNotCompared` set.
+- After an upload over a file is refused (quota, size limit, pre-commit hook), a client that resumes it can no longer add the new file's end to the old one; setting an old modification time after a later whole upload no longer keeps such a refusal alive.
+- The SFTP client reuses its packet buffers, so large transfers allocate far less.
 - A file uploaded under a temporary name (WinSCP's `.filepart`, rclone's `.partial`) is announced by `onUpload`, and checked by the pre-commit hook, under the name it becomes; `TemporaryUploadSuffixes` sets the endings.
 - `SelfSignedCertificate.LoadOrCreate` makes and reuses a self-signed certificate for trying servers out; every sample now starts with one command.
 - `Permissions.Overwrite`: replacing a file needs it on every protocol, so a user without it can add files and never replace one.

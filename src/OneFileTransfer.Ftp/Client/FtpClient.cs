@@ -170,7 +170,12 @@ public sealed partial class FtpClient : IAsyncDisposable
     /// <summary>Downloads a file into a sink, which this call disposes. The other download methods are shorthands for this one.</summary>
     /// <param name="remotePath">The remote file.</param>
     /// <param name="sink">Where it goes.</param>
-    /// <param name="resume">Continue where the sink's earlier partial download stopped. It trusts that the remote file has not changed.</param>
+    /// <param name="resume">
+    /// Continue where the sink's earlier partial download stopped. The copy is carried on if the remote file still has the
+    /// size and modification time it had when the copy was begun, and taken from the start if either differs. With no such
+    /// record, a partial copy of up to <see cref="FtpClientSettings.MaxResumeCheckBytes"/> is fetched again and a longer one
+    /// is carried on with <see cref="TransferResult.ContentNotCompared"/> set.
+    /// </param>
     /// <param name="cancellationToken">Cancels.</param>
     /// <exception cref="TransferProtocolException">The file did not arrive whole.</exception>
     /// <exception cref="LimitExceededException">The file is larger than <see cref="FtpClientSettings.MaxFileBytes"/>.</exception>
@@ -325,7 +330,14 @@ public sealed partial class FtpClient : IAsyncDisposable
             throw new LimitExceededException("The file is larger than the client accepts.");
         }
 
-        long offset = await sink.BeginAsync(resume, size, cancellationToken).ConfigureAwait(false);
+        // The modification time tells one version of the file from another of the same size (RFC 3659 section 3). It costs a
+        // round trip, so it is asked for only where a partial copy is or may be left to continue.
+        DateTimeOffset? modified = resume || sink.KeepsPartial
+            ? await connection.TryModifiedAsync(remotePath, cancellationToken).ConfigureAwait(false)
+            : null;
+        (long offset, bool notCompared) = await sink
+            .BeginDownloadAsync(resume, "ftp " + remotePath, size, modified, _settings.MaxResumeCheckBytes, cancellationToken)
+            .ConfigureAwait(false);
         long received = 0;
         if (offset == 0 || offset != size)
         {
@@ -370,7 +382,7 @@ public sealed partial class FtpClient : IAsyncDisposable
         }
 
         FileEntry? stored = await sink.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new TransferResult(remotePath, received, offset) { Stored = stored };
+        return new TransferResult(remotePath, received, offset) { Stored = stored, ContentNotCompared = notCompared };
     }
 
     private Task<TransferResult> UploadCoreAsync(FtpConnection connection, TransferSource source, string remotePath, bool resume, CancellationToken cancellationToken) =>

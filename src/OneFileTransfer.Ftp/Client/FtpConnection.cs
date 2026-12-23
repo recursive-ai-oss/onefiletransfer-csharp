@@ -117,6 +117,13 @@ internal sealed class FtpConnection : IAsyncDisposable
         return reply.Code == 213 && long.TryParse(reply.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out long size) ? size : null;
     }
 
+    /// <summary>The modification time of a file (RFC 3659 §3), or null if the server will not say.</summary>
+    public async Task<DateTimeOffset?> TryModifiedAsync(string path, CancellationToken cancellationToken)
+    {
+        FtpReply reply = await CommandAsync("MDTM", path, cancellationToken).ConfigureAwait(false);
+        return reply.Code == 213 ? FtpParsers.ParseTime(reply.Text.Trim()) : null;
+    }
+
     /// <summary>
     /// Opens a data connection, sends a transfer command and hands the connection to <paramref name="body"/>. After a failure the
     /// pending reply is collected, so the control connection is either usable again or closed.

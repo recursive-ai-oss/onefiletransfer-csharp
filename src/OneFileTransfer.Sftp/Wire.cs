@@ -70,6 +70,13 @@ internal sealed class PacketWriter
 
     public int Length => _length;
 
+    // Starts another packet in the same buffer. Whatever Finish returned before is overwritten.
+    public PacketWriter Reset(PacketType type)
+    {
+        _length = 4;
+        return Byte((byte)type);
+    }
+
     public ReadOnlyMemory<byte> Finish()
     {
         BinaryPrimitives.WriteUInt32BigEndian(_buffer, (uint)(_length - 4));

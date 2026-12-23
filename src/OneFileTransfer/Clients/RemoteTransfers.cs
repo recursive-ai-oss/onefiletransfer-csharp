@@ -54,9 +54,12 @@ public sealed record TransferResult(string RemotePath, long BytesTransferred, lo
     public long Length => StartOffset + BytesTransferred;
 
     /// <summary>
-    /// True when a resumed upload found the server's file already as long as the source, sent nothing, and did not compare the
-    /// two: the file may differ. Upload without resuming to be sure. False whenever data was sent, or the contents were compared
-    /// and are the same.
+    /// True when the result holds bytes that nothing showed to be right, so that the file may differ from the source: transfer
+    /// without resuming to be sure. For an upload, a resume that found the server's file already as long as the source, sent
+    /// nothing and did not compare the two. For an FTP or SFTP download, a resume that kept a partial copy without a record
+    /// that the remote file still has the size and modification time it had when the copy was begun. False otherwise. Being
+    /// false does not mean that every byte was compared: a shorter server file is resumed on trust, and so is a partial
+    /// download whose recorded version still holds.
     /// </summary>
     public bool ContentNotCompared { get; init; }
 

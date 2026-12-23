@@ -64,7 +64,7 @@ public sealed class FtpClientVsftpdTests : IDisposable
         string file = Path.Combine(_local, "data.bin");
         File.WriteAllBytes(file + ".partial", content[..1_000_000]);
         TransferResult resumed = await client.ResumeDownloadAsync("data.bin", file);
-        Assert.Equal((1_000_000L, content.Length - 1_000_000L), (resumed.StartOffset, resumed.BytesTransferred));
+        Assert.Equal((0L, (long)content.Length), (resumed.StartOffset, resumed.BytesTransferred));
         Assert.Equal(content, File.ReadAllBytes(file));
         Assert.False(File.Exists(file + ".partial"));
 

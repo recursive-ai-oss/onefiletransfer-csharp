@@ -173,7 +173,8 @@ public sealed class SftpClientTests : IDisposable
         await using SftpPair pair = await SftpPair.StartAsync(new Rig());
         await pair.Client.UploadAsync(new MemoryStream(new byte[200_000]), "f");
         TransferResult resumed = await pair.Client.ResumeDownloadAsync("f", target);
-        Assert.Equal((32_768L, 200_000L), (resumed.StartOffset, resumed.Stored!.Length));
+        // The partial copy carries no proof of which version it is the start of and is small, so it is fetched again.
+        Assert.Equal((0L, 200_000L), (resumed.StartOffset, resumed.Stored!.Length));
     }
 
     [Theory]

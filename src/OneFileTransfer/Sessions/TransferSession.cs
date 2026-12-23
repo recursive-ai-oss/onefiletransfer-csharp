@@ -187,6 +187,7 @@ public sealed partial class TransferSession : IAsyncDisposable
         {
             ExpectedLength = options.ExpectedLength,
             Replaces = existing is not null,
+            Appends = options.Append || keep > 0,
             Exclusive = !options.Overwrite,
             ReplacesEmpty = options.ReplaceEmpty,
         };
@@ -339,7 +340,11 @@ public sealed partial class TransferSession : IAsyncDisposable
             }
         }
 
-        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, charge) { ExpectedLength = expectedLength };
+        var upload = new FileUpload(this, inner, path, existing?.Length ?? 0, charge)
+        {
+            ExpectedLength = expectedLength,
+            Replaces = existing is { IsDirectory: false },
+        };
         await TrackAsync(upload).ConfigureAwait(false);
         Audit(AuditAction.Upload, AuditOutcome.Started, path, detail: "resumed");
         return upload;

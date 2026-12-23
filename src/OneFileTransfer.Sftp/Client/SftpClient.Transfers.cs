@@ -36,7 +36,12 @@ public sealed partial class SftpClient
     /// <summary>Downloads a file into a sink, which this call disposes. The other download methods are shorthands for this one.</summary>
     /// <param name="remotePath">The remote file.</param>
     /// <param name="sink">Where it goes.</param>
-    /// <param name="resume">Continue where the sink's earlier partial download stopped. It trusts that the remote file has not changed.</param>
+    /// <param name="resume">
+    /// Continue where the sink's earlier partial download stopped. The copy is carried on if the remote file still has the
+    /// size and modification time it had when the copy was begun, and taken from the start if either differs. With no such
+    /// record, a partial copy of up to <see cref="SftpClientSettings.MaxResumeCheckBytes"/> is fetched again and a longer one
+    /// is carried on with <see cref="TransferResult.ContentNotCompared"/> set.
+    /// </param>
     /// <param name="cancellationToken">Cancels.</param>
     /// <exception cref="PathNotFoundException">There is no such file.</exception>
     /// <exception cref="TransferProtocolException">The file did not arrive whole.</exception>
@@ -166,16 +171,20 @@ public sealed partial class SftpClient
         byte[] handle = await OpenAsync(remotePath, OpenFlags.Read, cancellationToken).ConfigureAwait(false);
         long offset;
         long received;
+        bool notCompared;
         try
         {
             Reply stat = await RequestAsync(id => Request(PacketType.FStat, id).Bytes(handle), cancellationToken).ConfigureAwait(false);
-            long? size = Attributes.Read(stat.Expect(PacketType.Attrs), 3).Size is { } said ? (long)Math.Min(said, long.MaxValue) : null;
+            Attributes attributes = Attributes.Read(stat.Expect(PacketType.Attrs), 3);
+            long? size = attributes.Size is { } said ? (long)Math.Min(said, long.MaxValue) : null;
             if (size > _settings.MaxFileBytes)
             {
                 throw new LimitExceededException("The file is larger than the client accepts.");
             }
 
-            offset = await sink.BeginAsync(resume, size, cancellationToken).ConfigureAwait(false);
+            (offset, notCompared) = await sink
+                .BeginDownloadAsync(resume, "sftp " + remotePath, size, attributes.Modified, _settings.MaxResumeCheckBytes, cancellationToken)
+                .ConfigureAwait(false);
             received = offset;
             var window = new Queue<(long Offset, Task<Reply> Reply)>();
             long next = offset;
@@ -222,6 +231,9 @@ public sealed partial class SftpClient
                     }
 
                     await sink.WriteAsync(data, cancellationToken).ConfigureAwait(false);
+
+                    // Only here, where the sink has taken it: a write that failed or was cancelled may still be reading it.
+                    reply.Release();
                     if (report)
                     {
                         _settings.Progress?.Report(new TransferProgress(remotePath, received, size));
@@ -248,11 +260,11 @@ public sealed partial class SftpClient
 
         cancellationToken.ThrowIfCancellationRequested();
         FileEntry? stored = await sink.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new TransferResult(remotePath, received - offset, offset) { Stored = stored };
+        return new TransferResult(remotePath, received - offset, offset) { Stored = stored, ContentNotCompared = notCompared };
     }
 
     private ValueTask<Task<Reply>> ReadBlockAsync(byte[] handle, long offset, int length, CancellationToken cancellationToken) =>
-        SendAsync(id => Request(PacketType.Read, id).Bytes(handle).UInt64((ulong)offset).UInt32((uint)length), cancellationToken);
+        SendAsync(id => Reused(PacketType.Read, id).Bytes(handle).UInt64((ulong)offset).UInt32((uint)length), cancellationToken);
 
     private async Task<TransferResult> UploadCoreAsync(TransferSource source, string remotePath, bool resume, CancellationToken cancellationToken)
     {
@@ -309,7 +321,7 @@ public sealed partial class SftpClient
                 first = false;
                 long at = position;
                 window.Enqueue(await SendAsync(
-                    id => new PacketWriter(PacketType.Write, read + 64).UInt32(id).Bytes(handle).UInt64((ulong)at).Bytes(block.AsSpan(0, read)),
+                    id => Reused(PacketType.Write, id).Bytes(handle).UInt64((ulong)at).Bytes(block.AsSpan(0, read)),
                     cancellationToken).ConfigureAwait(false));
                 position += read;
                 _settings.Progress?.Report(new TransferProgress(remotePath, position, length));
@@ -393,10 +405,12 @@ public sealed partial class SftpClient
     private async Task CheckWriteAsync(byte[] handle, Task<Reply> write, CancellationToken cancellationToken)
     {
         Reply reply = await write.WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (reply.Error() is { } error)
+        FileTransferException? failure = reply.Error();
+        reply.Release();
+        if (failure is not null)
         {
             await CloseQuietlyAsync(handle, cancellationToken).ConfigureAwait(false);
-            throw error;
+            throw failure;
         }
     }
 }
