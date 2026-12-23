@@ -51,6 +51,11 @@ public sealed class SftpServer : IAsyncDisposable
             ServerLimits = new SshServerLimits
             {
                 MaxConnections = host.Limits.MaxConnections,
+
+                // The SSH layer would by default drop new connections at random once a few have not logged in, whoever
+                // they are from, so one address could turn everybody away. The limits above are the ones that apply.
+                MaxStartupsBegin = host.Limits.MaxConnections,
+                MaxStartupsFull = host.Limits.MaxConnections,
                 MaxSessionsPerPrincipal = host.Limits.MaxSessionsPerUser,
             },
             Audit = settings.SshAudit,

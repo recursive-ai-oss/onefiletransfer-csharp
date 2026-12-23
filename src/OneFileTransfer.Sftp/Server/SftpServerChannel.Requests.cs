@@ -165,7 +165,7 @@ internal sealed partial class ServerChannel
 
             case PacketType.Stat or PacketType.LStat:
                 {
-                    VirtualPath path = Resolve(reader.FileName());
+                    VirtualPath path = Resolve(FileName(reader));
                     FileEntry entry = await StatAsync(path, cancellationToken).ConfigureAwait(false);
                     return AttributesReply(id, AttributesOf(entry));
                 }
@@ -184,7 +184,7 @@ internal sealed partial class ServerChannel
 
             case PacketType.SetStat:
                 {
-                    VirtualPath path = Resolve(reader.FileName());
+                    VirtualPath path = Resolve(FileName(reader));
                     await SetAttributesAsync(path, Attributes.Read(reader, _version), cancellationToken).ConfigureAwait(false);
                     return Ok(id);
                 }
@@ -212,7 +212,7 @@ internal sealed partial class ServerChannel
 
             case PacketType.OpenDir:
                 {
-                    VirtualPath path = Resolve(reader.FileName());
+                    VirtualPath path = Resolve(FileName(reader));
                     RequireHandleRoom();
                     ListPage page = await _session.ListAsync(path, cancellationToken: cancellationToken).ConfigureAwait(false);
                     return HandleReply(id, new DirectoryHandle(path, page));
@@ -221,21 +221,21 @@ internal sealed partial class ServerChannel
             case PacketType.ReadDir:
                 return await ReadDirectoryAsync(id, Get<DirectoryHandle>(reader.Bytes()), cancellationToken).ConfigureAwait(false);
             case PacketType.Remove:
-                await _session.DeleteFileAsync(Resolve(reader.FileName()), cancellationToken).ConfigureAwait(false);
+                await _session.DeleteFileAsync(Resolve(FileName(reader)), cancellationToken).ConfigureAwait(false);
                 return Ok(id);
             case PacketType.MkDir:
                 // The attributes that follow are permissions, which storage targets do not have.
-                await _session.CreateDirectoryAsync(Resolve(reader.FileName()), cancellationToken).ConfigureAwait(false);
+                await _session.CreateDirectoryAsync(Resolve(FileName(reader)), cancellationToken).ConfigureAwait(false);
                 return Ok(id);
             case PacketType.RmDir:
-                await _session.DeleteDirectoryAsync(Resolve(reader.FileName()), recursive: false, cancellationToken).ConfigureAwait(false);
+                await _session.DeleteDirectoryAsync(Resolve(FileName(reader)), recursive: false, cancellationToken).ConfigureAwait(false);
                 return Ok(id);
             case PacketType.RealPath:
                 return await RealPathAsync(id, reader, cancellationToken).ConfigureAwait(false);
             case PacketType.Rename:
                 {
-                    VirtualPath source = Resolve(reader.FileName());
-                    VirtualPath destination = Resolve(reader.FileName());
+                    VirtualPath source = Resolve(FileName(reader));
+                    VirtualPath destination = Resolve(FileName(reader));
 
                     // Versions 5 and 6 add flags: overwrite (1), atomic (2) and native (4). Atomic implies overwrite.
                     uint flags = _version >= 5 && reader.Remaining > 0 ? reader.UInt32() : 0;
@@ -259,7 +259,7 @@ internal sealed partial class ServerChannel
 
     private async ValueTask<PacketWriter> OpenAsync(uint id, PacketReader reader, CancellationToken cancellationToken)
     {
-        VirtualPath path = Resolve(reader.FileName());
+        VirtualPath path = Resolve(FileName(reader));
         bool read;
         bool write;
         bool create;
@@ -411,14 +411,14 @@ internal sealed partial class ServerChannel
 
     private async ValueTask<PacketWriter> RealPathAsync(uint id, PacketReader reader, CancellationToken cancellationToken)
     {
-        VirtualPath path = Resolve(reader.FileName());
+        VirtualPath path = Resolve(FileName(reader));
         byte control = 0;
         if (_version >= 6 && reader.Remaining > 0)
         {
             control = reader.Byte();
             while (reader.Remaining > 0)
             {
-                path = _session.Resolve(path, reader.FileName());
+                path = _session.Resolve(path, FileName(reader));
             }
         }
 
@@ -445,15 +445,15 @@ internal sealed partial class ServerChannel
         {
             case Extensions.PosixRename:
                 {
-                    VirtualPath source = Resolve(reader.FileName());
-                    await _session.RenameAsync(source, Resolve(reader.FileName()), overwrite: true, cancellationToken).ConfigureAwait(false);
+                    VirtualPath source = Resolve(FileName(reader));
+                    await _session.RenameAsync(source, Resolve(FileName(reader)), overwrite: true, cancellationToken).ConfigureAwait(false);
                     return Ok(id);
                 }
 
             case Extensions.LSetStat:
                 {
                     // There are no links, so this is SETSTAT. It is a version 3 extension and keeps that layout.
-                    VirtualPath path = Resolve(reader.FileName());
+                    VirtualPath path = Resolve(FileName(reader));
                     await SetAttributesAsync(path, Attributes.Read(reader, _version), cancellationToken).ConfigureAwait(false);
                     return Ok(id);
                 }
@@ -462,7 +462,7 @@ internal sealed partial class ServerChannel
                 {
                     if (name == Extensions.StatVfs)
                     {
-                        Resolve(reader.FileName());
+                        Resolve(FileName(reader));
                     }
                     else
                     {
@@ -490,7 +490,7 @@ internal sealed partial class ServerChannel
 
             case Extensions.ExpandPath:
                 {
-                    string path = reader.FileName();
+                    string path = FileName(reader);
                     if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal))
                     {
                         path = "." + path[1..];
@@ -615,6 +615,20 @@ internal sealed partial class ServerChannel
     }
 
     private VirtualPath Resolve(string path) => _session.Resolve(VirtualPath.Root, path);
+
+    // A name that is not UTF-8 never becomes a path, so its refusal is audited here.
+    private string FileName(PacketReader reader)
+    {
+        try
+        {
+            return reader.FileName();
+        }
+        catch (PermissionDeniedException e)
+        {
+            _session.RefusePath("(not UTF-8)", e.Message);
+            throw;
+        }
+    }
 
     // Targets have no modes, so the bits show what this user may do.
     private Attributes AttributesOf(FileEntry entry)

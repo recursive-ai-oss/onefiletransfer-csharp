@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer;
+using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Clients;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Sftp;
@@ -482,8 +483,10 @@ public sealed class SftpTests
     [Fact]
     public async Task NamesThatAreNotUtf8AreRefused()
     {
-        await using RawSftp sftp = await RawSftp.StartAsync(Rooted(new Rig()));
+        Rig rig = Rooted(new Rig());
+        await using RawSftp sftp = await RawSftp.StartAsync(rig);
         Assert.Equal(StatusCode.PermissionDenied, await sftp.StatusAsync(PacketType.Stat, p => p.Bytes([0xC0, 0xAF])));
+        Assert.Contains(rig.Audit, e => e is { Action: AuditAction.ResolvePath, Outcome: AuditOutcome.Denied });
     }
 
     [Theory]

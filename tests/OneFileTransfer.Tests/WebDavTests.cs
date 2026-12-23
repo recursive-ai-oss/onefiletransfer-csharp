@@ -251,6 +251,20 @@ public sealed class WebDavTests
     }
 
     [Theory]
+    [InlineData("COPY", "/f", "/")]
+    [InlineData("MOVE", "/f", "/")]
+    [InlineData("MOVE", "/", "/g")]
+    public async Task MovingOrCopyingTheRootOrOntoItIsRefusedAndAudited(string method, string source, string destination)
+    {
+        await using var rig = new WebDavRig();
+        await rig.Status("PUT", "/f", "x");
+
+        Assert.Equal(403, await rig.Status(method, source, headers: ("Destination", destination)));
+
+        Assert.Contains(rig.Audit, e => e is { Action: AuditAction.ResolvePath, Outcome: AuditOutcome.Denied });
+    }
+
+    [Theory]
     [InlineData("<!DOCTYPE p [<!ENTITY a 'aaaaaaaaaa'>]><propfind xmlns='DAV:'><allprop/></propfind>")]
     [InlineData("<!DOCTYPE p SYSTEM 'file:///etc/hostname'><propfind xmlns='DAV:'><allprop/></propfind>")]
     [InlineData("<propfind xmlns='DAV:'>")]
