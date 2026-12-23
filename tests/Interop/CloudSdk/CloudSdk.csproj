@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Azure Blob and Google Cloud Storage SDKs for .NET (MIT, Apache-2.0), used as black boxes, to cross-check what our
+       clients write and read on the local emulators. Nothing shipped depends on them. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.Linq" />
+    <Using Include="System.Text" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/OneFileTransfer/OneFileTransfer.csproj" />
+    <PackageReference Include="Azure.Storage.Blobs" />
+    <PackageReference Include="Google.Cloud.Storage.V1" />
+  </ItemGroup>
+
+</Project>

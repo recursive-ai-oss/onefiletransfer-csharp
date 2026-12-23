@@ -13,6 +13,10 @@
     <!-- Test and fuzz projects only. -->
     <PackageVersion Include="xunit.v3" Version="4.0.2" />
     <PackageVersion Include="SharpFuzz" Version="2.2.0" />
+    <!-- Peers of the interop checks under tests/Interop, run as black boxes. -->
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.100.2" />
+    <PackageVersion Include="Azure.Storage.Blobs" Version="12.30.2" />
+    <PackageVersion Include="Google.Cloud.Storage.V1" Version="5.1.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- Benchmark project only: the libraries ours are compared with. Run, never linked into a package. -->
