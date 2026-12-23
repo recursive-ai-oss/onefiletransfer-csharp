@@ -51,7 +51,7 @@ public sealed partial class LocalFileStore
                     }
                 }
 
-                File.Move(temp, Path.Join(directory, name), overwrite: true);
+                MoveOntoOwnName(temp, Path.Join(directory, name));
             }
             finally
             {

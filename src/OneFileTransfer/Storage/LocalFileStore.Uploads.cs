@@ -161,6 +161,20 @@ public sealed partial class LocalFileStore
         }
     }
 
+    // Renames a file onto one of the store's own names, which can be worked out in advance, so another process may have put a
+    // link there. A rename replaces a link to a file, but Windows will not rename over a link to a directory: that one is
+    // removed first, by itself, and nothing behind it is touched. A real directory there is left as it is and the rename fails.
+    private static void MoveOntoOwnName(string source, string destination)
+    {
+        const FileAttributes LinkToDirectory = FileAttributes.ReparsePoint | FileAttributes.Directory;
+        if (AttributesOf(destination) is { } attributes && (attributes & LinkToDirectory) == LinkToDirectory)
+        {
+            Directory.Delete(destination, recursive: false);
+        }
+
+        File.Move(source, destination, overwrite: true);
+    }
+
     // An empty file whose time is that of the upload it stands for. The record's name can be worked out in advance, so it is
     // never opened: a new file is renamed onto it, which replaces whatever is there and follows nothing.
     private void RecordLost(string directory, string pathHash, DateTime cut)
@@ -180,7 +194,7 @@ public sealed partial class LocalFileStore
                 File.SetLastWriteTimeUtc(handle, cut);
             }
 
-            File.Move(temp, record, overwrite: true);
+            MoveOntoOwnName(temp, record);
         }
         finally
         {
@@ -448,7 +462,7 @@ public sealed partial class LocalFileStore
                     File.SetLastWriteTimeUtc(handle, DateTime.UtcNow);
                     handle.Dispose();
                     string directory = Path.GetDirectoryName(temp)!;
-                    File.Move(temp, Path.Join(directory, SuspendedName(NamesOf(path).Skip(store.DepthOf(directory)), owner, overwrite)), overwrite: true);
+                    MoveOntoOwnName(temp, Path.Join(directory, SuspendedName(NamesOf(path).Skip(store.DepthOf(directory)), owner, overwrite)));
                     _done = true;
                 }
             }, cancellationToken);

@@ -208,10 +208,19 @@ public class HostingTests
     public async Task AnUploadTheClientAbandonsIsNotCommitted(string rest)
     {
         await using Rig rig = await StartAsync();
+        // Given up only once the server has opened the upload: before that there is nothing for it to abort.
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Logs.Logged += e =>
+        {
+            if (e.Id.Name == "Upload" && e.Fields["Outcome"]!.ToString() == "Started")
+            {
+                opened.TrySetResult();
+            }
+        };
         await using (RawConnection connection = await rig.ConnectAsync())
         {
             await connection.SendAsync($"PUT /dav/partial HTTP/1.1\r\nHost: localhost\r\nAuthorization: {Rig.Basic()}\r\n{rest}");
-            await Task.Delay(500);
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(60));
         }
 
         await WaitForAsync(() => rig.Logs.Entries.Any(e => e.Id.Name == "Upload" && Equals(e.Fields["Outcome"]!.ToString(), "Aborted")

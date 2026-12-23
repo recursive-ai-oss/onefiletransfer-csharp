@@ -93,9 +93,9 @@ public sealed partial class LocalFileStore
                     // One with this name already holds this content, and may be open for assembly, which on Windows cannot be
                     // renamed over.
                     string published = Path.Join(upload, name);
-                    if (AttributesOf(published) is not { } present || (present & FileAttributes.ReparsePoint) != 0)
+                    if (AttributesOf(published) is not { } present || (present & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
                     {
-                        File.Move(temp, published, overwrite: true);
+                        MoveOntoOwnName(temp, published);
                     }
 
                     foreach (string other in Directory.EnumerateFiles(upload, name[..7] + "*", AllEntries))
@@ -295,11 +295,13 @@ public sealed partial class LocalFileStore
                 return true;
             }
 
-            foreach (FileInfo file in info.EnumerateFiles("*", AllEntries))
+            // A link at one of these names goes too, by itself. A real directory is not the store's and keeps the upload's there.
+            foreach (FileSystemInfo entry in info.EnumerateFileSystemInfos("*", AllEntries))
             {
-                if (file.Name == "n" || ReadPartName(file.Name) is not null || ReadPartNoteName(file.Name) is not null)
+                if ((entry is FileInfo || IsLink(entry))
+                    && (entry.Name == "n" || ReadPartName(entry.Name) is not null || ReadPartNoteName(entry.Name) is not null))
                 {
-                    file.Delete();
+                    entry.Delete();
                 }
             }
 
