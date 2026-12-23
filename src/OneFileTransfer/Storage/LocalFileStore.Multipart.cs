@@ -88,6 +88,7 @@ public sealed partial class LocalFileStore
                     string upload = FindMultipart(path, uploadId).Directory;
                     File.SetLastWriteTimeUtc(handle, DateTime.UtcNow);
                     handle.Dispose();
+                    RequireWalked(temp);
                     string name = PartName(partNumber, etag);
                     // One with this name already holds this content, and may be open for assembly, which on Windows cannot be
                     // renamed over.

@@ -53,7 +53,7 @@ The target offers no way to create a link, so none of this is open to a transfer
 
 - Hard links and mount points below the root look like ordinary files and directories and are served.
 - A named pipe or device file is taken for a file; opening a pipe can block the request.
-- A directory can be swapped for a link between the check of a path and its use. On Linux a file opened for reading or writing is checked against what the system says was opened, so content is not read from or uploaded to another place. On Windows and macOS the path is only walked again, which a swap undone in time evades. Deleting, renaming, creating a directory, setting a time and listing have a short window of this kind on every system.
+- A directory can be swapped for a link between the check of a path and its use. A file that is opened is checked before anything is read from it or written to it: the path is walked again on every system, and on Linux what the system says was opened is compared as well. Before an upload is renamed into place its temporary file is walked to again. On Windows and macOS the second walk is all there is, so a swap made just before the open and undone before the walk can still redirect that one open: for reading, another file's content; for writing, an empty new file can be left elsewhere, and a resumed upload could continue in another file of the temporary file's name. Between the last walk and a rename, and when deleting, renaming, creating a directory, setting a time or listing, there is a short window of this kind on every system.
 - A file planted under a reserved name is deleted by cleanup if it is shaped like one of the target's own.
 
 ### Uploads

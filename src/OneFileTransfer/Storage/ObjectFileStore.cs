@@ -26,6 +26,9 @@ public sealed record ObjectPage(IReadOnlyList<ObjectItem> Items, string? Continu
 /// </remarks>
 public abstract class ObjectFileStore : IFileStore
 {
+    // Pages in a row without a key after those already seen.
+    private const int MaxStalePages = 100;
+
     /// <summary>The object at a key, or null. Only size, time, tag, type and metadata of the result are used.</summary>
     protected abstract ValueTask<FileEntry?> HeadObjectAsync(string key, CancellationToken cancellationToken);
 
@@ -81,6 +84,7 @@ public abstract class ObjectFileStore : IFileStore
         ArgumentOutOfRangeException.ThrowIfLessThan(request.PageSize, 1, nameof(request));
         string prefix = PrefixOf(directory);
         ObjectPage page = await ListObjectsAsync(prefix, !request.Recursive, request.ContinuationToken, request.PageSize, cancellationToken).ConfigureAwait(false);
+        CheckMovesOn(request.ContinuationToken, page);
         if (page.Items.Count == 0 && page.ContinuationToken is null && request.ContinuationToken is null && !directory.IsRoot)
         {
             throw new PathNotFoundException();
@@ -217,24 +221,54 @@ public abstract class ObjectFileStore : IFileStore
         await ForEachKeyAsync(from, key => DeleteObjectAsync(key, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask ForEachKeyAsync(string prefix, Func<string, ValueTask> action, CancellationToken cancellationToken)
+    // Never copy or delete a key outside the directory, whatever the service lists.
+    private ValueTask ForEachKeyAsync(string prefix, Func<string, ValueTask> action, CancellationToken cancellationToken) =>
+        ForEachObjectAsync(
+            prefix,
+            item => item.Key.StartsWith(prefix, StringComparison.Ordinal) ? action(item.Key) : default,
+            cancellationToken);
+
+    // Every object under a prefix, page after page, for as long as the pages bring keys that come after those seen. Services
+    // list in key order, so a listing that stops doing that is going round. The run allowed leaves room for one that does not
+    // keep the order everywhere. There is no limit on the number of objects.
+    private protected async ValueTask ForEachObjectAsync(string prefix, Func<ObjectItem, ValueTask> action, CancellationToken cancellationToken)
     {
         string? token = null;
+        string? last = null;
+        int stale = 0;
         do
         {
             ObjectPage page = await ListObjectsAsync(prefix, delimited: false, token, 1000, cancellationToken).ConfigureAwait(false);
+            CheckMovesOn(token, page);
+            bool advanced = false;
             foreach (ObjectItem item in page.Items)
             {
-                // Never copy or delete a key outside the directory, whatever the service lists.
-                if (item.Key.StartsWith(prefix, StringComparison.Ordinal))
+                if (last is null || AzureBlobFileStore.Utf8Order.Compare(item.Key, last) > 0)
                 {
-                    await action(item.Key).ConfigureAwait(false);
+                    last = item.Key;
+                    advanced = true;
                 }
+
+                await action(item).ConfigureAwait(false);
+            }
+
+            stale = advanced ? 0 : stale + 1;
+            if (stale > MaxStalePages)
+            {
+                throw new RemoteStorageException("The service's listing does not end: its pages bring nothing new.");
             }
 
             token = page.ContinuationToken;
         }
         while (token is not null);
+    }
+
+    private static void CheckMovesOn(string? token, ObjectPage page)
+    {
+        if (token is not null && page.ContinuationToken == token)
+        {
+            throw new RemoteStorageException("The service's listing does not end: it repeats its continuation token.");
+        }
     }
 
     private async ValueTask<bool> HasKeysUnderAsync(VirtualPath directory, CancellationToken cancellationToken)

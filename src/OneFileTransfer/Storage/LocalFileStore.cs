@@ -50,6 +50,14 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
         MatchCasing = MatchCasing.CaseInsensitive,
     };
 
+    // For tests: what another process might do just before and just after a file is opened for writing, and a system that
+    // cannot say what a handle opened.
+    internal Action<string>? BeforeOpen { get; set; }
+
+    internal Action<string>? AfterOpen { get; set; }
+
+    internal bool CheckOpenedByWalkOnly { get; set; }
+
     private readonly Lock _lock = new();
     private readonly string _root;
     private readonly TimeSpan _suspendedLifetime;
@@ -562,7 +570,7 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
     }
 
     // Removes an upload's file once it is old enough. What it was for is recorded: its sender may still try to resume it.
-    private static bool Expire(FileSystemInfo info, TimeSpan age)
+    private bool Expire(FileSystemInfo info, TimeSpan age)
     {
         DateTime cut = info.LastWriteTimeUtc;
         if (!TryRemove(info.FullName, info, age))
@@ -588,8 +596,15 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
                 return false;
             }
 
-            // Opening without sharing fails while an upload holds the file, in this process or another.
-            File.OpenHandle(fullPath, FileMode.Open, FileAccess.Read, FileShare.None, FileOptions.DeleteOnClose).Dispose();
+            // Opening without sharing fails while an upload holds the file, in this process or another. The file is then
+            // removed by name, which removes a link put there meanwhile and not what it points at. Windows removes an open
+            // file only if the opener shares that.
+            FileShare share = OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None;
+            using (File.OpenHandle(fullPath, FileMode.Open, FileAccess.Read, share))
+            {
+                File.Delete(fullPath);
+            }
+
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -628,7 +643,7 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
     // Linux can say what a handle really opened, which a second look at the path cannot.
     private void VerifyOpened(SafeFileHandle handle, string relativePath)
     {
-        if (!OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsLinux() || CheckOpenedByWalkOnly)
         {
             return;
         }

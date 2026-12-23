@@ -77,3 +77,7 @@ Where fake-gcs-server 1.56.1 was seen to differ from the documented service:
 - In a delimited listing every later prefix is repeated on every page and does not count toward `maxResults`, so a directory can be listed more than once across pages.
 - A status request on a resumable session (`Content-Range: bytes */*`) finishes the upload, and reports one byte more than it holds.
 - Its file backend does not keep names ending in `/` (the records of empty directories), and writes the whole object again for each chunk, so large uploads slow down with their size.
+
+## Listings that do not end
+
+There is no limit on how many objects a listing may hold. One that stops moving on, by handing back the continuation token it was asked with or by sending page after page with no name beyond those already seen, fails with `RemoteStorageException`.

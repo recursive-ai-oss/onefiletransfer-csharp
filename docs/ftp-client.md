@@ -55,7 +55,7 @@ A listed name that holds a slash or a control character, or is not valid UTF-8, 
 | Local path | a temporary file beside it | deleted |
 | Stream | written to the stream | what arrived stays in the stream |
 
-A file is committed only after the server reports the transfer complete and, where the server gives a size, the number of bytes matches it. A cut connection can look like the end of a file, over TLS too, so with a server that has no `SIZE` the reply is all there is to go on.
+A file is committed only after the server reports the transfer complete and, where the server gives a size, the number of bytes matches it. A cut connection can look like the end of a file, over TLS too, so with a server that does not answer `SIZE` the reply is all there is to go on. Such a download is still delivered, and its result has `LengthNotConfirmed` set: check the length or a checksum by other means where that matters. The results of directory transfers do not say this for their files.
 
 Keeping partial downloads is a setting, and the resuming calls always do it: a local path keeps `<path>.partial`, and a target that can suspend uploads keeps a suspended upload. Resuming sends `REST`, and what it carries on is [checked first](#resuming-a-download).
 
