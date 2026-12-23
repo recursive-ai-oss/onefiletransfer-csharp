@@ -2,7 +2,7 @@
 
 These scripts exchange messages between this library and other AS2 implementations on loopback.
 
-- `openas2.sh` runs OpenAS2.
+- `openas2.sh` runs OpenAS2, and `lose_first.py`, a relay of ours that loses one answer.
 - `pyas2.sh` runs `pyas2_peer.py`, a small script of ours that uses the pyas2lib package.
 - `mendelson.sh` runs mendelson's community edition, over HTTP and HTTPS. mendelson keeps its partners in its own database, so
   the script sets them up through its window on a private display, inside a network namespace of its own. `PART` runs one

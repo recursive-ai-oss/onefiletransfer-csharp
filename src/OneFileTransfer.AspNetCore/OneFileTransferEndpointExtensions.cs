@@ -80,6 +80,11 @@ public static class OneFileTransferEndpointExtensions
         var as2 = runtime.Configuration.As2
             ?? throw new FileTransferConfigurationException(runtime.Setting("as2"), "MapAs2 needs it");
         var settings = as2.Apply(new As2ServerSettings { Host = runtime.Host, Identity = as2.Identity, Partners = as2.Partners });
+        if (as2.StateDirectory is { } state)
+        {
+            settings = settings with { Store = runtime.As2Store(state) };
+        }
+
         return MapAs2(endpoints, configure?.Invoke(settings) ?? settings, path);
     }
 

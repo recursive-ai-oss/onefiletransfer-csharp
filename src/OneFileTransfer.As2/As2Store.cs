@@ -7,8 +7,8 @@ public sealed record As2StoredReceipt(As2Headers Headers, ReadOnlyMemory<byte> B
 
 /// <summary>
 /// What AS2 has to remember between requests: the messages already received, so that one sent again is not stored twice, and
-/// the messages sent that still wait for a delayed receipt. <see cref="As2MemoryStore"/> forgets both on a restart; implement
-/// this over a database or files to keep them.
+/// the messages sent that still wait for a delayed receipt. <see cref="As2MemoryStore"/> forgets both on a restart and
+/// <see cref="As2FileStore"/> keeps both on disk; implement this over a database to share them between machines.
 /// </summary>
 /// <remarks>
 /// A server and the clients sending on its behalf must share one store, or delayed receipts find nothing to match. Message IDs
@@ -72,7 +72,7 @@ public interface IAs2Store
 }
 
 /// <summary>
-/// The default <see cref="IAs2Store"/>: in memory, holding the latest entries of each kind. A restart forgets them, so a
+/// The default <see cref="IAs2Store"/>: in memory (<see cref="As2FileStore"/> is the one that survives a restart), holding the latest entries of each kind. A restart forgets them, so a
 /// message sent again afterwards, a copy of a signed one included, is stored a second time, and a delayed receipt for a message sent before it matches nothing.
 /// </summary>
 public sealed class As2MemoryStore : IAs2Store

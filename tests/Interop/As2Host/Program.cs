@@ -40,7 +40,8 @@ As2Partner[] partners =
         ReceiptDeliveryUrls = peerReceiptUrl is null ? [] : [peerReceiptUrl],
     }),
 ];
-var store = new As2MemoryStore();
+// On disk, so that a restart of this program is a restart of a server that keeps what it received.
+using var store = new As2FileStore(Path.Combine(work, "state"));
 var uploads = new ConcurrentQueue<string>();
 var receipts = new ConcurrentDictionary<string, TaskCompletionSource<As2ReceiptEvent>>();
 var users = new StaticUserProvider(names.Select(n => new StaticUser(n, Storage.Local(Path.Combine(work, "inbox")))));
@@ -72,6 +73,11 @@ await using As2Server server = As2Server.Start(new As2ServerSettings
     },
 });
 Console.WriteLine($"serving on {server.LocalEndPoint}");
+if (Environment.GetEnvironmentVariable("AS2HOST_SERVE_ONLY") is not null)
+{
+    await server.RunAsync();
+    return 0;
+}
 
 int failures = 0;
 As2Partner to = partners[0] with { Url = peerUrl };

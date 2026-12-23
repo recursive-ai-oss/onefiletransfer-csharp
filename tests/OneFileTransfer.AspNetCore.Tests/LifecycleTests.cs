@@ -103,6 +103,7 @@ public partial class LifecycleTests
             settings["FileTransfer:as2:partners:0:signingCertificates:0"] = partnerPem;
             settings["FileTransfer:as2:partners:0:userName"] = "alice";
             settings["FileTransfer:as2:partners:0:receiptDeliveryUrls:0"] = receipts.AbsoluteUri;
+            settings["FileTransfer:as2:stateDirectory"] = "as2-state";
             Rig rig = await Rig.StartAsync(
                 app => app.MapAs2("/as2"),
                 settings,
@@ -124,6 +125,9 @@ public partial class LifecycleTests
                 });
                 As2SendResult result = await client.SendAsync(new MemoryStream("order"u8.ToArray()), "order.txt");
                 Assert.True(result.IsReceiptPending);
+
+                // A relative stateDirectory is under the content root, and the message is remembered there.
+                Assert.NotEmpty(Directory.GetFiles(Path.Combine(rig.Root, "as2-state"), "*.as2log"));
                 await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 await rig.App.StopAsync();

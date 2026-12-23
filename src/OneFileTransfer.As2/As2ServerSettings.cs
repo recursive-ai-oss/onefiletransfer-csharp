@@ -39,7 +39,8 @@ public sealed record As2ServerSettings
     public bool OverwriteExisting { get; init; }
 
     /// <summary>
-    /// Received messages and sent messages waiting for receipts. The default is in memory and forgotten on a restart.
+    /// Received messages and sent messages waiting for receipts. The default is in memory and forgotten on a restart; an
+    /// <see cref="As2FileStore"/> keeps them on disk. The server does not dispose it.
     /// </summary>
     public IAs2Store Store { get; init; } = new As2MemoryStore();
 

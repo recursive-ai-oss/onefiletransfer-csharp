@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # OpenAS2 and our server and client, both directions, on loopback: signed and encrypted messages with synchronous and
-# delayed receipts, compressed both ways round.
+# delayed receipts, compressed both ways round; then a message sent again because its answer was lost and our server restarted.
 # Usage: openas2.sh <As2Host.dll> <peers-directory> <work-directory>
 # <peers-directory> is what tools/fetch-as2-peers.sh filled. The work directory is emptied first.
-# Ports 14080 to 14082 on loopback, or set BASE_PORT.
+# Ports 14080 to 14083 on loopback, or set BASE_PORT. Needs python3.
 set -euo pipefail
 host=$(realpath "$1")
 peers=$(realpath "$2")
@@ -13,6 +13,7 @@ rm -rf "${work:?}"/*
 ours=${BASE_PORT:-14080}
 theirs=$((ours + 1))
 theirs_receipts=$((ours + 2))
+behind=$((ours + 3))
 dotnet=$(command -v dotnet)
 export JAVA_HOME="$peers/jre"
 # So that its log shows the integrity check it makes of our receipts.
@@ -33,6 +34,7 @@ storageBaseDir=$work/data
 module.AS2ReceiverModule.http.port=$theirs
 module.AS2MDNReceiverModule.http.port=$theirs_receipts
 msg_tracking.tcp_server_start=false
+module.DirectoryResenderModule.resenddelay=5
 PROPERTIES
 
 # partnership <our name for the peer> <extra attributes>
@@ -76,16 +78,23 @@ XML
 XML
 } > "$work/openas2/config/partnerships.xml"
 
+# By default OpenAS2 gives a message it sends again after a failure a new Message-ID. RFC 4130 §5.5 keeps the ID, which
+# OpenAS2 does when its ID format holds nothing that changes: here, the file's name.
+sed -i '/<partnership name="openas2-to-ofx">/a\        <attribute name="as2_message_id_format" value="\&lt;$msg.attributes.filename$@openas2.test\&gt;"/>' \
+    "$work/openas2/config/partnerships.xml"
+
 # Its console reads standard input, so it gets one that stays open and says nothing.
 mkfifo "$work/console"
 exec 3<>"$work/console"
 OPENAS2_PROPERTIES_FILE="$work/openas2.properties" setsid "$work/openas2/bin/start-openas2.sh" <&3 > "$work/openas2.log" 2>&1 3<&- &
 peer=$!
 host_pid=
+relay_pid=
 stop() {
     # The server's own process group, which the start script leads.
     kill -- -"$peer" 2>/dev/null || true
     [ -z "$host_pid" ] || kill "$host_pid" 2>/dev/null || true
+    [ -z "$relay_pid" ] || kill "$relay_pid" 2>/dev/null || true
 }
 trap stop EXIT
 
@@ -122,4 +131,55 @@ if [ "$confirmed" -lt 4 ] || grep -q 'MIC not matched' "$work/openas2.log"; then
     exit 1
 fi
 echo "ok   OpenAS2 confirmed our receipts for its messages"
-exit $status
+[ $status = 0 ] || exit $status
+
+# A lost answer, then a restart: the server is killed after it has stored the file, OpenAS2 sends the message again, and
+# the new process has to answer with the receipt the old one gave and store nothing.
+python3 "$(dirname "$0")/lose_first.py" $ours $behind "$work" > "$work/relay.log" 2>&1 &
+relay_pid=$!
+serve() {
+    AS2HOST_SERVE_ONLY=1 "$dotnet" "$host" openas2 "$work" $behind "http://127.0.0.1:$theirs" "http://127.0.0.1:$theirs_receipts" \
+        > "$work/$1.log" 2>&1 &
+    host_pid=$!
+    for _ in $(seq 100); do
+        grep -q '^serving on' "$work/$1.log" 2>/dev/null && return
+        sleep 0.2
+    done
+    echo "FAIL the server did not start"; cat "$work/$1.log"; exit 1
+}
+await_file() {
+    for _ in $(seq 900); do
+        [ -s "$1" ] && return
+        sleep 0.2
+    done
+    echo "FAIL $2"; tail -30 "$work/openas2.log"; exit 1
+}
+serve before-restart
+{ printf 'ISA*00*~\r\nGS*PO~\n'; head -c 200000 /dev/urandom; } > "$work/data/resend.edi"
+cp "$work/data/resend.edi" "$work/outgoing/resend"
+mv "$work/data/resend.edi" "$work/data/outbox/openas2/resend.edi"
+await_file "$work/id-1" "OpenAS2 sent nothing"
+kill -9 $host_pid
+wait $host_pid 2>/dev/null || true
+serve after-restart
+touch "$work/restarted"
+await_file "$work/id-2" "OpenAS2 did not send the message again"
+sleep 2
+
+if cmp -s "$work/id-1" "$work/id-2"; then echo "ok   sent again under the same Message-ID"; else echo "FAIL sent again under another Message-ID"; exit 1; fi
+if cmp -s "$work/answer-1" "$work/answer-2"; then echo "ok   answered with the original receipt"; else echo "FAIL another receipt"; exit 1; fi
+stored=$(find "$work/inbox/openas2" -name 'resend*' | wc -l)
+if [ "$stored" = 1 ] && cmp -s "$work/inbox/openas2/resend.edi" "$work/outgoing/resend"; then
+    echo "ok   stored once"
+else
+    echo "FAIL stored $stored times"; exit 1
+fi
+for _ in $(seq 50); do
+    [ "$(grep -c 'Message sent and MDN received successfully' "$work/openas2.log")" -gt "$confirmed" ] && break
+    sleep 0.2
+done
+if [ "$(grep -c 'Message sent and MDN received successfully' "$work/openas2.log")" -gt "$confirmed" ] && ! grep -q 'MIC not matched' "$work/openas2.log"; then
+    echo "ok   OpenAS2 took that receipt for the message it sent again"
+else
+    echo "FAIL OpenAS2 did not take the receipt"; exit 1
+fi

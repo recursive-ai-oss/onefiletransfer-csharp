@@ -6,3 +6,4 @@ host_key.pub
 known_hosts*
 files/
 incoming/
+as2-state/

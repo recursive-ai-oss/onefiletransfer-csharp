@@ -25,6 +25,7 @@ namespace RecursiveAI.OneFileTransfer.AspNetCore;
 internal sealed partial class FileTransferRuntime : IDisposable, IAsyncDisposable
 {
     private readonly List<As2Handler> _as2 = [];
+    private As2FileStore? _as2Store;
 
     public FileTransferRuntime(IServiceProvider services)
     {
@@ -128,6 +129,23 @@ internal sealed partial class FileTransferRuntime : IDisposable, IAsyncDisposabl
         }
     }
 
+    // One for the application, however often AS2 is mapped: the folder takes one.
+    public As2FileStore As2Store(string directory)
+    {
+        lock (_as2)
+        {
+            try
+            {
+                return _as2Store ??= new As2FileStore(directory);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                throw new FileTransferConfigurationException(
+                    Setting("as2:stateDirectory"), "it cannot be opened; it may be in use by another process");
+            }
+        }
+    }
+
     public async Task DrainAsync(CancellationToken cancellationToken)
     {
         int[] abandoned = await Task.WhenAll(TakeAs2().Select(h => h.StopAsync(cancellationToken))).ConfigureAwait(false);
@@ -142,6 +160,7 @@ internal sealed partial class FileTransferRuntime : IDisposable, IAsyncDisposabl
     public async ValueTask DisposeAsync()
     {
         await Task.WhenAll(TakeAs2().Select(static h => h.DisposeAsync().AsTask())).ConfigureAwait(false);
+        _as2Store?.Dispose();
         DisposeOptional();
     }
 

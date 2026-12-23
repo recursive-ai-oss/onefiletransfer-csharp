@@ -18,7 +18,8 @@ using RecursiveAI.OneFileTransfer.WebDav;
 namespace RecursiveAI.OneFileTransfer.AspNetCore.Configuration;
 
 /// <summary>What the <c>as2</c> object holds: who this side is, who it exchanges with, and the other settings.</summary>
-internal sealed record As2Configuration(As2Identity Identity, IReadOnlyList<As2Partner> Partners, Func<As2ServerSettings, As2ServerSettings> Apply);
+internal sealed record As2Configuration(
+    As2Identity Identity, IReadOnlyList<As2Partner> Partners, string? StateDirectory, Func<As2ServerSettings, As2ServerSettings> Apply);
 
 /// <summary>What the configuration says, read and checked in one pass at startup.</summary>
 internal sealed partial class ConfigurationReader
@@ -472,8 +473,9 @@ internal sealed partial class ConfigurationReader
         TimeSpan? timeout = settings.Time("receiptDeliveryTimeout");
         int? pending = Positive(settings, "maxPendingReceipts");
         string? spool = settings.String("spoolDirectory");
+        string? state = settings.String("stateDirectory");
         settings.Done();
-        As2 = new As2Configuration(own, partners, s => s with
+        As2 = new As2Configuration(own, partners, state is { Length: > 0 } ? FullPath(state) : null, s => s with
         {
             InboundDirectory = inbound ?? s.InboundDirectory,
             OverwriteExisting = overwrite ?? s.OverwriteExisting,
