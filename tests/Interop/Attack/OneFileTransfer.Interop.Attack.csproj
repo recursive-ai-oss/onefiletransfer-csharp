@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Attacks our own servers through real sockets: attempts to leave a user's root, and floods of connections and failed
+       logins. See README.md. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>$(LibName).Interop.Attack</AssemblyName>
+    <RootNamespace>$(LibName).Interop.Attack</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!-- SFTP is only served over SSH with OneSsh. -->
+  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
+    <DefineConstants>$(DefineConstants);SFTP_SSH</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
+    <Compile Remove="Sftp*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="System.Linq" />
+    <Using Include="System.Text" />
+    <Using Include="RecursiveAI.OneFileTransfer.Stores" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/OneFileTransfer.Ftp/OneFileTransfer.Ftp.csproj" />
+    <ProjectReference Include="../../../src/OneFileTransfer.Sftp/OneFileTransfer.Sftp.csproj" />
+    <ProjectReference Include="../../../src/OneFileTransfer.WebDav/OneFileTransfer.WebDav.csproj" />
+    <ProjectReference Include="../../../src/OneFileTransfer.S3/OneFileTransfer.S3.csproj" />
+    <ProjectReference Include="../../../src/OneFileTransfer.As2/OneFileTransfer.As2.csproj" />
+  </ItemGroup>
+
+</Project>

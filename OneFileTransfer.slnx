@@ -13,6 +13,7 @@
     <Project Path="tests/OneFileTransfer.AspNetCore.Tests/OneFileTransfer.AspNetCore.Tests.csproj" />
     <Project Path="tests/Interop/Ftp/OneFileTransfer.Interop.Ftp.csproj" />
     <Project Path="tests/Interop/As2/Mendelson/MendelsonPeer.csproj" />
+    <Project Path="tests/Interop/Attack/OneFileTransfer.Interop.Attack.csproj" />
     <Project Path="tests/Interop/As2Host/As2Host.csproj" />
     <Project Path="tests/Interop/Cloud/Cloud.csproj" />
     <Project Path="tests/Interop/CloudSdk/CloudSdk.csproj" />
