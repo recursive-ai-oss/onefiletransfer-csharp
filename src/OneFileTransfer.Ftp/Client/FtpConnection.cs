@@ -17,16 +17,22 @@ internal sealed class FtpConnection : IAsyncDisposable
 {
     private const int MaxArgumentBytes = 4096;
 
+    // How often one transfer is tried when the server refuses its data connection.
+    private const int TransferAttempts = 3;
+
     private static readonly HashSet<int> Slots = [];
 
     private readonly FtpClientSettings _settings;
-    private readonly Socket _socket;
+    private Socket _socket;
     private readonly HashSet<string> _features = new(StringComparer.OrdinalIgnoreCase);
     private Stream _control;
     private FtpReplyReader _reader;
     private IPAddress _serverAddress = IPAddress.None;
     private bool _extendedPassive = true;
     private int _sessionSlot = -1;
+
+    // Where the last CWD went, so that a connection opened again stands in the same place.
+    private string? _directory;
 
     private FtpConnection(FtpClientSettings settings, Socket socket)
     {
@@ -58,13 +64,10 @@ internal sealed class FtpConnection : IAsyncDisposable
             CheckArgument(settings.Account);
         }
 
-        int port = settings.Port != 0 ? settings.Port : settings.Security == FtpSecurity.ImplicitTls ? 990 : 21;
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-        var connection = new FtpConnection(settings, socket);
+        var connection = new FtpConnection(settings, new Socket(SocketType.Stream, ProtocolType.Tcp));
         try
         {
-            await connection.ConnectSocketAsync(socket, new DnsEndPoint(settings.Host, port), cancellationToken).ConfigureAwait(false);
-            await connection.LogInAsync(cancellationToken).ConfigureAwait(false);
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             return connection;
         }
         catch
@@ -100,7 +103,13 @@ internal sealed class FtpConnection : IAsyncDisposable
     public async Task<FtpReply> CommandAsync(string verb, string? argument, CancellationToken cancellationToken)
     {
         await SendAsync(verb, argument, cancellationToken).ConfigureAwait(false);
-        return await ReadFinalAsync(_settings.ReplyTimeout, cancellationToken).ConfigureAwait(false);
+        FtpReply reply = await ReadFinalAsync(_settings.ReplyTimeout, cancellationToken).ConfigureAwait(false);
+        if (verb == "CWD" && reply.IsCompletion)
+        {
+            _directory = argument;
+        }
+
+        return reply;
     }
 
     /// <summary>Sends a command that has to succeed.</summary>
@@ -128,7 +137,103 @@ internal sealed class FtpConnection : IAsyncDisposable
     /// Opens a data connection, sends a transfer command and hands the connection to <paramref name="body"/>. After a failure the
     /// pending reply is collected, so the control connection is either usable again or closed.
     /// </summary>
+    /// <remarks>
+    /// A server that requires the data connection to resume the TLS session refuses one that did not, with 425 or 522. The
+    /// platform does not promise resumption, so such a transfer is tried again after logging in anew, which makes a new session
+    /// to resume: RFC 959 section 4.2 and RFC 4217 section 10 give these codes to a data connection that was not accepted, so
+    /// the server has taken none of the file. A download or listing is only tried again if nothing of it arrived. An upload is
+    /// only tried again if <paramref name="replay"/>, told whether anything was written to the refused connection, makes the
+    /// source ready once more.
+    /// </remarks>
     public async Task TransferAsync(
+        string verb,
+        string? argument,
+        long offset,
+        bool upload,
+        Func<FtpDataChannel, Task> body,
+        CancellationToken cancellationToken,
+        Func<bool, ValueTask<bool>>? replay = null)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            bool received = false;
+            bool sent = false;
+            try
+            {
+                await TransferOnceAsync(
+                    verb,
+                    argument,
+                    offset,
+                    upload,
+                    async channel =>
+                    {
+                        try
+                        {
+                            await body(channel).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            received = channel.Received;
+                            sent = channel.Sent;
+                        }
+                    },
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (FileTransferException refusal) when (
+                refusal.ReplyCode is 425 or 522 && attempt < TransferAttempts && !received
+                && UsesTls && !IPAddress.TryParse(TargetHost, out _) && !cancellationToken.IsCancellationRequested)
+            {
+                if ((upload && (replay is null || !await replay(sent).ConfigureAwait(false)))
+                    || !await TryReopenAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    throw;
+                }
+            }
+        }
+    }
+
+    // Logs in again on a new control connection. False if the server does not let the client back.
+    private async Task<bool> TryReopenAsync(CancellationToken cancellationToken)
+    {
+        string? directory = _directory;
+        await DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            _socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+            _control = Stream.Null;
+            _reader = new FtpReplyReader(_control, _settings.MaxReplyBytes);
+            _features.Clear();
+            _extendedPassive = true;
+            IsClosed = false;
+            await OpenAsync(cancellationToken).ConfigureAwait(false);
+            if (directory is not null)
+            {
+                await ExpectAsync("CWD", directory, cancellationToken).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+        catch (FileTransferException)
+        {
+            Close();
+            return false;
+        }
+        catch
+        {
+            Close();
+            throw;
+        }
+    }
+
+    private async Task OpenAsync(CancellationToken cancellationToken)
+    {
+        int port = _settings.Port != 0 ? _settings.Port : _settings.Security == FtpSecurity.ImplicitTls ? 990 : 21;
+        await ConnectSocketAsync(_socket, new DnsEndPoint(_settings.Host, port), cancellationToken).ConfigureAwait(false);
+        await LogInAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task TransferOnceAsync(
         string verb,
         string? argument,
         long offset,
@@ -297,10 +402,10 @@ internal sealed class FtpConnection : IAsyncDisposable
         }
     }
 
-    // The platform keeps TLS sessions for resumption under the exact spelling of the server's name, for the whole process. A
-    // data connection has to resume a session (many servers insist), and a TLS 1.3 ticket is used once, so connections that are
-    // open at the same time would take each other's. Host names ignore letter case (RFC 4343, RFC 6066 §3), so each open
-    // connection spells the name its own way and finds only its own sessions; the first one spells it as given.
+    // The platform keeps one TLS session for each exact spelling of a server's name, for the whole process: whatever else
+    // connects to the name replaces it, and a TLS 1.3 ticket is used once. A data connection has to resume the session (many
+    // servers insist). Host names ignore letter case (RFC 4343, RFC 6066 section 3), so each open FTP connection spells the
+    // name its own way, and none as it is usually written: lower case, with capitals put in from the end.
     private string SpellHost(string host)
     {
         if (_sessionSlot < 0)
@@ -309,13 +414,25 @@ internal sealed class FtpConnection : IAsyncDisposable
         }
 
         char[] name = host.ToCharArray();
-        for (int i = 0, bits = _sessionSlot; i < name.Length && bits != 0; i++)
+        int letters = 0;
+        for (int i = 0; i < name.Length; i++)
+        {
+            if (char.IsAsciiLetter(name[i]))
+            {
+                name[i] = char.ToLowerInvariant(name[i]);
+                letters++;
+            }
+        }
+
+        // Never 0, which is the usual spelling.
+        long bits = letters == 0 ? 0 : (_sessionSlot % ((1L << Math.Min(letters, 30)) - 1)) + 1;
+        for (int i = name.Length - 1; i >= 0 && bits != 0; i--)
         {
             if (char.IsAsciiLetter(name[i]))
             {
                 if ((bits & 1) != 0)
                 {
-                    name[i] = (char)(name[i] ^ 0x20);
+                    name[i] = char.ToUpperInvariant(name[i]);
                 }
 
                 bits >>= 1;

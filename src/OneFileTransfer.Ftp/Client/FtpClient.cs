@@ -518,6 +518,7 @@ public sealed partial class FtpClient : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         long sent = 0;
+        bool sourceRead = false;
         await connection.TransferAsync(
             verb,
             remotePath,
@@ -529,6 +530,7 @@ public sealed partial class FtpClient : IAsyncDisposable
                 try
                 {
                     int read;
+                    sourceRead = true;
                     while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
                     {
                         await channel.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
@@ -546,7 +548,24 @@ public sealed partial class FtpClient : IAsyncDisposable
                     ArrayPool<byte>.Shared.Return(buffer);
                 }
             },
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            replay: async written =>
+            {
+                // Sending a part twice with APPE would store it twice; STOR says where the data goes.
+                if ((written && verb == "APPE") || (sourceRead && !source.CanRewind))
+                {
+                    return false;
+                }
+
+                if (sourceRead)
+                {
+                    await source.OpenAsync(offset, cancellationToken).ConfigureAwait(false);
+                }
+
+                sent = 0;
+                sourceRead = false;
+                return true;
+            }).ConfigureAwait(false);
 
         // A source of unknown length that ran out where the server's file ends.
         if (verb == "APPE" && sent == 0)

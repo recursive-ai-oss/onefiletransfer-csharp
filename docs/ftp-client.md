@@ -25,14 +25,15 @@ Passive mode uses `EPSV`, and `PASV` with servers that refuse it over IPv4. The 
 Many servers require each data connection to resume the TLS session of the control connection. The platform's TLS stack offers resumption only by server name, so:
 
 - **A server named by an IP address gets no resumption.** Such a server refuses the transfer with reply 522. Connect by host name, or set the certificate host name.
-- The stack keeps sessions for the whole process under the exact spelling of the name. Connections open at the same time each spell it with a different letter case, which names the same host, so that they do not use up each other's sessions. A name with too few letters for the number of connections loses this.
-- Over TLS 1.3, a transfer that fails before anything came back from the server on the data connection (any failed upload, or a download cancelled right at the start) leaves no session for the next one. The client then closes the connection rather than fail later.
+- The stack keeps one session for each exact spelling of a name, for the whole process: any other TLS connection to that name, an HTTPS request for one, replaces it. Each open FTP connection therefore spells the name with a different letter case, which names the same host, and never all in lower case: `ftp.example.com` is sent as `ftp.example.coM`. A name with too few letters for the number of connections loses this.
+- **A refused transfer is tried again.** Where a server answers 425 or 522, the client logs in again, which makes a new session, returns to the directory it was in and repeats the transfer, three tries in all. A download or listing is only repeated if nothing of it arrived. An upload is only repeated if the source can be read again from where it began (a source that was not yet read always can), and an `APPE` only if nothing of it had been written; progress is then reported again from the start of the transfer. The data connection of every try is protected as the first was.
+- Over TLS 1.3, a session ticket is used once and the next one arrives with the first thing read back, so a transfer that fails before anything came back from the server on the data connection (any failed upload, or a download cancelled right at the start) leaves no session for the next one. The client then closes the connection rather than fail later.
 
 What the platforms did with .NET 10, the client on each:
 
 | Client on | Resumes | Seen how |
 |---|---|---|
-| Linux | yes | transfers against vsftpd 3.0.5, which demands it, and against a test server that demands it |
+| Linux | yes | transfers against vsftpd 3.0.5 and FileZilla Server 1.13.2, which demand it, and against a test server that demands it |
 | Windows | yes | transfers against a test server that demands it, offering TLS 1.2 alone and with 1.3 |
 | macOS 27 | **no** | against OpenSSL 3.4.0 `s_server`, every connection was a new session (TLS 1.2; TLS 1.3 was offered and not negotiated). A server that demands resumption refuses the client's transfers; turn the requirement off on the server |
 
