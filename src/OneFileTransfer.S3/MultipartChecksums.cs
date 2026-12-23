@@ -181,7 +181,8 @@ internal sealed record PendingChecksums(
 }
 
 // Uploads in progress: what their creation request said that applies on completion, and the checksums of their parts. It lives
-// in memory and is bounded; an upload it has forgotten can still be completed, but not with a checksum of the whole object.
+// in memory and is bounded. An upload it has forgotten, and whose store kept no notes of it, can still be completed, but not with
+// a checksum of the whole object.
 internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerUser = 100_000)
 {
     private readonly Dictionary<string, Upload> _uploads = new(StringComparer.Ordinal);
@@ -196,6 +197,40 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
             upload.Algorithm = algorithm;
             upload.Type = type;
             upload.ModificationTime = modificationTime;
+            upload.Loaded = true;
+        }
+    }
+
+    public bool IsLoaded(string id)
+    {
+        lock (_uploads)
+        {
+            return _uploads.GetValueOrDefault(id)?.Loaded == true;
+        }
+    }
+
+    // Fills in what was kept with the upload. What this process has learned since stands.
+    public void Restore(string id, string user, SavedUpload? saved, IEnumerable<(int Number, PartChecksums Checksums)> parts)
+    {
+        lock (_uploads)
+        {
+            Upload upload = _uploads.GetValueOrDefault(id) ?? Add(id, user, saved?.Initiated ?? DateTimeOffset.UnixEpoch);
+            upload.Loaded = true;
+            if (saved is not null)
+            {
+                upload.Initiated = saved.Initiated;
+                upload.Algorithm ??= saved.Algorithm;
+                upload.Type ??= saved.Type;
+                upload.ModificationTime ??= saved.ModificationTime;
+            }
+
+            foreach ((int number, PartChecksums checksums) in parts)
+            {
+                if (!upload.Parts.ContainsKey(number) && TryCount(upload.User))
+                {
+                    upload.Parts[number] = checksums;
+                }
+            }
         }
     }
 
@@ -215,13 +250,10 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
             Upload upload = _uploads.GetValueOrDefault(id) ?? Add(id, user, now);
             if (!upload.Parts.ContainsKey(part.Number))
             {
-                int held = _partsOfUser.GetValueOrDefault(upload.User);
-                if (held >= maxPartsPerUser)
+                if (!TryCount(upload.User))
                 {
                     return;
                 }
-
-                _partsOfUser[upload.User] = held + 1;
             }
 
             upload.Parts[part.Number] = new PartChecksums(part.ETag, digests, now);
@@ -259,6 +291,18 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
         }
     }
 
+    private bool TryCount(string user)
+    {
+        int held = _partsOfUser.GetValueOrDefault(user);
+        if (held >= maxPartsPerUser)
+        {
+            return false;
+        }
+
+        _partsOfUser[user] = held + 1;
+        return true;
+    }
+
     // Makes room by forgetting the oldest, which is the likeliest to have been abandoned.
     private Upload Add(string id, string user, DateTimeOffset now)
     {
@@ -275,7 +319,9 @@ internal sealed class MultipartUploads(int maxUploads = 10_000, int maxPartsPerU
 
     private sealed class Upload(string user, long sequence, DateTimeOffset initiated)
     {
-        public DateTimeOffset Initiated { get; } = initiated;
+        public DateTimeOffset Initiated { get; set; } = initiated;
+
+        public bool Loaded { get; set; }
 
         public string User { get; } = user;
 

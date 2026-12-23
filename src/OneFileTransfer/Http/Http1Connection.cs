@@ -299,7 +299,8 @@ internal sealed class Http1Connection
                 }
                 catch (TransferProtocolException e)
                 {
-                    await RefuseAsync(e.ReplyCode ?? 400).ConfigureAwait(false);
+                    int status = e.ReplyCode ?? 400;
+                    await RefuseAsync(status, status == 400 ? Server.Settings.RefusalDocument?.Invoke(e.Message) : null).ConfigureAwait(false);
                     return true;
                 }
 
@@ -399,8 +400,13 @@ internal sealed class Http1Connection
         return allowed.Contains(name, StringComparer.OrdinalIgnoreCase);
     }
 
-    private ValueTask RefuseAsync(int status) => WriteAsync(System.Text.Encoding.ASCII.GetBytes(
-        $"HTTP/1.1 {status} {HttpStatus.ReasonPhrase(status)}\r\nDate: {HttpDate.Format(DateTimeOffset.UtcNow)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+    private ValueTask RefuseAsync(int status, byte[]? document = null)
+    {
+        string type = document is null ? "" : "Content-Type: application/xml\r\n";
+        byte[] head = System.Text.Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 {status} {HttpStatus.ReasonPhrase(status)}\r\nDate: {HttpDate.Format(DateTimeOffset.UtcNow)}\r\n{type}Content-Length: {document?.Length ?? 0}\r\nConnection: close\r\n\r\n");
+        return WriteAsync(document is null ? head : [.. head, .. document]);
+    }
 
     // RFC 9112 §9.6: stop sending, then read what is still arriving for a short while, so that closing does not reset the
     // connection before the peer has read the reply.

@@ -408,6 +408,18 @@ public sealed partial class S3RequestHandler
             inNamespace: false)).ConfigureAwait(false);
     }
 
+    // The error document for a request whose head the HTTP server could not read, such as one with unencoded bytes in the
+    // request line.
+    internal static byte[] Refusal(string message) => S3Xml.Write(
+        "Error",
+        writer =>
+        {
+            writer.Element("Code", "InvalidRequest");
+            writer.Element("Message", message);
+            writer.Element("RequestId", RandomNumberGenerator.GetHexString(16));
+        },
+        inNamespace: false);
+
     private void Report(Exception error)
     {
         try

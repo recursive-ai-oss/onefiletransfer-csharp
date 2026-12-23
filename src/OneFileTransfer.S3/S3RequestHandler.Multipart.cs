@@ -48,7 +48,9 @@ public sealed partial class S3RequestHandler
         var options = new UploadOptions { CreateParents = true, ContentType = contentType, Metadata = metadata };
         string id = await request.Session.CreateMultipartUploadAsync(path, options, request.Aborted).ConfigureAwait(false);
         string? time = metadata?.GetValueOrDefault("mtime") is { Length: <= MaxModificationTimeLength } kept ? kept : null;
-        _uploads.Create(id, request.Session.User.Name, algorithm, type, time, _settings.TimeProvider.GetUtcNow());
+        DateTimeOffset now = _settings.TimeProvider.GetUtcNow();
+        _uploads.Create(id, request.Session.User.Name, algorithm, type, time, now);
+        await KeepAsync(request, path, id, null, new SavedUpload(algorithm, type, time, now).Write()).ConfigureAwait(false);
         if (algorithm is not null)
         {
             request.Exchange.ResponseHeaders[Checksum.HeaderPrefix + "algorithm"] = algorithm.ToUpperInvariant();
@@ -80,6 +82,8 @@ public sealed partial class S3RequestHandler
 
         using S3RequestBody body = request.OpenBody();
 
+        await RecallAsync(request, path, id).ConfigureAwait(false);
+
         // The upload's algorithm is computed besides the one this part is checked against, which the body computes itself.
         string? own = body.ChecksumName?[Checksum.HeaderPrefix.Length..];
         string? also = _uploads.AlgorithmOf(id) ?? (own is null ? MultipartChecksums.DefaultAlgorithm : null);
@@ -105,7 +109,9 @@ public sealed partial class S3RequestHandler
                 digests[own!] = Convert.FromBase64String(value);
             }
 
-            _uploads.Record(id, request.Session.User.Name, part, digests, _settings.TimeProvider.GetUtcNow());
+            DateTimeOffset now = _settings.TimeProvider.GetUtcNow();
+            _uploads.Record(id, request.Session.User.Name, part, digests, now);
+            await KeepAsync(request, path, id, part, SavedPart.Write(digests, now)).ConfigureAwait(false);
         }
 
         request.Exchange.ResponseHeaders["ETag"] = "\"" + part.ETag.Trim('"') + "\"";
@@ -139,6 +145,7 @@ public sealed partial class S3RequestHandler
             range = new ByteRange(first, last - first + 1);
         }
 
+        await RecallAsync(request, path, id).ConfigureAwait(false);
         string? declared = _uploads.AlgorithmOf(id);
         string algorithm = declared ?? MultipartChecksums.DefaultAlgorithm;
         using var hasher = new PartHasher([algorithm]);
@@ -147,7 +154,9 @@ public sealed partial class S3RequestHandler
         Dictionary<string, byte[]> digests = hasher.Finish();
         if (hasher.Length == part.Length)
         {
-            _uploads.Record(id, request.Session.User.Name, part, digests, _settings.TimeProvider.GetUtcNow());
+            DateTimeOffset now = _settings.TimeProvider.GetUtcNow();
+            _uploads.Record(id, request.Session.User.Name, part, digests, now);
+            await KeepAsync(request, path, id, part, SavedPart.Write(digests, now)).ConfigureAwait(false);
         }
 
         await ReplyAsync(request.Exchange, S3Xml.Write("CopyPartResult", writer =>
@@ -219,6 +228,7 @@ public sealed partial class S3RequestHandler
         S3Xml.XmlNode document = await ReadDocumentAsync(request, "CompleteMultipartUpload", checksumHeaders: false).ConfigureAwait(false);
         IReadOnlyList<UploadPart> stored = await InUploadAsync(() => request.Session.ListPartsAsync(path, id, request.Aborted).AsTask())
             .ConfigureAwait(false);
+        await RecallAsync(request, path, id).ConfigureAwait(false);
         PendingChecksums known = _uploads.Find(id);
         List<UploadPart> parts = Chosen(document, stored, known);
 
@@ -289,6 +299,7 @@ public sealed partial class S3RequestHandler
             .ConfigureAwait(false);
         List<UploadPart> later = [.. stored.Where(p => p.Number > after)];
         List<UploadPart> page = [.. later.Take(most)];
+        await RecallAsync(request, path, id).ConfigureAwait(false);
         DateTimeOffset initiated = _uploads.InitiatedAt(id, request.Session.User.Name, _settings.TimeProvider.GetUtcNow());
         PendingChecksums known = _uploads.Find(id);
         await ReplyAsync(request.Exchange, S3Xml.Write("ListPartsResult", writer =>

@@ -12,6 +12,10 @@ public sealed record HttpServerSettings
     /// <summary>Supplies the limits and counts the connections.</summary>
     public required TransferHost Host { get; init; }
 
+    // An XML document to send with the refusal of a request head that cannot be read, given why; the handler never sees such a
+    // request. Without one the reply has no body.
+    internal Func<string, byte[]>? RefusalDocument { get; init; }
+
     /// <summary>Serves the requests. It is responsible for authentication: nothing here does it unasked.</summary>
     public required HttpHandler Handler { get; init; }
 

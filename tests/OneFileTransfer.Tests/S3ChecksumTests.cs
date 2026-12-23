@@ -207,4 +207,149 @@ public class S3ChecksumTests
         await RefusedAsync(rig, CompleteAsync(rig, id, listed), "InvalidPart");
         Assert.Equal(200, (await CompleteAsync(rig, id, document, ("x-amz-checksum-crc32", right), ("x-amz-mp-object-size", "9"))).Status);
     }
+
+    [Theory]
+    [InlineData("crc32")]
+    [InlineData("crc32c")]
+    [InlineData("crc64nvme")]
+    [InlineData("sha1")]
+    [InlineData("sha256")]
+    public async Task ListPartsReportsEachPartsChecksum(string algorithm)
+    {
+        await using S3Rig rig = await RigAsync();
+        string id = await CreateAsync(rig, ("x-amz-checksum-algorithm", algorithm.ToUpperInvariant()));
+
+        // The parts arrive without a checksum of their own; the upload's algorithm is what gets them one.
+        await UploadAsync(rig, id, null);
+
+        S3Reply listed = await rig.SendAsync("alice", "GET", "/bkt/big?uploadId=" + id);
+        AssertListed(listed, algorithm);
+    }
+
+    private static void AssertListed(S3Reply listed, string algorithm)
+    {
+        Assert.Equal(200, listed.Status);
+        string element = "Checksum" + algorithm.ToUpperInvariant();
+        Assert.Contains($"<ChecksumAlgorithm>{algorithm.ToUpperInvariant()}</ChecksumAlgorithm>", listed.Text, StringComparison.Ordinal);
+        foreach (byte[] piece in Pieces)
+        {
+            Assert.Contains($"<{element}>{Base64(algorithm, piece)}</{element}>", listed.Text, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("sha256", "COMPOSITE")]
+    [InlineData("crc32c", "FULL_OBJECT")]
+    [InlineData("crc64nvme", "FULL_OBJECT")]
+    public async Task OnLocalDiskAWholeObjectChecksumIsStillVerifiedAfterARestart(string algorithm, string type)
+    {
+        using var disk = new LocalBuckets();
+        string id;
+        string first;
+        await using (S3Rig before = disk.Rig())
+        {
+            id = await CreateAsync(before, ("x-amz-checksum-algorithm", algorithm.ToUpperInvariant()), ("x-amz-checksum-type", type));
+            first = await PartAsync(before, id, 1, Pieces[0]);
+        }
+
+        // Parts sent to the new server, without a checksum of their own, get the upload's algorithm.
+        await using S3Rig after = disk.Rig();
+        string second = await PartAsync(after, id, 2, Pieces[1]);
+        string third = await PartAsync(after, id, 3, Pieces[2]);
+
+        await using S3Rig last = disk.Rig();
+        AssertListed(await last.SendAsync("alice", "GET", "/bkt/big?uploadId=" + id), algorithm);
+        string document = $"<CompleteMultipartUpload>{first}{second}{third}</CompleteMultipartUpload>";
+        S3Reply wrong = await CompleteAsync(last, id, document, ("x-amz-checksum-" + algorithm, Whole(algorithm, type, [Pieces[1], Pieces[0], Pieces[2]])));
+        Assert.Equal((400, "BadDigest"), (wrong.Status, wrong.Code));
+
+        S3Reply done = await CompleteAsync(last, id, document, ("x-amz-checksum-" + algorithm, Whole(algorithm, type, Pieces)));
+
+        Assert.Equal(200, done.Status);
+        Assert.Equal("123456789", File.ReadAllText(Path.Combine(disk.Bucket, "big")));
+        Assert.Equal(["big"], Directory.EnumerateFileSystemEntries(disk.Bucket).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task APartSentAgainAfterARestartReplacesWhatWasKeptAboutIt()
+    {
+        using var disk = new LocalBuckets();
+        string id;
+        await using (S3Rig before = disk.Rig())
+        {
+            id = await CreateAsync(before, ("x-amz-checksum-algorithm", "CRC32"), ("x-amz-checksum-type", "FULL_OBJECT"));
+            await PartAsync(before, id, 1, "old!"u8.ToArray());
+        }
+
+        await using S3Rig after = disk.Rig();
+        string part = await PartAsync(after, id, 1, Pieces[0]);
+        await using S3Rig last = disk.Rig();
+        string document = $"<CompleteMultipartUpload>{part}</CompleteMultipartUpload>";
+        S3Reply stale = await CompleteAsync(last, id, document, ("x-amz-checksum-crc32", Base64("crc32", "old!"u8.ToArray())));
+        S3Reply done = await CompleteAsync(last, id, document, ("x-amz-checksum-crc32", Base64("crc32", Pieces[0])));
+
+        Assert.Equal("BadDigest", stale.Code);
+        Assert.Equal(200, done.Status);
+        Assert.Equal(["big"], Directory.EnumerateFileSystemEntries(disk.Bucket).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task WhatCannotBeReadOfTheKeptChecksumsIsNotTrusted()
+    {
+        using var disk = new LocalBuckets();
+        string id;
+        string part;
+        await using (S3Rig before = disk.Rig())
+        {
+            id = await CreateAsync(before, ("x-amz-checksum-algorithm", "CRC32"), ("x-amz-checksum-type", "FULL_OBJECT"));
+            part = await PartAsync(before, id, 1, Pieces[0]);
+        }
+
+        string upload = Assert.Single(Directory.EnumerateDirectories(disk.Bucket));
+        string note = Assert.Single(Directory.EnumerateFiles(upload, "n00001-*"));
+        File.WriteAllText(note, "1\ncrc32 AA==");
+
+        await using S3Rig after = disk.Rig();
+        string document = $"<CompleteMultipartUpload>{part}</CompleteMultipartUpload>";
+        S3Reply refused = await CompleteAsync(after, id, document, ("x-amz-checksum-crc32", Base64("crc32", Pieces[0])));
+        S3Reply aborted = await after.SendAsync("alice", "DELETE", "/bkt/big?uploadId=" + id);
+
+        Assert.Equal((400, "InvalidRequest"), (refused.Status, refused.Code));
+        Assert.Equal(204, aborted.Status);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(disk.Bucket));
+    }
+
+    private static async Task<string> PartAsync(S3Rig rig, string id, int number, byte[] content)
+    {
+        S3Reply part = await rig.SendAsync("alice", "PUT", $"/bkt/big?partNumber={number}&uploadId={id}", content);
+        Assert.Equal(200, part.Status);
+        return $"<Part><PartNumber>{number}</PartNumber><ETag>{part.Headers["ETag"]}</ETag></Part>";
+    }
+
+    [Theory]
+    [InlineData("/bkt/caf\u00e9")]
+    [InlineData("/bkt?prefix=caf\u00e9")]
+    public async Task UnencodedBytesInTheRequestLineGetAnErrorDocument(string target)
+    {
+        await using S3Rig rig = await RigAsync();
+
+        S3Reply reply = await rig.RawAsync($"GET {target} HTTP/1.1\r\nHost: {rig.Authority}\r\n", [], declareLength: false);
+
+        Assert.Equal((400, "InvalidRequest"), (reply.Status, reply.Code));
+        Assert.Equal("application/xml", reply.Headers["Content-Type"]);
+    }
+
+    // A directory with one user's bucket, served by any number of servers in turn.
+    private sealed class LocalBuckets : IDisposable
+    {
+        private readonly string _root = Directory.CreateTempSubdirectory("oft-s3-").FullName;
+
+        public LocalBuckets() => Directory.CreateDirectory(Bucket);
+
+        public string Bucket => Path.Combine(_root, "alice", "bkt");
+
+        public S3Rig Rig() => new(storage: _ => RecursiveAI.OneFileTransfer.Storage.Local(_root));
+
+        public void Dispose() => Directory.Delete(_root, recursive: true);
+    }
 }

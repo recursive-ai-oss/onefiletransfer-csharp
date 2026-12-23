@@ -295,9 +295,9 @@ public sealed partial class LocalFileStore
                 return true;
             }
 
-            foreach (FileInfo file in info.EnumerateFiles("p*", AllEntries))
+            foreach (FileInfo file in info.EnumerateFiles("*", AllEntries))
             {
-                if (ReadPartName(file.Name) is not null)
+                if (file.Name == "n" || ReadPartName(file.Name) is not null || ReadPartNoteName(file.Name) is not null)
                 {
                     file.Delete();
                 }

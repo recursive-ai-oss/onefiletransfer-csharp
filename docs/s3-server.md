@@ -108,11 +108,19 @@ Each part's checksum is verified as the part arrives. A checksum of the whole ob
   of the algorithm named at creation and of the one a part was sent with, or CRC64NVME when there was neither. A completion
   with an algorithm that was not computed for every part is `InvalidRequest`: a checksum is never accepted unverified.
   Amazon S3 is laxer for an upload that named no algorithm.
-- Those checksums are held in memory, for up to 100,000 parts per user and 10,000 uploads. After a restart, or beyond those
-  limits, an upload can still be completed without a checksum of the whole object; to give one, upload the parts again.
+- On the local disk target, what an upload was created with and each part's checksums are kept with the pending upload, so a
+  checksum of the whole object can be given after a restart, and ListParts still reports the parts' checksums.
+- The memory, S3, Azure Blob and GCS targets forget a pending upload itself on a restart. A custom store that keeps parts
+  across a restart has no way to keep their checksums: such an upload can be completed, but not with a checksum of the whole
+  object, since the parts are not read again. To give one, upload the parts again.
+- In memory, checksums are held for up to 100,000 parts per user and 10,000 uploads. Beyond those limits, targets other than
+  local disk behave as the custom store above.
 - `x-amz-mp-object-size`, when given, has to be the sum of the parts (`InvalidRequest`). A part checksum listed in the
   completion document has to match the part (`InvalidPart`), where it is known.
-- The result repeats a verified checksum and its type. It is not stored with the object, so later reads do not report it.
+- The result repeats a verified checksum and its type.
+
+No checksum is stored with an object, whether it was uploaded whole or in parts: GetObject and HeadObject return none, with
+or without `x-amz-checksum-mode: ENABLED`, and CopyObject returns none.
 
 ## Keys and paths
 
@@ -160,8 +168,8 @@ Parts go to the storage target's multipart support and count against the quota u
 the local disk target copies the parts into the file, which takes time in proportion to its size; a client needs a read
 timeout that allows for it. Unfinished uploads are listed by ListMultipartUploads when this process has seen them, with `Delimiter` grouping and paging
 by `key-marker` and `upload-id-marker`. The initiator and owner are the user, and the storage class is `STANDARD`.
-`Initiated` and each part's `LastModified` are remembered by the server that took the requests; one that did not reports
-the time it first listed the upload. ListParts returns a part's checksum for the algorithm named when the upload was created.
+`Initiated` and each part's `LastModified` are remembered by the server that took the requests, and on local disk kept with
+the upload; otherwise a server reports the time it first listed the upload. ListParts returns a part's checksum for the algorithm named when the upload was created.
 
 ## Limits
 
@@ -171,6 +179,9 @@ uploads, listing page size, request header size and login back-off. In addition,
 XML is read without DTDs or external references. Objects stream in both directions without being held in memory.
 
 ## Errors
+
+A request head the HTTP server cannot read, such as one with unencoded non-ASCII bytes in the request line, gets 400 with
+`InvalidRequest`. Behind ASP.NET Core, Kestrel refuses such a request itself, with no error document.
 
 Refusals carry the S3 error code. Permission and hook refusals are `AccessDenied`, a full quota is `QuotaExceeded`, a file over
 the size limit `EntityTooLarge`, and a failure of the storage target `ServiceUnavailable`.
