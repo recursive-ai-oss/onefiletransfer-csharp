@@ -469,7 +469,7 @@ public sealed class TransferHost
         session.CutOffWhenEnded();
         if (!connection.IsRequestScoped)
         {
-            Audit(connection, AuditAction.Login, AuditOutcome.Succeeded, user.Name);
+            Audit(connection, AuditAction.Login, AuditOutcome.Succeeded, user.Name, detail: connection.Negotiated);
             await NotifyAsync(Events.OnLogin, new LoginEvent(user, connection)).ConfigureAwait(false);
         }
 

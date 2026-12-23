@@ -271,6 +271,17 @@ public sealed class SftpSshTests
     }
 
     [Fact]
+    public async Task ALoginIsAuditedWithWhatWasNegotiated()
+    {
+        await using var rig = new SshRig();
+        await using SftpClient client = await rig.ConnectAsync();
+
+        AuditEvent login = Assert.Single(rig.Audit, a => a is { Action: AuditAction.Login, Outcome: AuditOutcome.Succeeded });
+        SshTransportInfo agreed = rig.SshAudit.OfType<SshKeyExchangeAudit>().First().Transport;
+        Assert.StartsWith($"{agreed.Algorithms.KeyExchange} {agreed.Algorithms.HostKey} {agreed.Algorithms.CipherClientToServer}", login.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task UnknownKeyIsAuditedAndBacksOff()
     {
         await using var rig = new SshRig(new TransferLimits { MaxLoginFailuresPerAddress = 2, LoginBackoff = TimeSpan.FromMinutes(1) });

@@ -120,6 +120,9 @@ public sealed class TransferConnection
     /// </summary>
     public bool IsRequestScoped { get; init; }
 
+    // What the transport agreed, for the audit record of a login; null where the protocol does not say.
+    internal string? Negotiated { get; set; }
+
     // Drops what carries the sessions opened for this, where the core knows how.
     internal Action? Drop { get; init; }
 }
