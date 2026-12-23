@@ -29,7 +29,7 @@ public sealed class LocalWriteWalkTests : IDisposable
     private void SwapDirectoryForALink()
     {
         Directory.Move(Path.Join(_root, "d"), Path.Join(_base, "aside"));
-        Directory.CreateSymbolicLink(Path.Join(_root, "d"), _outside);
+        LocalFileStoreTests.DirectoryLink(Path.Join(_root, "d"), _outside);
     }
 
     private void SwapBack()
@@ -38,14 +38,13 @@ public sealed class LocalWriteWalkTests : IDisposable
         Directory.Move(Path.Join(_base, "aside"), Path.Join(_root, "d"));
     }
 
-    private static void NeedsLinks() => Assert.SkipWhen(OperatingSystem.IsWindows(), "needs a symbolic link");
+    private static void NeedsLinks() => Assert.SkipWhen(OperatingSystem.IsWindows(), "needs a symbolic link to a file");
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task NothingIsWrittenThroughADirectorySwappedBeforeTheOpen(bool undone)
     {
-        NeedsLinks();
         _store.BeforeOpen = _ => SwapDirectoryForALink();
         if (undone)
         {
@@ -104,14 +103,14 @@ public sealed class LocalWriteWalkTests : IDisposable
     [InlineData("directory")]
     public async Task ALinkAtARecordsNameIsReplacedByTheRecord(string target)
     {
-        NeedsLinks();
+        Assert.SkipWhen(OperatingSystem.IsWindows() && target != "directory", "needs a symbolic link to a file");
         await _store.RecordLostUploadAsync(P("/f"));
         string record = Assert.Single(Directory.GetFiles(_root));
         File.Delete(record);
         string other = Path.Join(_outside, "other");
         if (target == "directory")
         {
-            Directory.CreateSymbolicLink(record, _outside);
+            LocalFileStoreTests.DirectoryLink(record, _outside);
         }
         else
         {

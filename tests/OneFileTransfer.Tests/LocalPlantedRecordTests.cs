@@ -7,6 +7,8 @@ public sealed class LocalPlantedRecordTests : IDisposable
 {
     private readonly string _base = Path.Join(Path.GetTempPath(), "oft-planted-" + Guid.NewGuid().ToString("N"));
 
+    public LocalPlantedRecordTests() => Directory.CreateDirectory(_base);
+
     public void Dispose() => Directory.Delete(_base, recursive: true);
 
     // The name of the record of a cut upload follows from the file's name, so another process that can write below the root

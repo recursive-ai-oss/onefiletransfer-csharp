@@ -738,7 +738,7 @@ public sealed partial class LocalFileStoreTests : IDisposable
     }
 
     // A symbolic link, or on Windows a junction, which needs no privilege.
-    private static void DirectoryLink(string link, string target)
+    internal static void DirectoryLink(string link, string target)
     {
         if (!OperatingSystem.IsWindows())
         {
