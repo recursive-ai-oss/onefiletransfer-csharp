@@ -18,7 +18,9 @@ var acme = As2Partner.FromPemFile("Acme", "acme.pem");
 // Plain HTTP is usual for AS2, since each message is itself signed and encrypted. Pass tls: for HTTPS.
 await using var server = As2Server.Listen(4080, us, [acme], Storage.Local("files"),
     onUpload: (user, path, stream) => Console.WriteLine($"{user.Name} sent {path}, {stream.Length} bytes"),
-    address: IPAddress.Loopback);
+    address: IPAddress.Loopback,
+    // Remembers what was received across restarts, so that a message sent again is not stored twice.
+    stateDirectory: "as2-state");
 
 Console.WriteLine($"AS2 on {server.LocalEndPoint}. Ctrl+C stops.");
 await server.RunAsync();

@@ -13,7 +13,8 @@ public sealed record As2ClientSettings
 
     /// <summary>
     /// Where messages waiting for a receipt are kept. When delayed receipts are asked for, give the server that takes them the
-    /// same store. The default is in memory and forgotten on a restart.
+    /// same store. The default is in memory and forgotten on a restart; an <see cref="As2FileStore"/> keeps them on disk.
+    /// The client does not dispose it.
     /// </summary>
     public IAs2Store Store { get; init; } = new As2MemoryStore();
 

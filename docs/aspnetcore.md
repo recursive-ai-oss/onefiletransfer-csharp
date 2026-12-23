@@ -39,7 +39,7 @@ repeat values. Relative file and directory names start at the content root. Dura
 | `webDav` | `realm`, `allowBasicOverPlaintext`, `credentialCacheLifetime`, `allowInfiniteDepth`, `maxLockTimeout`, `maxLocksPerUser`, `maxLocks`, `maxPropertyBytesPerUser`, `maxPropertyBytes` |
 | `ftp` | `address`, `port`, `certificate`, `implicitTls`, `allowPlaintextLogin`, `allowClearDataConnections`, `allowAnonymous`, `allowActiveMode`, `passivePorts` (`50000-50100`), `publicAddress`, `dataConnectionTimeout`. Its presence starts the server |
 | `sftp` | `address`, `port` (22), `hostKeys` (a list of `{ "path", "passphrase" }`), `idleTimeout`, `maxVersion`, `maxDataBytes`, `maxOpenHandles`, `maxPendingRequests`, `reorderWindowBytes`, `maxReorderBytes`, `resumeInterruptedUploads` ([sftp](sftp.md)). Its presence starts the server. Needs a build with SFTP |
-| `as2` | `identity` (`name`, `certificates`, `mailAddress`), `partners`, `inboundDirectory`, `overwriteExisting`, `receiptDeliveryAttempts`, `receiptRetryDelay`, `receiptDeliveryTimeout`, `maxPendingReceipts`, `spoolDirectory` |
+| `as2` | `identity` (`name`, `certificates`, `mailAddress`), `partners`, `inboundDirectory`, `overwriteExisting`, `receiptDeliveryAttempts`, `receiptRetryDelay`, `receiptDeliveryTimeout`, `maxPendingReceipts`, `spoolDirectory`, `stateDirectory` |
 
 A permissions list written `[]` gives no permissions. `null` or `{}` in its place is refused, so that a mistake cannot
 give a user everything.
@@ -75,7 +75,10 @@ a function that changes the settings read from configuration:
 app.MapAs2("/as2", settings => settings with { Store = myDurableStore, OnReceipt = Received });
 ```
 
-The default AS2 store keeps receipts and message ids in memory.
+The default AS2 store keeps receipts and message ids in memory, so a restart forgets them. Set `as2:stateDirectory`
+(relative to the content root) to keep them on disk ([as2](as2.md#messages-received-twice-and-what-is-remembered)). One
+process uses the folder at a time: where a new process starts before the old one has stopped, as in an overlapping
+recycle or a rolling deployment on one machine, the new one is refused at start-up.
 
 ## Mapping and paths
 

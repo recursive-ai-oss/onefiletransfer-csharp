@@ -188,7 +188,31 @@ Sending a file again on purpose works: signing it again gives a new signing time
 
 Refused messages are not remembered, so a corrected or retried one is processed.
 
-Received receipts and sent messages still waiting for theirs are kept in an `IAs2Store`. The default, `As2MemoryStore`, is in memory and holds the latest 10,000 of each: after a restart, or once a record has been pushed out, a repeated message, signed or not, is stored again, and a delayed receipt for an earlier message matches nothing. Implement `IAs2Store` over a database or files to keep them; the Message-ID and the signature digests of a message are written in one call and expire together. A server and the clients sending for it must share the store. A crash between committing a file and recording its message has the same effect as a restart. A store that fails on lookup refuses the message with 503.
+Received receipts, signature digests and sent messages still waiting for their receipts are kept in an `IAs2Store`. A server and the clients sending for it must share it. A store that fails on lookup refuses the message with 503.
+
+- **In memory** (`As2MemoryStore`), the default: nothing to set up. It holds the latest 10,000 of each, and **a restart forgets them**: a message sent again, signed or not, is stored again, and a delayed receipt for an earlier message matches nothing.
+- **On disk** (`As2FileStore`): give `Listen` a folder, or set the store in the settings. Use it for anything that matters.
+
+```csharp
+As2Server.Listen(4080, us, [acme], Storage.Local("files"), onUpload: handle, stateDirectory: "as2-state");
+
+// Or, to share it with the clients that send, in the same process:
+using var store = new As2FileStore("as2-state");
+```
+
+In ASP.NET Core set `as2:stateDirectory`. Implement `IAs2Store` over a database to share the records between machines.
+
+### The store on disk
+
+- **Kept for** 90 days, and at most 100,000 received messages and 10,000 sent ones (`maxReceived`, `maxSent`, `maxAge`); the oldest go first. A message sent again after that is new.
+- **One process, one instance** uses a folder. A second is refused when it opens it, so a new server process must wait until the old one has stopped. A client in another process cannot share a server's folder. Use a local disk: the lock does not hold on every network file system.
+- **A killed process** loses nothing that was recorded. A record it was writing is dropped at the next start. A damaged record is skipped (`DamagedBytes` counts what was), and never stops the store from opening.
+- **A power failure** can lose the records being written at that moment. On a file system that does not keep a new file's name until its folder is flushed, which .NET cannot ask for, it can also lose the records in the newest file, up to about 8 MiB.
+- **Between storing a file and recording its message** there is a moment in which a killed process or a failed write leaves the file stored and the message unknown. Sent again, it is stored a second time.
+- **Files** are readable by their owner only and are named by number. Names and IDs from partners are kept only as SHA-256 digests in the records of received messages; a sent message's ID and partner name, and our receipts, are kept as they are. Keep the folder out of any storage that users or partners can reach.
+- **Size:** 100,000 signed receipts took about 400 MB; opening them took under 2 seconds and about 40 MB of memory once open (indicative, Linux x64). Each record is flushed to disk before the message is answered, so the disk sets the rate.
+
+A delayed receipt is taken off the waiting list before `OnReceipt` is called, so that it counts once. A process killed between the two has received the receipt and not told the application.
 
 ## Interoperability
 
@@ -201,6 +225,7 @@ Checked by running the products, on loopback, with `tests/Interop/As2/openas2.sh
 
 Observed:
 
+- OpenAS2 4.16.0, when a send fails (no answer, or 503), sends the message again under a **new** Message-ID and signs it again. That is a new message to any AS2 receiver, so a file whose receipt was lost is stored a second time, under another name. Its `as2_message_id_format` setting keeps the ID when it names only things that do not change, such as `$msg.attributes.filename$`; it is then answered with the original receipt, also after our server restarted, and takes it. Such an ID must still be unique for each message.
 - OpenAS2 4.16.0 opens RSA-OAEP. It does not open AES-GCM (AuthEnvelopedData): it stores the encrypted bytes and answers `processed`. Only the integrity check in the receipt reveals it, and it fails as it should. Use a CBC cipher with it.
 - pyas2lib 1.4.4 cannot open RSA-OAEP and reports `decryption-failed`, which is why PKCS #1 v1.5 is the default.
 - pyas2lib 1.4.4 turns a bare CR or LF in a payload into CRLF while building a message, and then finds that the receipt's integrity check does not match its own. Binary content from it arrives changed.

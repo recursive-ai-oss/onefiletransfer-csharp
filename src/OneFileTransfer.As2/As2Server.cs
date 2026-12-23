@@ -14,6 +14,9 @@ public sealed class As2Server : IAsyncDisposable
     private readonly HttpServer _http;
     private readonly As2Handler _handler;
 
+    // The store made for stateDirectory, which is the server's to close.
+    private As2FileStore? _store;
+
     private As2Server(HttpServer http, As2Handler handler)
     {
         _http = http;
@@ -42,7 +45,11 @@ public sealed class As2Server : IAsyncDisposable
     /// written to standard error.</param>
     /// <param name="tls">The server's certificate for HTTPS; plain HTTP when null.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
+    /// <param name="stateDirectory">A folder of the server's own where it remembers, across restarts, the messages it has received
+    /// and the receipts it gave (<see cref="As2FileStore"/>). When null, they are kept in memory and a restart forgets them,
+    /// so that a message sent again afterwards is stored a second time.</param>
     /// <exception cref="SocketException">The port cannot be listened on.</exception>
+    /// <exception cref="IOException">The state directory is in use by another server, or cannot be read or written.</exception>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -52,10 +59,11 @@ public sealed class As2Server : IAsyncDisposable
         TlsSettings? tls = null,
         IPAddress? address = null,
         Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
-        Action<Exception>? onError = null) =>
-        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError);
+        Action<Exception>? onError = null,
+        string? stateDirectory = null) =>
+        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError, stateDirectory);
 
-    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, Storage, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception})"/>
+    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, Storage, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception}, string)"/>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -65,10 +73,11 @@ public sealed class As2Server : IAsyncDisposable
         TlsSettings? tls = null,
         IPAddress? address = null,
         Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
-        Action<Exception>? onError = null) =>
-        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError);
+        Action<Exception>? onError = null,
+        string? stateDirectory = null) =>
+        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError, stateDirectory);
 
-    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, Storage, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception})"/>
+    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, Storage, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception}, string)"/>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -78,13 +87,15 @@ public sealed class As2Server : IAsyncDisposable
         TlsSettings? tls = null,
         IPAddress? address = null,
         Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
-        Action<Exception>? onError = null) =>
-        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError);
+        Action<Exception>? onError = null,
+        string? stateDirectory = null) =>
+        Listen(port, identity, partners, new PartnerFolders(storage, partners), onUpload, tls, address, preCommit, onError, stateDirectory);
 
     /// <summary>
     /// Starts a server that takes signed and encrypted messages from the partners given, as their profiles say, at any
     /// path. Each partner's files go to the user the authenticator gives for a <see cref="PartnerCredential"/>, which
-    /// configured users answer under the partner's name. Messages already received are remembered in memory only.
+    /// configured users answer under the partner's name. Messages already received are remembered in memory, or on disk with
+    /// <paramref name="stateDirectory"/>.
     /// </summary>
     /// <param name="port">The port; 0 picks a free one.</param>
     /// <param name="identity">Our name and keys.</param>
@@ -102,7 +113,11 @@ public sealed class As2Server : IAsyncDisposable
     /// written to standard error.</param>
     /// <param name="tls">The server's certificate for HTTPS; plain HTTP when null.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
+    /// <param name="stateDirectory">A folder of the server's own where it remembers, across restarts, the messages it has received
+    /// and the receipts it gave (<see cref="As2FileStore"/>). When null, they are kept in memory and a restart forgets them,
+    /// so that a message sent again afterwards is stored a second time.</param>
     /// <exception cref="SocketException">The port cannot be listened on.</exception>
+    /// <exception cref="IOException">The state directory is in use by another server, or cannot be read or written.</exception>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -112,10 +127,11 @@ public sealed class As2Server : IAsyncDisposable
         TlsSettings? tls = null,
         IPAddress? address = null,
         Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
-        Action<Exception>? onError = null) =>
-        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address);
+        Action<Exception>? onError = null,
+        string? stateDirectory = null) =>
+        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address, stateDirectory);
 
-    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception})"/>
+    /// <inheritdoc cref="Listen(int, As2Identity, IReadOnlyList{As2Partner}, IUserAuthenticator, Func{User, VirtualPath, Stream, Task}, TlsSettings, IPAddress, Func{User, VirtualPath, Stream, Task{bool}}, Action{Exception}, string)"/>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -125,8 +141,9 @@ public sealed class As2Server : IAsyncDisposable
         TlsSettings? tls = null,
         IPAddress? address = null,
         Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
-        Action<Exception>? onError = null) =>
-        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address);
+        Action<Exception>? onError = null,
+        string? stateDirectory = null) =>
+        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address, stateDirectory);
 
     /// <summary>
     /// The same server, told of each upload as an <see cref="UploadEvent"/>, which carries the file's details and the connection.
@@ -143,6 +160,9 @@ public sealed class As2Server : IAsyncDisposable
     /// written to standard error.</param>
     /// <param name="tls">The server's certificate for HTTPS; plain HTTP when null.</param>
     /// <param name="address">The address to listen on; all addresses when null.</param>
+    /// <param name="stateDirectory">A folder of the server's own where it remembers, across restarts, the messages it has received
+    /// and the receipts it gave (<see cref="As2FileStore"/>). When null, they are kept in memory and a restart forgets them,
+    /// so that a message sent again afterwards is stored a second time.</param>
     public static As2Server Listen(
         int port,
         As2Identity identity,
@@ -152,12 +172,21 @@ public sealed class As2Server : IAsyncDisposable
         TlsSettings? tls = null,
         IPAddress? address = null,
         Func<User, VirtualPath, Stream, Task<bool>>? preCommit = null,
-        Action<Exception>? onError = null) =>
-        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address);
+        Action<Exception>? onError = null,
+        string? stateDirectory = null) =>
+        StartWith(port, identity, partners, auth, HandlerEvents.Create(onUpload, preCommit, onError), tls, address, stateDirectory);
 
     private static As2Server StartWith(
-        int port, As2Identity identity, IReadOnlyList<As2Partner> partners, IUserAuthenticator auth, TransferEvents events, TlsSettings? tls, IPAddress? address) =>
-        Start(new As2ServerSettings
+        int port,
+        As2Identity identity,
+        IReadOnlyList<As2Partner> partners,
+        IUserAuthenticator auth,
+        TransferEvents events,
+        TlsSettings? tls,
+        IPAddress? address,
+        string? stateDirectory)
+    {
+        var settings = new As2ServerSettings
         {
             Host = new TransferHost(new TransferHostSettings { Authenticator = auth, Events = events }),
             Identity = identity,
@@ -165,7 +194,25 @@ public sealed class As2Server : IAsyncDisposable
             EndPoint = new IPEndPoint(address ?? (Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any), port),
             Tls = tls,
             OnError = events.OnHandlerError ?? ErrorReport.ToStandardError,
-        });
+        };
+        if (stateDirectory is null)
+        {
+            return Start(settings);
+        }
+
+        var store = new As2FileStore(stateDirectory);
+        try
+        {
+            As2Server server = Start(settings with { Store = store });
+            server._store = store;
+            return server;
+        }
+        catch
+        {
+            store.Dispose();
+            throw;
+        }
+    }
 
     /// <summary>Starts a server.</summary>
     /// <exception cref="ArgumentException">There is no endpoint, or the settings contradict each other.</exception>
@@ -199,6 +246,7 @@ public sealed class As2Server : IAsyncDisposable
     {
         await _http.StopAsync(cancellationToken).ConfigureAwait(false);
         await _handler.StopAsync(cancellationToken).ConfigureAwait(false);
+        _store?.Dispose();
     }
     /// <summary>
     /// Serves until Ctrl+C or SIGTERM, until <paramref name="cancellationToken"/> is cancelled, or until the server is stopped
@@ -214,6 +262,7 @@ public sealed class As2Server : IAsyncDisposable
     {
         await _http.DisposeAsync().ConfigureAwait(false);
         await _handler.DisposeAsync().ConfigureAwait(false);
+        _store?.Dispose();
     }
 
     // Only the partners, each as a user of the storage. Made at the start, so that a name no directory can have fails there.
