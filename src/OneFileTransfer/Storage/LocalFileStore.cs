@@ -439,6 +439,22 @@ public sealed partial class LocalFileStore : IResumableFileStore, IMultipartFile
             }
         }
 
+        // Windows narrows the read to the name asked for, as its own matching sees it: the answer costs about the same however
+        // many entries there are (as observed). What it returns may be spelled differently, so it is still compared exactly.
+        // Names holding wildcard characters were refused before this.
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (string entry in Directory.EnumerateFileSystemEntries(directory, name, AllEntries))
+            {
+                if (Path.GetFileName(entry.AsSpan()).SequenceEqual(name))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         var matches = new FileSystemEnumerable<bool>(directory, static (ref FileSystemEntry _) => true, AllEntries)
         {
             ShouldIncludePredicate = (ref FileSystemEntry entry) => entry.FileName.SequenceEqual(name),
