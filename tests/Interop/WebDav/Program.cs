@@ -349,16 +349,15 @@ async Task RefusalsAsync()
     Check($"curl MOVE to /%2e%2e/ refused: {move.Out.Trim()}; audit {denied?.Action} {denied?.Outcome}", move.Out.Contains("status=403", StringComparison.Ordinal) && denied is not null);
 
     before = audit.Count;
-    var upload = await Rclone("reader", "copyto", source, "dav:denied.bin");
-    string? reply = upload.Out.Split('\n').FirstOrDefault(line => line.Contains("403", StringComparison.Ordinal))?.Trim();
+    var upload = await Curl("reader", log, "-w", "status=%{http_code}", "-T", source, root + "/denied.bin");
     AuditEvent? refused = null;
     lock (audit)
     {
         refused = audit.Skip(before).FirstOrDefault(e => e.Outcome == AuditOutcome.Denied && e.UserName == "reader");
     }
 
-    Check($"rclone upload by a read-only user refused (exit {upload.Code}): {reply}; audit {refused?.Action} {refused?.Outcome} {refused?.Path}",
-        upload.Code != 0 && reply is not null && refused is not null && await GoneAsync("reader", "/denied.bin"));
+    Check($"curl upload by a read-only user refused (exit {upload.Code}): status=403; audit {refused?.Action} {refused?.Outcome} {refused?.Path}",
+        upload.Out.Contains("status=403", StringComparison.Ordinal) && refused is not null && await GoneAsync("reader", "/denied.bin"));
 }
 
 // A depth-1 listing of 50,000 files, one large upload and download, and a user's property budget filled.
