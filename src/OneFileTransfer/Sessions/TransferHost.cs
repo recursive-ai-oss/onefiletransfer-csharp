@@ -148,13 +148,16 @@ public sealed class TransferHost
 
     /// <summary>Authenticates a peer and opens its session.</summary>
     /// <exception cref="AuthenticationFailedException">Refused, or backing off (<see cref="AuthenticationFailedException.RetryAfter"/>).</exception>
-    /// <exception cref="LimitExceededException">The user has too many sessions.</exception>
+    /// <exception cref="LimitExceededException">
+    /// The user has too many sessions; or, with <see cref="FileTransferException.ErrorCode"/> <c>ServerBusy</c>, the address had
+    /// <see cref="TransferLimits.MaxConcurrentLoginsPerAddress"/> logins in progress and no place came free within
+    /// <see cref="TransferLimits.LoginTimeout"/>, which counts as no failure.
+    /// </exception>
     public async ValueTask<TransferSession> LoginAsync(Credential credential, TransferConnection connection, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(credential);
         ArgumentNullException.ThrowIfNull(connection);
-        long mark = EndMark;
-        (User? user, LoginThrottle.Attempt attempt) = await FindUserAsync(credential, connection, cancellationToken).ConfigureAwait(false);
+        (User? user, LoginThrottle.Attempt attempt, long mark) = await FindUserAsync(credential, connection, cancellationToken).ConfigureAwait(false);
         if (user is null)
         {
             throw Refuse(attempt, connection, credential.UserName);
@@ -194,15 +197,27 @@ public sealed class TransferHost
 
     /// <summary>
     /// Whether a public key would be accepted, for SSH clients that ask before signing. It opens nothing, and returns false
-    /// while the peer is backing off.
+    /// while the peer is backing off. It waits for a place among the logins in progress as <see cref="LoginAsync"/> does, and
+    /// returns false if none comes free.
     /// </summary>
     public async ValueTask<bool> CanLoginAsync(PublicKeyCredential credential, TransferConnection connection, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(credential);
         ArgumentNullException.ThrowIfNull(connection);
-        if (credential.UserName!.Length > Limits.MaxUserNameLength
-            || _throttle.TryBegin(connection.RemoteEndPoint, credential.UserName, out _) is not { } attempt)
+        if (credential.UserName!.Length > Limits.MaxUserNameLength)
         {
+            return false;
+        }
+
+        LoginThrottle.Admission admission = await AdmitAsync(
+            connection, credential.UserName, LoginThrottle.Claim.AddressAndName, cancellationToken).ConfigureAwait(false);
+        if (admission.Attempt is not { } attempt)
+        {
+            if (admission is { RetryAfter.Ticks: 0, Gone: false })
+            {
+                _ = Busy(connection, credential.UserName);
+            }
+
             return false;
         }
 
@@ -228,12 +243,13 @@ public sealed class TransferHost
     /// failure.
     /// </summary>
     /// <exception cref="AuthenticationFailedException">The key is unknown, or the peer is backing off.</exception>
+    /// <exception cref="LimitExceededException">No place among the logins in progress came free in time, as for <see cref="LoginAsync"/>.</exception>
     public async ValueTask<AccessKeyLogin> BeginAccessKeyLoginAsync(string accessKeyId, TransferConnection connection, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(accessKeyId);
         ArgumentNullException.ThrowIfNull(connection);
+        LoginThrottle.Attempt attempt = await BeginAttemptAsync(connection, accessKeyId, cancellationToken).ConfigureAwait(false);
         long mark = EndMark;
-        LoginThrottle.Attempt attempt = BeginAttempt(connection, accessKeyId);
         AccessKey? key = null;
         try
         {
@@ -256,7 +272,8 @@ public sealed class TransferHost
 
     /// <summary>
     /// Refuses a peer that is backing off after failed logins, for a protocol that has to look at a whole request before it can
-    /// log anyone in. Also for a login answered from a cache.
+    /// log anyone in. Also for a login answered from a cache. Unlike the login methods it does not wait: it also refuses a peer
+    /// that has as many attempts in progress as it may.
     /// </summary>
     /// <param name="connection">The peer.</param>
     /// <param name="userName">The name it claims, or an empty string when that is not yet known.</param>
@@ -270,6 +287,53 @@ public sealed class TransferHost
     }
 
     // For a protocol whose peers are judged only after the fact: refuses one that is serving a wait, and nobody else.
+    // ThrowIfBackingOff for a login answered from a cache: it waits while there is no room, as a login would, taking none.
+    internal async ValueTask WaitUntilMayLoginAsync(TransferConnection connection, string userName, CancellationToken cancellationToken)
+    {
+        LoginThrottle.Admission admission = await AdmitAsync(
+            connection, userName, LoginThrottle.Claim.Nothing, cancellationToken).ConfigureAwait(false);
+        if (admission.Attempt is null)
+        {
+            throw admission.RetryAfter > TimeSpan.Zero
+                ? BackingOff(connection, userName, admission.RetryAfter)
+                : Busy(connection, userName, admission.Gone);
+        }
+    }
+
+    // What is left of the time to log in, less a little for the answer to get out before the server gives the peer up.
+    internal TimeSpan LoginPatience(TransferConnection connection)
+    {
+        TimeSpan whole = Limits.LoginTimeout;
+        if (whole == Timeout.InfiniteTimeSpan || connection.Arrived is not { } arrived)
+        {
+            return whole;
+        }
+
+        TimeSpan margin = TimeSpan.FromTicks(Math.Min(whole.Ticks / 10, TimeSpan.TicksPerSecond * 2));
+        TimeSpan left = whole - margin - Time.GetElapsedTime(arrived);
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+    }
+
+    private ValueTask<LoginThrottle.Admission> AdmitAsync(
+        TransferConnection connection, string? userName, LoginThrottle.Claim claim, CancellationToken cancellationToken) =>
+        _throttle.AdmitAsync(
+            connection.RemoteEndPoint, userName, claim, LoginPatience(connection), connection.IsGone, cancellationToken);
+
+    // No place came free: not a failed login, and nothing counts against anyone. A peer that has gone is not recorded.
+    internal LimitExceededException Busy(TransferConnection connection, string? userName, bool gone = false)
+    {
+        if (!gone)
+        {
+            Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "server busy: no place among the logins in progress");
+        }
+
+        return new LimitExceededException("The server is busy; try again later.") { ErrorCode = BusyErrorCode };
+    }
+
+    internal const string BusyErrorCode = "ServerBusy";
+
+    internal int LoginsWaiting => _throttle.Waiting;
+
     internal void ThrowIfBlocked(TransferConnection connection, string userName)
     {
         if (_throttle.IsBlocked(connection.RemoteEndPoint, userName, out TimeSpan retryAfter))
@@ -283,9 +347,19 @@ public sealed class TransferHost
     internal async ValueTask<LoginThrottle.Attempt?> WaitForAttemptAsync(
         TransferConnection connection, string userName, CancellationToken cancellationToken)
     {
-        (LoginThrottle.Attempt? attempt, TimeSpan retryAfter) = await _throttle
-            .WaitAsync(connection.RemoteEndPoint, userName, Limits.LoginTimeout, cancellationToken).ConfigureAwait(false);
-        return attempt is null && retryAfter > TimeSpan.Zero ? throw BackingOff(connection, userName, retryAfter) : attempt;
+        LoginThrottle.Admission admission = await AdmitAsync(
+            connection, userName, LoginThrottle.Claim.Address, cancellationToken).ConfigureAwait(false);
+        if (admission.Attempt is null)
+        {
+            if (admission.RetryAfter > TimeSpan.Zero)
+            {
+                throw BackingOff(connection, userName, admission.RetryAfter);
+            }
+
+            _ = Busy(connection, userName, admission.Gone);
+        }
+
+        return admission.Attempt;
     }
 
     internal void RefuseAttempt(LoginThrottle.Attempt attempt, TransferConnection connection, string userName, string? detail)
@@ -294,7 +368,7 @@ public sealed class TransferHost
         Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: detail);
     }
 
-    private AuthenticationFailedException BackingOff(TransferConnection connection, string userName, TimeSpan retryAfter)
+    private AuthenticationFailedException BackingOff(TransferConnection connection, string? userName, TimeSpan retryAfter)
     {
         Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "backing off");
         return new AuthenticationFailedException("Too many failed logins; try again later.") { RetryAfter = retryAfter };
@@ -628,11 +702,13 @@ public sealed class TransferHost
     }
 
     // Asks the authenticator under the throttle. A null user is a refusal that the caller records; the caller ends the attempt.
-    internal async ValueTask<(User? User, LoginThrottle.Attempt Attempt)> FindUserAsync(
+    // mark: EndMark from after the wait for a place, before the user is looked up.
+    internal async ValueTask<(User? User, LoginThrottle.Attempt Attempt, long Mark)> FindUserAsync(
         Credential credential, TransferConnection connection, CancellationToken cancellationToken)
     {
-        LoginThrottle.Attempt attempt = BeginAttempt(connection, credential.UserName);
-        return (await AskAuthenticatorAsync(attempt, credential, connection, cancellationToken).ConfigureAwait(false), attempt);
+        LoginThrottle.Attempt attempt = await BeginAttemptAsync(connection, credential.UserName, cancellationToken).ConfigureAwait(false);
+        long mark = EndMark;
+        return (await AskAuthenticatorAsync(attempt, credential, connection, cancellationToken).ConfigureAwait(false), attempt, mark);
     }
 
     // Null when the provider refuses. A provider that fails gives the ticket back.
@@ -660,7 +736,8 @@ public sealed class TransferHost
         Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: detail);
     }
 
-    private LoginThrottle.Attempt BeginAttempt(TransferConnection connection, string? userName)
+    private async ValueTask<LoginThrottle.Attempt> BeginAttemptAsync(
+        TransferConnection connection, string? userName, CancellationToken cancellationToken)
     {
         if (userName?.Length > Limits.MaxUserNameLength)
         {
@@ -671,13 +748,11 @@ public sealed class TransferHost
             throw new AuthenticationFailedException();
         }
 
-        if (_throttle.TryBegin(connection.RemoteEndPoint, userName, out TimeSpan retryAfter) is { } attempt)
-        {
-            return attempt;
-        }
-
-        Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: "backing off");
-        throw new AuthenticationFailedException("Too many failed logins; try again later.") { RetryAfter = retryAfter };
+        LoginThrottle.Admission admission = await AdmitAsync(
+            connection, userName, LoginThrottle.Claim.AddressAndName, cancellationToken).ConfigureAwait(false);
+        return admission.Attempt ?? throw (admission.RetryAfter > TimeSpan.Zero
+            ? BackingOff(connection, userName, admission.RetryAfter)
+            : (FileTransferException)Busy(connection, userName, admission.Gone));
     }
 
     private Exception ProviderFailed(LoginThrottle.Attempt attempt, TransferConnection connection, string? userName, Exception error)

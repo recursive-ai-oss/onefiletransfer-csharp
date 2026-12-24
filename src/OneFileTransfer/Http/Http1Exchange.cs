@@ -34,6 +34,8 @@ internal sealed class Http1Exchange : HttpExchange, IDisposable
         RequestHeaders.IsReadOnly = true;
     }
 
+    internal override bool IsGone() => _connection.IsGone;
+
     public override string Method => _head.Method;
 
     public override HttpRequestTarget Target => _head.Target;

@@ -28,7 +28,7 @@ public static class HttpStatus
             FailureKind.Permission or FailureKind.Rejected => 403,
             FailureKind.NotFound => 404,
             FailureKind.Conflict => 409,
-            FailureKind.Limit => 413,
+            FailureKind.Limit => failure.ErrorCode == Sessions.TransferHost.BusyErrorCode ? 503 : 413,
             FailureKind.Protocol => 400,
             FailureKind.NotSupported => 501,
             FailureKind.RemoteStorage => 502,

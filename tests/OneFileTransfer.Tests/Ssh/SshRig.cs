@@ -144,6 +144,20 @@ internal sealed class SshRig : IAsyncDisposable
         return (connection, socket);
     }
 
+    /// <summary>A password login over a connection the test holds, to whatever server is at the other end.</summary>
+    public async Task LogInAsync(Stream transport, CancellationToken cancellationToken) =>
+        await (await SshConnection.ConnectAsync(
+            transport,
+            new SshClientSettings
+            {
+                Host = "127.0.0.1",
+                Port = Port,
+                UserName = "alice",
+                Credentials = [SshCredential.Password(Password)],
+                HostKeyVerifier = SshHostKeyVerifiers.PublicKey(SshPublicKey.FromPublicKeyInfo(HostKey.PublicKey)),
+            },
+            cancellationToken)).DisposeAsync();
+
     public static async Task EventuallyAsync(Func<bool> condition, string what)
     {
         var clock = Stopwatch.StartNew();

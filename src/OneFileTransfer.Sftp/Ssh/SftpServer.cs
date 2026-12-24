@@ -328,6 +328,7 @@ public sealed class SftpServer : IAsyncDisposable
         _current.Value = connection;
         try
         {
+            connection.Socket = socket;
             using var transport = new NetworkStream(socket, ownsSocket: true);
             // Returns once the connection's channels have ended and every session opened for it is closed.
             await SshServer.ServeAsync(transport, _ssh, connection.RemoteEndPoint, connection.Closing).ConfigureAwait(false);
@@ -347,7 +348,13 @@ public sealed class SftpServer : IAsyncDisposable
     private IDisposable? Admit(SshConnectionInfo info)
     {
         Connection connection = _current.Value!;
-        var peer = new TransferConnection(Subsystem, connection.RemoteEndPoint, isEncrypted: true) { ConnectionId = info.ConnectionId };
+        Socket socket = connection.Socket!;
+        var peer = new TransferConnection(Subsystem, connection.RemoteEndPoint, isEncrypted: true)
+        {
+            ConnectionId = info.ConnectionId,
+            IsGone = () => SocketAbort.IsClosedByPeer(socket),
+            Arrived = Host.Time.GetTimestamp(),
+        };
         connection.Peer = peer;
         connection.Exchange = Host.BeginLoginExchange(peer);
         try
@@ -418,6 +425,8 @@ public sealed class SftpServer : IAsyncDisposable
         }
 
         public IPEndPoint? RemoteEndPoint { get; }
+
+        public Socket? Socket { get; set; }
 
         // Set when the connection is admitted, before anyone can try to log in.
         public LoginExchange? Exchange { get; set; }

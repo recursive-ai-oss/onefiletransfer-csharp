@@ -18,6 +18,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- A login from an address that already has as many in progress as it may (16 by default) waits for a place instead of being refused as a failed login; if none comes free in time, the client is told that the server is busy (S3 `SlowDown`, HTTP 503, FTP 421).
 - `authorized_keys`: a key on a line that is refused, for an option that cannot be honoured for instance, no longer signs in through another line of the file without that restriction.
 - AS2: a message whose signature has verified is no longer refused as a failed login because other messages from the same address were still being checked.
 - `authorized_keys`: a line ends at LF only, as in sshd. A carriage return used to end a line too, so text after one, in a comment for instance, was read as a key of its own, without the options of the real line.

@@ -125,6 +125,12 @@ public sealed class TransferConnection
 
     // Drops what carries the sessions opened for this, where the core knows how.
     internal Action? Drop { get; init; }
+
+    // Whether the peer has gone, where the server can tell without reading from it: a wait to log in ends then.
+    internal Func<bool>? IsGone { get; init; }
+
+    // When the time to log in began, as a timestamp of the host's clock, where it began before the login itself.
+    internal long? Arrived { get; set; }
 }
 
 /// <summary>Comparison for secrets, for use in authentication callbacks.</summary>

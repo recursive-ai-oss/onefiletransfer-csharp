@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -7,7 +8,9 @@ namespace RecursiveAI.OneFileTransfer.Sessions;
 
 /// <summary>
 /// Back-off after failed logins, per address and per user name. Attempts in progress count, so opening many connections at once
-/// does not get more guesses than trying one after another once failures have started.
+/// does not get more guesses than trying one after another once failures have started. An attempt that finds no room, and no
+/// back-off, can wait for a place; waiters are served in the order they came, and a failure that starts a back-off turns
+/// them away.
 /// </summary>
 internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
 {
@@ -15,6 +18,23 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
 
     private readonly Lock _lock = new();
     private readonly Dictionary<string, State> _states = new(StringComparer.Ordinal);
+
+    // In the order they came. None of them could be let in now: whatever ends an attempt lets in all that then can.
+    private readonly LinkedList<Waiter> _waiting = [];
+
+    // How long a wait goes between two looks at whether the peer is still there.
+    private static readonly TimeSpan GoneCheckInterval = TimeSpan.FromMilliseconds(500);
+
+    internal int Waiting
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _waiting.Count;
+            }
+        }
+    }
 
     internal int Count
     {
@@ -88,9 +108,9 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
     }
 
     /// <summary>
-    /// A ticket like <see cref="TryBegin"/>'s, waiting for the address to have room for one instead of refusing. Only the
-    /// address's attempts are counted while it is in progress, so that nobody waits because of what another address does; a
-    /// failure still counts against the name, through <see cref="Attempt.Fail(string)"/>.
+    /// A ticket like <see cref="TryBegin"/>'s, waiting for room for one instead of refusing. Only the address's attempts are
+    /// counted while it is in progress, so that nobody waits because of what another address does; a failure still counts
+    /// against the name, through <see cref="Attempt.Fail(string)"/>.
     /// </summary>
     /// <returns>
     /// The ticket; or null and the time to wait when the address or the name is backing off; or null and no time when no room
@@ -99,45 +119,133 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
     public async ValueTask<(Attempt? Attempt, TimeSpan RetryAfter)> WaitAsync(
         IPEndPoint? remote, string userName, TimeSpan patience, CancellationToken cancellationToken)
     {
-        long started = time.GetTimestamp();
-        while (true)
+        Admission admission = await AdmitAsync(remote, userName, Claim.Address, patience, null, cancellationToken).ConfigureAwait(false);
+        return (admission.Attempt, admission.RetryAfter);
+    }
+
+    /// <summary>
+    /// Lets an attempt in, waiting while the address or the name has no room for it. One that is backing off is refused at once.
+    /// </summary>
+    /// <param name="remote">The peer.</param>
+    /// <param name="userName">The name it claims, or null when the credential has none.</param>
+    /// <param name="claim">What the ticket counts against while it is held.</param>
+    /// <param name="patience">How long to wait at most.</param>
+    /// <param name="isGone">Asked now and then during a wait; true ends it.</param>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    public async ValueTask<Admission> AdmitAsync(
+        IPEndPoint? remote, string? userName, Claim claim, TimeSpan patience, Func<bool>? isGone, CancellationToken cancellationToken)
+    {
+        var waiter = new Waiter(remote is null ? null : "a:" + AddressKey(remote.Address), userName is null ? null : UserKey(userName), claim);
+        LinkedListNode<Waiter> node;
+        lock (_lock)
         {
-            Task freed;
-            lock (_lock)
+            if (TryAdmit(waiter, out Admission now))
             {
-                if (IsBlocked(remote, userName, out TimeSpan retryAfter))
-                {
-                    return (null, retryAfter);
-                }
-
-                if (remote is null)
-                {
-                    return (new Attempt(this, null, null), default);
-                }
-
-                State address = Get("a:" + AddressKey(remote.Address), time.GetUtcNow());
-                if (MayTry(address, limits.MaxLoginFailuresPerAddress, limits.MaxConcurrentLoginsPerAddress, time.GetUtcNow(), out _))
-                {
-                    address.InFlight++;
-                    return (new Attempt(this, address, null), default);
-                }
-
-                freed = (address.Freed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                return now;
             }
 
-            TimeSpan left = patience - time.GetElapsedTime(started);
-            if (left <= TimeSpan.Zero)
+            // Bounded however the requests arrive: a server that hosts us may not limit connections as our own do.
+            if (patience <= TimeSpan.Zero || _waiting.Count >= limits.MaxConnections
+                || _waiting.Count(other => other.AddressKey == waiter.AddressKey) >= limits.MaxConnectionsPerAddress)
             {
                 return default;
             }
 
-            try
+            node = _waiting.AddLast(waiter);
+        }
+
+        long started = time.GetTimestamp();
+        bool gone = false;
+        while (!waiter.Task.IsCompleted && !cancellationToken.IsCancellationRequested)
+        {
+            TimeSpan left = patience == Timeout.InfiniteTimeSpan ? GoneCheckInterval : patience - time.GetElapsedTime(started);
+            if (left <= TimeSpan.Zero || (gone = isGone?.Invoke() == true))
             {
-                await freed.WaitAsync(left, cancellationToken).ConfigureAwait(false);
+                break;
             }
-            catch (TimeoutException)
+
+            TimeSpan slice = isGone is not null && left > GoneCheckInterval ? GoneCheckInterval : left;
+            using var woken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            await Task.WhenAny(waiter.Task, Task.Delay(slice, woken.Token)).ConfigureAwait(false);
+            await woken.CancelAsync().ConfigureAwait(false);
+        }
+
+        lock (_lock)
+        {
+            if (!waiter.Task.IsCompleted)
             {
-                return default;
+                _waiting.Remove(node);
+                cancellationToken.ThrowIfCancellationRequested();
+                return new Admission(null, default, gone);
+            }
+        }
+
+        Admission admission = await waiter.Task.ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            admission.Attempt?.Release();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return admission;
+    }
+
+    // False when there is neither room nor a back-off to report. Called under the lock.
+    private bool TryAdmit(Waiter waiter, out Admission admission)
+    {
+        DateTimeOffset now = time.GetUtcNow();
+        State? address = waiter.AddressKey is null ? null : Find(waiter.AddressKey, now);
+        State? user = waiter.UserKey is null ? null : Find(waiter.UserKey, now);
+        DateTimeOffset until = address?.BlockedUntil ?? default;
+        if (user is not null && user.BlockedUntil > until)
+        {
+            until = user.BlockedUntil;
+        }
+
+        if (until > now)
+        {
+            admission = new Admission(null, until - now, false);
+            return true;
+        }
+
+        admission = default;
+        if (address is not null && !MayTry(address, limits.MaxLoginFailuresPerAddress, limits.MaxConcurrentLoginsPerAddress, now, out _))
+        {
+            return false;
+        }
+
+        // A ticket for the address alone does not wait for the name's places.
+        if (waiter.Claim != Claim.Address && user is not null && !MayTry(user, limits.MaxLoginFailuresPerUser, int.MaxValue, now, out _))
+        {
+            return false;
+        }
+
+        address = waiter.Claim == Claim.Nothing || waiter.AddressKey is null ? null : Get(waiter.AddressKey, now);
+        user = waiter.Claim == Claim.AddressAndName && waiter.UserKey is not null ? Get(waiter.UserKey, now) : null;
+        if (address is not null)
+        {
+            address.InFlight++;
+        }
+
+        if (user is not null)
+        {
+            user.InFlight++;
+        }
+
+        admission = new Admission(new Attempt(this, address, user), default, false);
+        return true;
+    }
+
+    // Lets in, in their order, the waiters for whom there is now room, and turns away those now backing off. Under the lock.
+    private void Admit()
+    {
+        for (LinkedListNode<Waiter>? node = _waiting.First, next; node is not null; node = next)
+        {
+            next = node.Next;
+            if (TryAdmit(node.Value, out Admission admission))
+            {
+                _waiting.Remove(node);
+                node.Value.SetResult(admission);
             }
         }
     }
@@ -279,8 +387,6 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         }
 
         state.InFlight--;
-        state.Freed?.TrySetResult();
-        state.Freed = null;
         if (failed)
         {
             DateTimeOffset now = time.GetUtcNow();
@@ -309,9 +415,35 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         public DateTimeOffset BlockedUntil { get; set; }
 
         public DateTimeOffset LastFailure { get; set; }
+    }
 
-        /// <summary>Completed when an attempt ends, for those waiting for room.</summary>
-        public TaskCompletionSource? Freed { get; set; }
+    /// <summary>What a ticket counts against while it is held.</summary>
+    internal enum Claim
+    {
+        /// <summary>The address; the name is only looked at for a back-off.</summary>
+        Address,
+
+        /// <summary>The address and the name.</summary>
+        AddressAndName,
+
+        /// <summary>Nothing: the wait is only until there would be room.</summary>
+        Nothing,
+    }
+
+    /// <summary>
+    /// The outcome of a wait: a ticket; or the time left of a back-off; or neither, when no room was made in time or the peer
+    /// went away.
+    /// </summary>
+    internal readonly record struct Admission(Attempt? Attempt, TimeSpan RetryAfter, bool Gone);
+
+    private sealed class Waiter(string? addressKey, string? userKey, Claim claim)
+        : TaskCompletionSource<Admission>(TaskCreationOptions.RunContinuationsAsynchronously)
+    {
+        public string? AddressKey => addressKey;
+
+        public string? UserKey => userKey;
+
+        public Claim Claim => claim;
     }
 
     /// <summary>
@@ -354,6 +486,7 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
                 _ended = true;
                 owner.End(address, failed, owner.Limits.MaxLoginFailuresPerAddress, owner.Limits.MaxLoginBackoff);
                 owner.End(user, failed, owner.Limits.MaxLoginFailuresPerUser, owner.Limits.MaxUserLoginBackoff);
+                owner.Admit();
             }
         }
     }

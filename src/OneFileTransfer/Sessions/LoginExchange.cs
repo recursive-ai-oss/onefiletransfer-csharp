@@ -37,7 +37,7 @@ public sealed class LoginExchange : IDisposable
         ArgumentNullException.ThrowIfNull(credential);
         try
         {
-            (User? user, LoginThrottle.Attempt attempt) = await _host.FindUserAsync(credential, _connection, cancellationToken).ConfigureAwait(false);
+            (User? user, LoginThrottle.Attempt attempt, _) = await _host.FindUserAsync(credential, _connection, cancellationToken).ConfigureAwait(false);
             attempt.Release();
             if (user is null)
             {
@@ -61,8 +61,7 @@ public sealed class LoginExchange : IDisposable
     public async ValueTask<TransferSession> LoginAsync(Credential credential, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(credential);
-        long mark = _host.EndMark;
-        (User? user, LoginThrottle.Attempt attempt) = await _host.FindUserAsync(credential, _connection, cancellationToken).ConfigureAwait(false);
+        (User? user, LoginThrottle.Attempt attempt, long mark) = await _host.FindUserAsync(credential, _connection, cancellationToken).ConfigureAwait(false);
         if (user is null)
         {
             if (credential is not PublicKeyCredential)

@@ -604,7 +604,7 @@ public sealed class As2TransportTests
 
         Assert.Equal(503, status);
         Assert.Equal("5", headers["Retry-After"]);
-        Assert.DoesNotContain(bob.Audit, a => a.Outcome == AuditOutcome.Denied);
+        Assert.StartsWith("server busy", Assert.Single(bob.Audit, a => a.Outcome == AuditOutcome.Denied).Detail, StringComparison.Ordinal);
         Assert.Equal(200, (await As2Raw.PostAsync(bob.Url, message)).Status);
         Assert.Single(bob.Uploads);
     }

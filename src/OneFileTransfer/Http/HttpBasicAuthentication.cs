@@ -104,9 +104,11 @@ public sealed class HttpBasicAuthentication
             return null;
         }
 
+        TransferConnection connection = exchange.CreateTransferConnection(protocol);
+        connection.Arrived = _host.Time.GetTimestamp();
         try
         {
-            return await LoginAsync(userName, password, exchange.CreateTransferConnection(protocol), cancellationToken).ConfigureAwait(false);
+            return await LoginAsync(userName, password, connection, cancellationToken).ConfigureAwait(false);
         }
         catch (AuthenticationFailedException e) when (e.RetryAfter is { } wait)
         {
@@ -181,7 +183,7 @@ public sealed class HttpBasicAuthentication
         }
 
         byte[] digest = Digest(userName, password, connection);
-        if (await TryCachedAsync(digest, userName, connection).ConfigureAwait(false) is { } cached)
+        if (await TryCachedAsync(digest, userName, connection, cancellationToken).ConfigureAwait(false) is { } cached)
         {
             return cached;
         }
@@ -200,10 +202,14 @@ public sealed class HttpBasicAuthentication
 
         try
         {
-            await gate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!await gate.Semaphore.WaitAsync(_host.LoginPatience(connection), cancellationToken).ConfigureAwait(false))
+            {
+                throw _host.Busy(connection, userName);
+            }
+
             try
             {
-                if (await TryCachedAsync(digest, userName, connection).ConfigureAwait(false) is { } waited)
+                if (await TryCachedAsync(digest, userName, connection, cancellationToken).ConfigureAwait(false) is { } waited)
                 {
                     return waited;
                 }
@@ -234,8 +240,21 @@ public sealed class HttpBasicAuthentication
         }
     }
 
-    private async ValueTask<TransferSession?> TryCachedAsync(byte[] digest, string userName, TransferConnection connection)
+    private async ValueTask<TransferSession?> TryCachedAsync(
+        byte[] digest, string userName, TransferConnection connection, CancellationToken cancellationToken)
     {
+        lock (_lock)
+        {
+            if (!_accepted.ContainsKey(digest))
+            {
+                return null;
+            }
+        }
+
+        // Otherwise a blocked peer could test guesses against what is remembered.
+        await _host.WaitUntilMayLoginAsync(connection, userName, cancellationToken).ConfigureAwait(false);
+
+        // Looked up after the wait, during which it may have expired or been forgotten.
         User user;
         long mark;
         lock (_lock)
@@ -255,8 +274,6 @@ public sealed class HttpBasicAuthentication
             mark = entry.Mark;
         }
 
-        // Otherwise a blocked peer could test guesses against what is remembered.
-        _host.ThrowIfBackingOff(connection, userName);
         return await _host.OpenSessionAsync(user, connection, mark).ConfigureAwait(false);
     }
 

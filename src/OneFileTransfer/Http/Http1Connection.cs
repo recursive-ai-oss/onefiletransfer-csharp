@@ -145,6 +145,8 @@ internal sealed class Http1Connection
     public bool EndsAtClose { get; set; }
 
     /// <summary>Drops the connection, so that a response cut short cannot pass for a whole one.</summary>
+    public bool IsGone => SocketAbort.IsClosedByPeer(_socket);
+
     public void Abort() => SocketAbort.Close(_socket, EndsAtClose);
 
     /// <summary>Called when reading or writing fails.</summary>

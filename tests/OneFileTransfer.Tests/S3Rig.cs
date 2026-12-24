@@ -30,7 +30,8 @@ internal sealed class S3Rig : IAsyncDisposable
         ("dropbox", Permissions.All & ~Permissions.Overwrite),
     ];
 
-    public S3Rig(TransferLimits? limits = null, TimeProvider? time = null, string? baseHostName = null, Func<string, Storage>? storage = null)
+    public S3Rig(TransferLimits? limits = null, TimeProvider? time = null, string? baseHostName = null, Func<string, Storage>? storage = null,
+        Func<StaticUserProvider, IUserAuthenticator>? authenticator = null)
     {
         Storage shared = Storage.Custom(Store);
         var provider = new StaticUserProvider(
@@ -48,7 +49,7 @@ internal sealed class S3Rig : IAsyncDisposable
         Time = time ?? TimeProvider.System;
         Host = new TransferHost(new TransferHostSettings
         {
-            Authenticator = provider,
+            Authenticator = authenticator?.Invoke(provider) ?? provider,
             Limits = limits ?? new TransferLimits { MaxLoginFailuresPerAddress = 1000, MaxLoginFailuresPerUser = 1000 },
             Events = new TransferEvents
             {

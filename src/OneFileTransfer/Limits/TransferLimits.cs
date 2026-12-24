@@ -27,7 +27,10 @@ public sealed record TransferLimits
     /// </summary>
     public int MaxLoginFailuresPerUser { get; init; } = 50;
 
-    /// <summary>Logins from one address that may be in progress at once while it has no failures; 16.</summary>
+    /// <summary>
+    /// Logins from one address that may be in progress at once while it has no failures; 16. Further ones wait for a place, up
+    /// to <see cref="LoginTimeout"/>, and are told the server is busy if none comes free.
+    /// </summary>
     public int MaxConcurrentLoginsPerAddress { get; init; } = 16;
 
     /// <summary>The first wait after too many failures; it doubles with each further one. 1 second.</summary>

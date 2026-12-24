@@ -56,6 +56,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
     private VirtualPath? _shortSize;
     private MlsdFacts _facts = MlsdFacts.All;
     private Task<CommandLine>? _pending;
+    private long _arrived;
     private bool _closing;
 
     // When the last data transfer got its final reply, as a Stopwatch timestamp.
@@ -105,6 +106,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
         using (lease)
         {
             // Also covers the TLS handshake, so a client that stalls in it cannot hold the connection.
+            _arrived = _host.Time.GetTimestamp();
             _waiting.CancelAfter(_host.Limits.LoginTimeout);
             if (_settings.ImplicitTls)
             {
@@ -431,12 +433,14 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
         }
 
         _userName = null;
+        var connection = new TransferConnection(Protocol, _remote, _tls is not null)
+        {
+            IsGone = () => SocketAbort.IsClosedByPeer(_socket),
+            Arrived = _arrived,
+        };
         try
         {
-            _session = await _host.LoginAsync(
-                new PasswordCredential(name, password),
-                new TransferConnection(Protocol, _remote, _tls is not null),
-                _waiting.Token).ConfigureAwait(false);
+            _session = await _host.LoginAsync(new PasswordCredential(name, password), connection, _waiting.Token).ConfigureAwait(false);
         }
         catch (AuthenticationFailedException)
         {
@@ -450,9 +454,9 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
             await ReplyAsync(530, "Login incorrect.").ConfigureAwait(false);
             return;
         }
-        catch (LimitExceededException)
+        catch (LimitExceededException e)
         {
-            await ReplyAsync(421, "Too many sessions for this user.").ConfigureAwait(false);
+            await ReplyAsync(421, e.ErrorCode == TransferHost.BusyErrorCode ? "The server is busy; try again later." : "Too many sessions for this user.").ConfigureAwait(false);
             _closing = true;
             return;
         }

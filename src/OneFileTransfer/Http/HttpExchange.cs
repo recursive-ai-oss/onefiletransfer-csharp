@@ -95,6 +95,9 @@ public abstract class HttpExchange
     /// </summary>
     public abstract CancellationToken Aborted { get; }
 
+    // Whether the peer has closed the connection, when the server behind the exchange can tell without cancelling Aborted.
+    internal virtual bool IsGone() => false;
+
     // Drops the connection under the request, when the server behind the exchange can.
     internal virtual void Drop()
     {
@@ -106,7 +109,7 @@ public abstract class HttpExchange
     /// <summary>The connection facts to log in with, one per request.</summary>
     /// <param name="protocol">A short protocol name for audit events, such as <c>webdav</c>.</param>
     public TransferConnection CreateTransferConnection(string protocol) =>
-        new(protocol, RemoteEndPoint, IsEncrypted) { IsRequestScoped = true, Drop = Drop };
+        new(protocol, RemoteEndPoint, IsEncrypted) { IsRequestScoped = true, Drop = Drop, IsGone = IsGone };
 
     /// <summary>
     /// Reads a request body that is a document, such as XML, into memory. A declared length over the limit is refused before

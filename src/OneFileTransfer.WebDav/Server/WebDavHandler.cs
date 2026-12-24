@@ -109,6 +109,12 @@ public sealed partial class WebDavHandler
             {
                 // The certificate names nobody: ask for a password instead.
             }
+            catch (LimitExceededException e) when (e.ErrorCode == TransferHost.BusyErrorCode)
+            {
+                exchange.StatusCode = 503;
+                exchange.ResponseHeaders["Retry-After"] = "1";
+                return null;
+            }
         }
 
         return await _basic.AuthenticateAsync(exchange, Protocol, exchange.Aborted).ConfigureAwait(false);

@@ -209,9 +209,10 @@ public class QuotaAndLimitTests
             .Select(_ => host.LoginAsync(new PasswordCredential("alice", "guess"), Connection()).AsTask())
             .ToArray();
         release.SetResult();
+        // Those that had to wait met the back-off, and those beyond the room for waiting were told the server is busy.
         foreach (Task<TransferSession> attempt in attempts)
         {
-            await Assert.ThrowsAsync<AuthenticationFailedException>(() => attempt);
+            await Assert.ThrowsAnyAsync<FileTransferException>(() => attempt);
         }
 
         Assert.Equal(16, checkedCount);

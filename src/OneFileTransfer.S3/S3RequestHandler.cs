@@ -366,6 +366,7 @@ public sealed partial class S3RequestHandler
             QuotaExceededException => (403, "QuotaExceeded", error.Message),
             PathNotFoundException => (404, "NoSuchKey", error.Message),
             PathConflictException => (400, "InvalidRequest", error.Message),
+            LimitExceededException { ErrorCode: TransferHost.BusyErrorCode } => (503, "SlowDown", "Please reduce your request rate."),
             LimitExceededException { ReplyCode: 413 } => (413, "MaxMessageLengthExceeded", error.Message),
             LimitExceededException => (400, "EntityTooLarge", error.Message),
             OperationNotSupportedException => (501, "NotImplemented", error.Message),
@@ -389,6 +390,10 @@ public sealed partial class S3RequestHandler
         if (error is AuthenticationFailedException { RetryAfter: { } wait })
         {
             exchange.ResponseHeaders["Retry-After"] = Math.Max(1, (long)Math.Ceiling(wait.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+        }
+        else if (error is LimitExceededException { ErrorCode: TransferHost.BusyErrorCode })
+        {
+            exchange.ResponseHeaders["Retry-After"] = "1";
         }
 
         if (status == 304 || exchange.Method == "HEAD")

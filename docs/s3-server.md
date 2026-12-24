@@ -79,7 +79,7 @@ AWS Signature Version 4 ("Authenticating requests" in the Amazon S3 API referenc
 
 Every `x-amz-` header must be signed. The request time may differ from the server's by `MaxClockSkew`, 15 minutes by default.
 An unknown access key and a wrong secret are answered alike (`SignatureDoesNotMatch`), compared in fixed time, and count
-towards the login back-off; a client backing off gets `SlowDown` with `Retry-After`.
+towards the login back-off; a client backing off gets `SlowDown` with `Retry-After`. A request that finds its address full of logins in progress waits its turn, and gets `SlowDown` too if none comes ([limits](limits.md#logins-in-progress)).
 
 **Nothing is stored unless the whole body checks out.** The read that would return the last byte of an object verifies the
 chunk signatures, hashes and checksums first, so the storage target never holds a complete object that failed them. An upload
