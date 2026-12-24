@@ -58,6 +58,26 @@ internal sealed class UserSet
             _ => null,
         };
 
+    /// <summary><see cref="Authenticate"/>, a password waiting for its turn among the checks running.</summary>
+    public async ValueTask<User?> AuthenticateAsync(
+        Credential credential,
+        TransferConnection connection,
+        TimeProvider time,
+        Action<HashAlgorithmName, long>? workDone,
+        PasswordCheckGate checks,
+        CancellationToken cancellationToken)
+    {
+        if (credential is not PasswordCredential)
+        {
+            return Authenticate(credential, connection, time, workDone);
+        }
+
+        using (await checks.EnterAsync(connection, cancellationToken).ConfigureAwait(false))
+        {
+            return Authenticate(credential, connection, time, workDone);
+        }
+    }
+
     /// <summary>The user of a name, or null when there is none or it is disabled.</summary>
     public User? Find(string name) => _users.TryGetValue(name, out Entry? entry) && entry.Enabled ? entry.User : null;
 

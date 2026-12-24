@@ -157,13 +157,15 @@ public sealed class StaticUserProvider : IUserAuthenticator, IAccessKeyProvider
         return FromJsonFile(path, new Dictionary<string, Storage> { [UserSettingsReader.DefaultTarget] = storage });
     }
 
+    internal PasswordCheckGate PasswordChecks { get; init; } = PasswordCheckGate.Shared;
+
     /// <inheritdoc/>
     public ValueTask<User?> AuthenticateAsync(Credential credential, TransferConnection connection, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(credential);
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(connection);
-        return new(_users.Authenticate(credential, connection, TimeProvider, WorkDone));
+        return _users.AuthenticateAsync(credential, connection, TimeProvider, WorkDone, PasswordChecks, cancellationToken);
     }
 
     /// <inheritdoc/>

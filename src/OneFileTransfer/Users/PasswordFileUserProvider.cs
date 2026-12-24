@@ -88,13 +88,15 @@ public sealed class PasswordFileUserProvider : IUserAuthenticator, IAccessKeyPro
         }
     }
 
+    internal PasswordCheckGate PasswordChecks { get; init; } = PasswordCheckGate.Shared;
+
     /// <inheritdoc/>
     public ValueTask<User?> AuthenticateAsync(Credential credential, TransferConnection connection, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(credential);
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(connection);
-        return new(Current().Authenticate(credential, connection, TimeProvider, WorkDone));
+        return Current().AuthenticateAsync(credential, connection, TimeProvider, WorkDone, PasswordChecks, cancellationToken);
     }
 
     /// <inheritdoc/>

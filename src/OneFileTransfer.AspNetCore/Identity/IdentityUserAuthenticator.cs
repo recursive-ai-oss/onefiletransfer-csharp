@@ -66,10 +66,27 @@ public sealed class IdentityUserAuthenticator<[DynamicallyAccessedMembers(Dynami
             SignInManager<TUser> signIn = scope.ServiceProvider.GetRequiredService<SignInManager<TUser>>();
             TUser? user = await users.FindByNameAsync(credential.UserName!).ConfigureAwait(false);
             bool accepted = credential is PasswordCredential password
-                ? await CheckPasswordAsync(users, signIn, user, password.Password).ConfigureAwait(false)
+                ? await CheckInTurnAsync(users, signIn, user, password.Password, connection, cancellationToken).ConfigureAwait(false)
                 : user is not null && await signIn.CanSignInAsync(user).ConfigureAwait(false)
                     && !(users.SupportsUserLockout && await users.IsLockedOutAsync(user).ConfigureAwait(false));
             return accepted ? await _map(user!, scope.ServiceProvider, cancellationToken).ConfigureAwait(false) : null;
+        }
+    }
+
+    // A line of its own: a sign-in also waits for the database, which must not hold up the logins of other providers.
+    private static readonly PasswordCheckGate Checks = new(Environment.ProcessorCount);
+
+    private async ValueTask<bool> CheckInTurnAsync(
+        UserManager<TUser> users,
+        SignInManager<TUser> signIn,
+        TUser? user,
+        string password,
+        TransferConnection connection,
+        CancellationToken cancellationToken)
+    {
+        using (await Checks.EnterAsync(connection, cancellationToken).ConfigureAwait(false))
+        {
+            return await CheckPasswordAsync(users, signIn, user, password).ConfigureAwait(false);
         }
     }
 
