@@ -10,13 +10,16 @@ namespace RecursiveAI.OneFileTransfer.As2;
 /// The certificate and key stay the caller's: dispose them after the profile is no longer in use.
 /// <para>
 /// An RSA private key that can be exported is also kept as bytes in this object's memory for as long as it lives, so that it
-/// can be loaded in the way that evens out the timing of PKCS #1 v1.5 decryption. One that cannot, such as a key in a token,
-/// is used where it is, and a small difference in timing remains: partners should then encrypt to it with RSA-OAEP.
+/// can be loaded in the way that evens out the timing of PKCS #1 v1.5 decryption. One that cannot is used where it is, and a
+/// small difference in timing remains: partners should then encrypt to it with RSA-OAEP. <see cref="HasEvenDecryptionTiming"/>
+/// tells which applies. A key in a token cannot be exported, and neither, on Windows and macOS, can one from a PKCS#12 file
+/// loaded without <see cref="X509KeyStorageFlags.Exportable"/>, which <see cref="X509CertificateLoader"/> leaves out
+/// unless asked: load such a file with <see cref="FromPkcs12File"/> or <see cref="FromPkcs12"/>.
 /// </para>
 /// <para>
 /// Opening what is encrypted to an elliptic-curve certificate needs key agreement. Windows binds a certificate that may sign to
-/// signing only, so there the key is exported and imported again for agreement, which its export policy has to allow: load a
-/// PKCS#12 file with <see cref="X509KeyStorageFlags.Exportable"/>. RSA certificates and other systems need nothing.
+/// signing only, so there the key is exported and imported again for agreement, which its export policy has to allow:
+/// <see cref="FromPkcs12File"/> and <see cref="FromPkcs12"/> load a PKCS#12 file so.
 /// </para>
 /// </summary>
 public sealed class As2KeyPair
@@ -62,8 +65,56 @@ public sealed class As2KeyPair
 
         _certificate = certificate;
         _rsaKey = rsa is null ? null : Export(rsa);
+        HasEvenDecryptionTiming = rsa is null || _rsaKey is not null;
         Parsed = Certificate.Parse(certificate.RawData);
     }
+
+    /// <summary>
+    /// Loads a certificate and its key from a PKCS#12 (.pfx) file, allowing the key to be exported in memory, which the even
+    /// decryption timing and, on Windows, an elliptic-curve key need. The certificate is <see cref="PublicCertificate"/>;
+    /// dispose it when the profile is no longer in use.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="password">Its password, or null.</param>
+    /// <exception cref="CryptographicException">The file is not PKCS#12, or the password is wrong.</exception>
+    /// <exception cref="ArgumentException">It holds no RSA or ECDSA private key.</exception>
+    /// <exception cref="IOException">The file cannot be read.</exception>
+    public static As2KeyPair FromPkcs12File(string path, string? password)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        return Own(X509CertificateLoader.LoadPkcs12FromFile(path, password, X509KeyStorageFlags.Exportable));
+    }
+
+    /// <summary>As <see cref="FromPkcs12File"/>, from the bytes of the file, for one kept in a secret store.</summary>
+    /// <param name="pkcs12">The PKCS#12 data.</param>
+    /// <param name="password">Its password, or null.</param>
+    /// <exception cref="CryptographicException">The data is not PKCS#12, or the password is wrong.</exception>
+    /// <exception cref="ArgumentException">It holds no RSA or ECDSA private key.</exception>
+    public static As2KeyPair FromPkcs12(byte[] pkcs12, string? password)
+    {
+        ArgumentNullException.ThrowIfNull(pkcs12);
+        return Own(X509CertificateLoader.LoadPkcs12(pkcs12, password, X509KeyStorageFlags.Exportable));
+    }
+
+    // A certificate loaded here is nobody else's to dispose if it turns out to be unusable.
+    private static As2KeyPair Own(X509Certificate2 certificate)
+    {
+        try
+        {
+            return new As2KeyPair(certificate);
+        }
+        catch
+        {
+            certificate.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// False when the key is RSA and cannot be exported: a small difference in the timing of PKCS #1 v1.5 decryption then
+    /// remains, and partners should encrypt to this certificate with RSA-OAEP. True otherwise.
+    /// </summary>
+    public bool HasEvenDecryptionTiming { get; }
 
     /// <summary>The certificate, to hand to partners.</summary>
     public X509Certificate2 PublicCertificate => _certificate;

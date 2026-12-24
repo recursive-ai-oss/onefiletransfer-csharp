@@ -18,6 +18,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- AS2: on Windows and macOS an RSA key from a PKCS#12 file loaded without `X509KeyStorageFlags.Exportable` got no evened decryption timing. `As2KeyPair.FromPkcs12File` and `FromPkcs12` load it so that it does, ASP.NET Core configuration uses them, and `As2KeyPair.HasEvenDecryptionTiming` tells whether it applies.
 - Failed logins are no longer all forgotten the moment the longest back-off ends. The time after which they are forgotten counts from the end of the back-off, so the next failure leads straight to another.
 - A time too long for a timer, such as a `LoginTimeout` of more than 24 days, is refused with `ArgumentOutOfRangeException` when the limit or setting is made; it used to fail every login that used it and could leave a login place taken.
 - With the table of failed logins full, the first failure from a new address is counted; it could be dropped as room was made for the user name.

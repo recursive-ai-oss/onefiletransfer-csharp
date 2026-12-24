@@ -22,9 +22,17 @@ A profile names the partner, lists the certificates it may sign with and the one
 - Names are 1 to 128 printable ASCII characters, case-sensitive, quoted on the wire when they hold a space, quote or backslash (RFC 4130 §6.2).
 - A signature counts only when its certificate is one of the partner's, octet for octet, and valid at the time of receipt. No chain is built and certificates carried in a message add nothing. Several certificates may be listed for a rollover. Our own keys all decrypt; the first valid one signs.
 
-An elliptic-curve certificate of our own has to do key agreement to open what is encrypted to it. **Windows binds a certificate that may sign to signing only**, so there the key is exported and imported again for agreement, and its export policy has to allow that: load a PKCS#12 file with `X509KeyStorageFlags.Exportable`. A certificate that cannot is refused when the key pair is made. RSA certificates, and other systems, need nothing.
+An elliptic-curve certificate of our own has to do key agreement to open what is encrypted to it. **Windows binds a certificate that may sign to signing only**, so there the key is exported and imported again for agreement, and its export policy has to allow that. A certificate that cannot is refused when the key pair is made.
 
-An RSA private key that can be exported is loaded by OneCrypto from its bytes, which the key pair holds in memory: OneCrypto evens out the timing of PKCS #1 v1.5 decryption only for such a key. A key that cannot be exported (a token, a store that does not let it out) is used where it is; a small difference in timing then remains, so have partners use RSA-OAEP with it where they can. Only the recipient entry that names our certificate is opened.
+An RSA private key that can be exported is loaded by OneCrypto from its bytes, which the key pair holds in memory: OneCrypto evens out the timing of PKCS #1 v1.5 decryption only for such a key. A key that cannot be exported is used where it is; a small difference in timing then remains, so have partners use RSA-OAEP with it where they can. `As2KeyPair.HasEvenDecryptionTiming` tells which applies.
+
+A key cannot be exported when it is in a token or a store that does not let it out, and, **on Windows and macOS, when it comes from a PKCS#12 file loaded without `X509KeyStorageFlags.Exportable`**, which `X509CertificateLoader` leaves out unless asked. Load such a file with `As2KeyPair.FromPkcs12File` or `FromPkcs12`, which ask for it (ASP.NET Core configuration does the same):
+
+```csharp
+var us = new As2Identity { Name = "Acme", Keys = [As2KeyPair.FromPkcs12File("acme.pfx", password)] };
+```
+
+A certificate from the Windows certificate store or the macOS keychain keeps the export policy it was imported with. PEM files need nothing. Only the recipient entry that names our certificate is opened.
 
 ## Order of layers
 
