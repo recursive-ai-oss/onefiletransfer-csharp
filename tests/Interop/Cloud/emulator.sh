@@ -15,6 +15,7 @@
 #   EMULATOR_ONLY      optional, given or own: only that half
 #   EMULATOR_OWN_POLICY  aws: a session policy for the run that makes its own bucket
 # azure and gcs need Docker (tools/run-cloud-peer.sh); azure also openssl and python3. Ports BASE_PORT (14500) and +1.
+#   EMULATOR_OWN_SAS   azure: account permissions for the run that makes its own container, instead of rwdl
 set -euo pipefail
 umask 077
 : "${OFT_GATE_DLL:?}" "${WORK:?}"
@@ -138,17 +139,40 @@ print(urllib.parse.urlencode({'sv': version, 'se': expiry, 'sr': 'c', 'sp': perm
 PY
         )
         export OFT_GATE_AZURE_CONTAINER=$bucket OFT_GATE_AZURE_SAS=$sas
-        outside=$endpoint/devstoreaccount1/$bucket/someone-elses.txt
-        # The setting up and looking use a full signature of their own.
-        full=$(sed "s/^/url = \"/;s/\$/\"/" <<<"$outside?$sas")
-        printf '%s\n' "$full" >"$log/outside.curl"
-        printf 'url = "%s?comp=block&blockid=MDAwMQ%%3D%%3D&%s"\n' "$outside" "$sas" >"$log/block.curl"
+        # Signatures for the whole account: one for the run that makes its own container (EMULATOR_OWN_SAS to try fewer
+        # permissions), one for the setting up and looking here.
+        account_sas() {
+            ACCOUNT_KEY=$account_key PERMISSIONS=$1 python3 - <<'PY'
+import base64, datetime, hashlib, hmac, os, urllib.parse
+key = base64.b64decode(os.environ['ACCOUNT_KEY'])
+expiry = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+fields = {'sv': '2021-12-02', 'ss': 'b', 'srt': 'co', 'sp': os.environ['PERMISSIONS'], 'se': expiry}
+text = '\n'.join(['devstoreaccount1', fields['sp'], 'b', 'co', '', expiry, '', '', fields['sv'], '']) + '\n'
+fields['sig'] = base64.b64encode(hmac.new(key, text.encode(), hashlib.sha256).digest()).decode()
+print(urllib.parse.urlencode(fields))
+PY
+        }
+        check_sas=$(account_sas rwdlc)
+        target=$bucket
         az() { curl -sS --cacert "$log/data/test-cert.pem" -H 'x-ms-version: 2021-12-02' "$@"; }
-        outside_put() { az -f -X PUT -H 'x-ms-blob-type: BlockBlob' --data-binary 'not from a run' -K "$log/outside.curl"; }
-        outside_there() { az -o /dev/null -w '%{http_code}' -K "$log/outside.curl"; }
-        outside_delete() { az -f -X DELETE -K "$log/outside.curl"; }
-        pending_put() { az -f -X PUT --data-binary 'a block' -K "$log/block.curl"; }
+        # The address, with its signature, in a file curl reads: not on its command line.
+        address() { printf 'url = "%s/devstoreaccount1/%s&%s"\n' "$endpoint" "$1" "$check_sas" >"$log/address.curl"; }
+        object() { address "$target/someone-elses.txt?x=1"; }
+        outside_put() { object; az -f -X PUT -H 'x-ms-blob-type: BlockBlob' --data-binary 'not from a run' -K "$log/address.curl"; }
+        outside_there() { object; az -o /dev/null -w '%{http_code}' -K "$log/address.curl"; }
+        outside_delete() { object; az -f -X DELETE -K "$log/address.curl"; }
+        pending_put() { address "$target/someone-elses.txt?comp=block&blockid=MDAwMQ%3D%3D"; az -f -X PUT --data-binary 'a block' -K "$log/address.curl"; }
         pending_delete() { outside_put && outside_delete; }
+        target_status() { address "$1?restype=container"; az -o /dev/null -w '%{http_code}' -K "$log/address.curl"; }
+        other=someone-elses-container
+        address "$other?restype=container"; az -f -X PUT --data-binary '' -K "$log/address.curl"
+        address "$other/theirs.txt?x=1"; az -f -X PUT -H 'x-ms-blob-type: BlockBlob' --data-binary 'someone else' -K "$log/address.curl"
+        others_untouched() { address "$other/theirs.txt?x=1"; az -f -K "$log/address.curl" | grep -qx 'someone else'; }
+        own() {
+            unset OFT_GATE_AZURE_CONTAINER
+            export OFT_GATE_AZURE_SAS=$(account_sas "${EMULATOR_OWN_SAS:-rwdl}")
+        }
+        own=own
         ;;
     gcs)
         "$tools/run-cloud-peer.sh" fake-gcs "$container" "$log/data" "$port" 1g
@@ -159,10 +183,18 @@ PY
           awk '{printf "%s\\n", $0}' "$log/key.pem"
           printf '"}'; } >"$log/key.json"
         export OFT_GATE_GCS_BUCKET=$bucket OFT_GATE_GCS_KEY_FILE=$log/key.json
-        outside=$endpoint/storage/v1/b/$bucket/o/someone-elses.txt
-        outside_put() { curl -sS -f -o /dev/null --data-binary 'not from a run' "$endpoint/upload/storage/v1/b/$bucket/o?uploadType=media&name=someone-elses.txt"; }
-        outside_there() { curl -sS -o /dev/null -w '%{http_code}' "$outside"; }
-        outside_delete() { curl -sS -f -X DELETE "$outside"; }
+        target=$bucket
+        object() { echo "$endpoint/storage/v1/b/$target/o/someone-elses.txt"; }
+        outside_put() { curl -sS -f -o /dev/null --data-binary 'not from a run' "$endpoint/upload/storage/v1/b/$target/o?uploadType=media&name=someone-elses.txt"; }
+        outside_there() { curl -sS -o /dev/null -w '%{http_code}' "$(object)"; }
+        outside_delete() { curl -sS -f -X DELETE "$(object)"; }
+        target_status() { curl -sS -o /dev/null -w '%{http_code}' "$endpoint/storage/v1/b/$1"; }
+        other=someone-elses-bucket
+        curl -sS -f -o /dev/null -H 'Content-Type: application/json' -d "{\"name\":\"$other\"}" "$endpoint/storage/v1/b?project=emulator"
+        curl -sS -f -o /dev/null --data-binary 'someone else' "$endpoint/upload/storage/v1/b/$other/o?uploadType=media&name=theirs.txt"
+        others_untouched() { curl -sS -f "$endpoint/storage/v1/b/$other/o/theirs.txt?alt=media" | grep -qx 'someone else'; }
+        own() { unset OFT_GATE_GCS_BUCKET; }
+        own=own
         ;;
     *)
         echo "unknown service: $service" >&2
@@ -336,6 +368,18 @@ if [ -n "$own" ] && [ "${EMULATOR_ONLY:-}" != given ]; then
 
     if [ -n "${other:-}" ]; then
         others_untouched && echo "ok: someone else's bucket is untouched" || { echo "NOT SHOWN: the other bucket changed"; status=1; }
+    fi
+    if [ "$service" = azure ]; then
+        echo "== $service, none given: a signature for one container may not make one"
+        OFT_GATE_AZURE_SAS=$sas
+        gate run >"$log/own-denied.log" 2>&1 && { echo "NOT SHOWN: it passed"; status=1; }
+        cat "$log/own-denied.log"
+        expect "stops with a clear message" 'may not make a container' "$log/own-denied.log"
+
+        echo "== $service, none given: a signature that may not delete"
+        OFT_GATE_AZURE_SAS=$(account_sas rwl)
+        gate run >"$log/own-kept.log" 2>&1 && { echo "NOT SHOWN: it passed"; status=1; }
+        expect "says something is left" 'LEFT BEHIND' "$log/own-kept.log"
     fi
     if [ "$service" = aws ]; then
         # With the key the README's policy makes: nothing of another bucket, and no list of buckets.

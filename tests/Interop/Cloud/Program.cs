@@ -46,8 +46,8 @@ try
     {
         "aws" => S3Service.Aws(run),
         "r2" => S3Service.R2(run),
-        "azure" => new AzureService(),
-        "gcs" => new GcsService(),
+        "azure" => new AzureService(run),
+        "gcs" => new GcsService(run),
         _ => throw new GateException("The service is aws, r2, azure or gcs."),
     };
 

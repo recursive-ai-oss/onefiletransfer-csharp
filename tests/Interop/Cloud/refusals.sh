@@ -17,8 +17,15 @@ mkdir -p "$log"
 for name in $(compgen -e); do [[ $name == OFT_GATE_* && $name != OFT_GATE_DLL ]] && unset "$name"; done
 export OFT_GATE_WORK=$log OFT_GATE_EMULATOR=http://127.0.0.1:$port
 case $service in
-    aws) export OFT_GATE_AWS_ACCESS_KEY_ID=test-key-id OFT_GATE_AWS_SECRET_ACCESS_KEY=test-secret-not-a-real-one ;;
+    aws) export OFT_GATE_AWS_REGION=eu-west-1 OFT_GATE_AWS_ACCESS_KEY_ID=test-key-id OFT_GATE_AWS_SECRET_ACCESS_KEY=test-secret-not-a-real-one ;;
     r2) export OFT_GATE_R2_ACCOUNT_ID=fakeaccount OFT_GATE_R2_ACCESS_KEY_ID=test-key-id OFT_GATE_R2_SECRET_ACCESS_KEY=test-secret-not-a-real-one ;;
+    gcs)
+        openssl genrsa -out "$log/key.pem" 2048 2>/dev/null
+        { printf '{"type":"service_account","project_id":"fake","client_email":"test@fake.iam.gserviceaccount.com","private_key":"'
+          awk '{printf "%s\\n", $0}' "$log/key.pem"
+          printf '"}'; } >"$log/key.json"
+        export OFT_GATE_GCS_KEY_FILE=$log/key.json ;;
+    azure) export OFT_GATE_AZURE_SAS='sv=2021-12-02&ss=b&srt=co&sp=rwdl&sig=not-a-real-signature' ;;
     *) echo "unknown service: $service" >&2; exit 64 ;;
 esac
 
@@ -37,13 +44,18 @@ class Fake(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def handle_one(self):
-        self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        # What a request to make one says is part of its line: a region or a Google bucket's name and settings in the body,
+        # and Azure's public access in a header.
+        named = ' ' + body.decode() if self.command in ('PUT', 'POST') else ''
+        named += ' PUBLIC' if self.headers.get('x-ms-blob-public-access') else ''
         with open(log, 'a') as out:
-            out.write(f'{self.command} {self.path}\n')
+            out.write(f'{self.command} {self.path}{named}\n')
         path, _, query = self.path.partition('?')
         parts = [p for p in path.split('/') if p]
-        making = (self.command == 'PUT' and len(parts) == 1) if 'restype' not in query else (self.command == 'PUT')
-        making = making or (self.command == 'POST' and path == '/storage/v1/b')
+        making = (self.command == 'PUT' and len(parts) == 1 and 'restype' not in query
+                  or self.command == 'PUT' and query.startswith('restype=container')
+                  or self.command == 'POST' and path == '/storage/v1/b')
         if making:
             time.sleep(wait)
             if create == 'drop':
@@ -51,9 +63,13 @@ class Fake(http.server.BaseHTTPRequestHandler):
                 return
             self.answer(int(create), b'' if create.startswith('2') else b'<Error><Code>FakeRefusal</Code></Error>')
         elif self.command == 'DELETE':
-            self.answer(204)
+            self.answer(202 if 'restype' in query else 204)
         elif 'uploads' in query:
             self.answer(200, b'<ListMultipartUploadsResult><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>')
+        elif 'restype' in query:
+            self.answer(200, b'<EnumerationResults><Blobs/><NextMarker/></EnumerationResults>')
+        elif path.startswith('/storage/'):
+            self.answer(200, b'{}')
         else:
             self.answer(200, b'<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>')
     do_GET = do_PUT = do_POST = do_DELETE = do_HEAD = handle_one
@@ -103,8 +119,18 @@ for answer in 403:'may not make a' 409:'not taken for this run' 500:'It may exis
     only "after ${answer%%:*}"
 done
 
+case $service in
+    aws) expect "made in the region asked for" '<LocationConstraint>eu-west-1</LocationConstraint>' "$log/requests.log" ;;
+    gcs)
+        expect "private: uniform access" '"uniformBucketLevelAccess":{"enabled":true}' "$log/requests.log"
+        expect "private: public access prevented" '"publicAccessPrevention":"enforced"' "$log/requests.log"
+        expect "no versions" '"versioning":{"enabled":false}' "$log/requests.log"
+        expect "no soft delete" '"softDeletePolicy":{"retentionDurationSeconds":"0"}' "$log/requests.log" ;;
+    azure) grep -q PUBLIC "$log/requests.log" && { echo "NOT SHOWN: public access asked for"; status=1; } || echo "ok: no public access asked for" ;;
+esac
+
 echo "== $service: Ctrl+C while it is being made"
-case $service in gcs | r2 | aws) made=200 ;; azure) made=201 ;; esac
+case $service in azure) made=201 ;; *) made=200 ;; esac
 start "$made" 3
 out=$log/early.log
 set -m
@@ -118,7 +144,7 @@ done
 kill -INT "$pid"
 wait "$pid" 2>/dev/null || true
 expect "waits for the answer, then removes it" 'Removed the ' "$out"
-if grep -qE '^DELETE /[^?]*oft-gate-[0-9a-f]{16}' "$log/requests.log" && ! grep -qE '^PUT .*oft-gate-[0-9a-f]{16}/' "$log/requests.log"; then
+if grep -qE '^DELETE /[^?]*oft-gate-[0-9a-f]{16}' "$log/requests.log" && ! grep -qE '^(PUT|POST) .*oft-gate-[0-9a-f]{16}/' "$log/requests.log"; then
     echo "ok: the deletion was sent and nothing was written"
 else
     echo "NOT SHOWN"; cat "$log/requests.log"; status=1

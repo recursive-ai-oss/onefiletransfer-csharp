@@ -4,8 +4,8 @@ One script each for Amazon S3, Cloudflare R2, Azure Blob Storage and Google Clou
 reads only its own service's variables, and needs no account, key or variable of another. It runs the checks and deletes
 what it wrote.
 
-- **With no bucket given** (Amazon S3 and R2): the run makes a bucket, uses it and deletes it.
-- **With a bucket or container given** (every service), for a key that may not make one: it must exist and be empty, and it
+- **With no bucket or container given:** the run makes one, uses it and deletes it.
+- **With one given**, for a key that may not make one: it must exist and be empty, and it
   is never deleted. A person makes it and the key beforehand and deletes them afterwards.
 
 ```sh
@@ -137,45 +137,71 @@ Admin Read & Write is accepted for CreateBucket, can only be confirmed by the re
 
 ### Azure Blob Storage
 
-Make a storage account (blob soft delete and versioning off) and a container in it. On the container, generate a shared
-access token signed with the account key, HTTPS only, expiring in a few hours, with exactly **Read, Write, Delete, List**
-(`rwdl`). Afterwards delete the container, and the account if it was made for this; rotating the account key also ends
-the token.
+In both cases make a storage account with blob soft delete, container soft delete and versioning **off**. They are settings
+of the account and cannot be chosen when a container is made. Where soft delete is on, what the run deletes is kept for
+the account's retention period (1 to 365 days; 7 is the usual default) and can be restored; with versioning on, earlier
+versions stay until they are deleted.
+
+**With no container given**: leave `OFT_GATE_AZURE_CONTAINER` unset. On the account, generate an **account** shared access
+signature: service **Blob**, resource types **Container and Object**, permissions exactly **Read, Write, Delete, List**
+(`ss=b&srt=co&sp=rwdl`), HTTPS only, expiring in a few hours. A signature for one container cannot make one. An account
+signature cannot be limited to names: **it reaches every container of the account**, so use an account that holds nothing
+else, or give the run a container. The run itself sends requests about its own container only, lists no containers, and
+makes a private one. Set `OFT_GATE_AZURE_ACCOUNT` and `OFT_GATE_AZURE_SAS`. Afterwards rotate the account key, which ends
+the signature, or delete the account.
+
+**With a container you give it** (the narrower key): make the container, and on it generate a shared access token signed
+with the account key, HTTPS only, expiring in a few hours, with exactly **Read, Write, Delete, List** (`rwdl`). Afterwards
+delete the container, and the account if it was made for this; rotating the account key also ends the token.
 
 | Variable | |
 |---|---|
-| `OFT_GATE_AZURE_ACCOUNT`, `OFT_GATE_AZURE_CONTAINER`, `OFT_GATE_AZURE_SAS` | required. The SAS is the token, the part after `?` |
+| `OFT_GATE_AZURE_ACCOUNT`, `OFT_GATE_AZURE_SAS` | required. The SAS is the token, the part after `?` |
+| `OFT_GATE_AZURE_CONTAINER` | only to give the run a container |
 | `OFT_GATE_AZURE_ACCOUNT_KEY` | optional: shared key, and signed URLs, which the client can only make with the key |
-| `OFT_GATE_AZURE_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET` | optional: an app registration that has **Storage Blob Data Contributor** on the container |
+| `OFT_GATE_AZURE_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET` | optional: an app registration that has **Storage Blob Data Contributor** on the container, or on the account when no container is given |
 
 | Letter | Calls that need it |
 |---|---|
 | `r` | Get Blob, also ranged; Get Blob Properties; the source of Copy Blob |
-| `w` | Put Blob, Put Block, Put Block List; the target of Copy Blob |
-| `d` | Delete Blob: delete, rename, the clean-up |
+| `w` | Create Container; Put Blob, Put Block, Put Block List; the target of Copy Blob |
+| `d` | Delete Blob: delete, rename, the clean-up. Delete Container |
 | `l` | List Blobs, with uncommitted blobs: the emptiness check, listings, the clean-up |
 
-On Azurite the run fails when any one of the four is left out. Create (`c`) and Add (`a`) are not needed: Write covers new blobs, and there are no append blobs.
+Create (`c`) and Add (`a`) are not needed: Write covers new blobs and containers, and there are no append blobs. Delete
+Container removes a container whatever it holds, so the run sends it only right after a listing shows the container empty.
 
 ### Google Cloud Storage
 
-Make a bucket (uniform access, soft delete off), a service account with no project roles, grant it **Storage Object
-User** (`roles/storage.objectUser`) on that bucket only, and create a JSON key. Afterwards delete the key, the service
-account and the bucket.
+Use a service account with a JSON key, and set `OFT_GATE_GCS_KEY_FILE` to the key's path (keep it readable by you alone).
+Afterwards delete the key and the service account.
 
-`OFT_GATE_GCS_BUCKET`, `OFT_GATE_GCS_KEY_FILE` (the path of the JSON key; keep it readable by you alone).
+**With no bucket given**: leave `OFT_GATE_GCS_BUCKET` unset. The run makes a bucket in us-central1, in the project the key
+file names (`OFT_GATE_GCS_PROJECT` for another), with uniform access, public access prevented, versioning off and soft
+delete off, so nothing remains. Give the service account no other role than these two custom roles on the project:
+
+1. `storage.buckets.create`, without a condition (it is checked on the project, not on a bucket).
+2. `storage.buckets.delete`, `storage.objects.create`, `storage.objects.get`, `storage.objects.delete` and
+   `storage.objects.list`, with the IAM condition
+   `resource.name.startsWith("projects/_/buckets/oft-gate-")`, so that it reaches only buckets with such a name.
+
+**With a bucket you give it** (for a key that may not make one): make a bucket (uniform access, soft delete off), grant the
+service account **Storage Object User** (`roles/storage.objectUser`) on that bucket only, and no project roles, and set
+`OFT_GATE_GCS_BUCKET`. Delete the bucket afterwards. A custom role with the four `storage.objects` permissions is narrower
+than Storage Object User, which also allows changing metadata and managing XML multipart uploads and managed folders.
 
 | Permission | Calls that need it |
 |---|---|
+| `storage.buckets.create` | buckets.insert |
+| `storage.buckets.delete` | buckets.delete, of the bucket the run made, once a listing shows it empty |
 | `storage.objects.create` | objects.insert, resumable uploads, compose, rewrite (target), signed PUT |
 | `storage.objects.get` | objects.get with and without the content, signed GET, compose and rewrite (sources) |
 | `storage.objects.delete` | objects.delete; replacing an existing object |
 | `storage.objects.list` | objects.list: the emptiness check, listings, the clean-up |
 
-A custom role with these four permissions is narrower than Storage Object User, which also allows changing metadata and
-managing XML multipart uploads and managed folders. Signing a URL needs no permission: it is done with the key. The
-emulator checks no permissions, so only the real service can confirm this list. Unfinished resumable uploads cannot be
-listed, so neither the emptiness check nor the clean-up sees them; the service drops them after a week.
+Signing a URL needs no permission: it is done with the key. The emulator checks no permissions, so only the real service
+can confirm these lists and the condition. Unfinished resumable uploads cannot be listed, so neither the emptiness check
+nor the clean-up sees them; the service drops them after a week.
 
 ## Prices
 
@@ -204,18 +230,21 @@ Sources:
 
 `emulator.sh aws|r2|azure|gcs` runs a script against MinIO, Azurite or fake-gcs-server. It makes the bucket or container
 and the key, then shows: a bucket that is not empty is refused; a whole run; Ctrl+C; an object outside the run's prefix
-left alone; a killed run and `cleanup`. For S3 and R2 it then runs with no bucket given: the bucket is gone after a whole
+left alone; a killed run and `cleanup`. It then runs with no bucket or container given: the one the run made is gone after a whole
 run, failed checks, Ctrl+C, SIGTERM and SIGHUP, and after `cleanup` of a killed run; one that holds something else stays;
-another bucket of the same account is untouched. `EMULATOR_ONLY=given` or `own` runs one half.
+another bucket or container of the same account is untouched. `EMULATOR_ONLY=given` or `own` runs one half.
 
-`refusals.sh aws|r2` uses a fake that only records requests: when making the bucket is refused, answered "exists", fails
-or is not answered, nothing else is sent; Ctrl+C while it is being made still removes it.
+`refusals.sh aws|r2|azure|gcs` uses a fake that only records requests: when making the bucket is refused, answered "exists", fails
+or is not answered, nothing else is sent; Ctrl+C while it is being made still removes it; what the request to make it says (the region, and for Google the
+privacy, versioning and soft delete settings).
 
 - **aws**: the key is an STS session limited by one of the two policies above, taken from this file (for a given bucket,
   with the absent bucket added). MinIO enforces it: it refuses the limited key another bucket's listing, objects and
   deletion.
-- **azure**: a container SAS with `rwdl`, which Azurite enforces; a second run adds the account key and client credentials.
-- **r2** and **gcs**: no limited key; neither emulator has the service's kind.
+- **azure**: a SAS with `rwdl`, for the container or for the account, which Azurite enforces; a second run adds the account
+  key and client credentials. A container SAS may not make a container, and one without `d` leaves it behind.
+- **r2** and **gcs**: no limited key; neither emulator has the service's kind. A key that may not make a bucket is shown by
+  the fake only.
 - MinIO lists unfinished uploads for a whole bucket or an exact name, not under a prefix; the scripts list the whole
   bucket and pick.
 
@@ -223,7 +252,8 @@ Only a run against the real service shows:
 
 - that each service accepts exactly the permissions above: AWS's own policy evaluation, the R2 tokens, the Azure SAS and
   the Google role;
-- that S3 and R2 answer CreateBucket and DeleteBucket as the run expects, and that a new bucket takes objects at once;
+- that each service answers the making and removing of a bucket or container as the run expects, and that a new one takes
+  objects at once;
 - TLS to the real addresses, the addressing the clients choose there, and what a wrong region answers;
 - on Google, that signed URLs verify, a changed one is refused, and wrong credentials are refused;
 - on Azure, whether a small create succeeds while a block upload of the same name is under way (Azurite says no);
