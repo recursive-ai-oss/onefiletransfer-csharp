@@ -111,7 +111,11 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
             throw new TransferProtocolException("The part number is out of range.");
         }
 
-        var buffer = new SegmentBuffer();
+        // The room is taken before the part is read: all of it at once, so that nothing is held while waiting for more.
+        long? declared = DeclaredLengths.Of(content);
+        using UploadBudget.Share share = await Client.UploadBudget.TakeAsync(
+            Math.Clamp(declared ?? Settings.MaxPartBytes, 0, Settings.MaxPartBytes), upload.Options.Owner, cancellationToken).ConfigureAwait(false);
+        var buffer = new SegmentBuffer { Share = share };
         byte[] chunk = new byte[64 * 1024];
         int read;
         while ((read = await content.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
@@ -121,8 +125,15 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
                 throw new LimitExceededException("The part is too large.");
             }
 
+            if (buffer.Length + read > declared)
+            {
+                throw new TransferProtocolException("The part is longer than it was said to be.");
+            }
+
             buffer.Append(chunk.AsSpan(0, read));
         }
+
+        share.Shrink(buffer.Length);
 
         UploadPart part = await Client.UploadPartAsync(Bucket, upload.Target, uploadId, partNumber, buffer, cancellationToken).ConfigureAwait(false);
         buffer.Release();
@@ -231,11 +242,7 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
     protected override ValueTask<IFileUpload> BeginObjectAsync(string key, FileWriteOptions options, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
-        // The expected length is the peer's claim, so it can raise the part size only so far.
-        long needed = ((options.LengthHint ?? 0) + MaxParts - 1) / MaxParts;
-        int partSize = (int)Math.Clamp(needed, Settings.PartSize, Math.Max(Settings.PartSize, 512 * 1024 * 1024));
-        return new(new Upload(this, key, options, partSize));
+        return new(new Upload(this, key, options));
     }
 
     /// <inheritdoc/>
@@ -406,7 +413,7 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
     }
 
     // One streamed upload: a single request if it fits in one part, otherwise a multipart upload.
-    private sealed class Upload(S3FileStore store, string key, FileWriteOptions options, int partSize) : IResumableUpload
+    private sealed class Upload(S3FileStore store, string key, FileWriteOptions options) : IResumableUpload
     {
         private readonly List<UploadPart> _parts = [];
         private readonly Queue<Task<UploadPart>> _sending = [];
@@ -416,6 +423,12 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
         private string _target = "";
         private bool _staged;
         private Exception? _failure;
+
+        // Bytes in the parts sent or on their way.
+        private long _sent;
+
+        // The size of the part being filled.
+        private int PartSize => PartSizes.Of(_parts.Count + _sending.Count + 1, store.Settings.PartSize, options.LengthHint, MaxParts);
 
         public UploadState State { get; set; }
 
@@ -429,12 +442,18 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
                 cancellationToken.ThrowIfCancellationRequested();
 
                 // A full part is sent only once more data follows it, so the last part is never empty.
-                if (_buffer.Length == partSize)
+                if (_buffer.Length == PartSize)
                 {
                     await SendPartAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                int count = (int)Math.Min(data.Length, partSize - _buffer.Length);
+                if (_buffer.Share is null)
+                {
+                    _buffer.Share = await store.Client.UploadBudget.TakeAsync(PartSize, options.Owner, cancellationToken).ConfigureAwait(false);
+                    Require(UploadState.Writing);
+                }
+
+                int count = (int)Math.Min(data.Length, PartSize - _buffer.Length);
                 _buffer.Append(data.Span[..count]);
                 data = data[count..];
                 Length += count;
@@ -507,7 +526,7 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
             Require(UploadState.Writing);
 
             // Only whole parts can be kept: some services require all parts but the last to be the same size.
-            if (_buffer.Length == partSize)
+            if (_buffer.Length == PartSize)
             {
                 await SendPartAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -518,7 +537,7 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
             }
 
             _buffer.Release();
-            Length = (long)_parts.Count * partSize;
+            Length = _sent;
 
             Upload? previous;
             lock (store._lock)
@@ -571,6 +590,7 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
 
             _uploadId = null;
             _staged = false;
+            _buffer.Release();
             _cancel.Dispose();
         }
 
@@ -595,13 +615,21 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
 
             SegmentBuffer full = _buffer;
             _buffer = new SegmentBuffer();
+            _sent += full.Length;
             _sending.Enqueue(Send(number, full, _uploadId, _cancel.Token));
 
             async Task<UploadPart> Send(int part, SegmentBuffer content, string uploadId, CancellationToken token)
             {
-                UploadPart sent = await store.Client.UploadPartAsync(store.Bucket, _target, uploadId, part, content, token).ConfigureAwait(false);
-                content.Release();
-                return sent;
+                try
+                {
+                    UploadPart sent = await store.Client.UploadPartAsync(store.Bucket, _target, uploadId, part, content, token).ConfigureAwait(false);
+                    content.Release();
+                    return sent;
+                }
+                finally
+                {
+                    content.ReturnShare();
+                }
             }
         }
 

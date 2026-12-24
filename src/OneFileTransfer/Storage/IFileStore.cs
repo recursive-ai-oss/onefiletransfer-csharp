@@ -83,6 +83,9 @@ public sealed record FileWriteOptions
 
     /// <summary>User metadata to keep with the file, if the store keeps any.</summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+
+    // Whose upload this is, for sharing out upload buffers; null when no user is behind it.
+    internal string? Owner { get; init; }
 }
 
 /// <summary>

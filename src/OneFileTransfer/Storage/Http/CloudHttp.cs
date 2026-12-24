@@ -174,7 +174,10 @@ internal sealed class CloudHttp
         return body.ToArray();
     }
 
-    /// <summary>Parses a response document: no DTD, no external references, bounded size.</summary>
+    // Real replies nest a handful of levels. Text extraction recurses, and a stack overflow ends the process.
+    private const int MaxXmlDepth = 32;
+
+    /// <summary>Parses a response document: no DTD, no external references, bounded size and nesting.</summary>
     public static XmlElement ParseXml(byte[] body)
     {
         var settings = new XmlReaderSettings
@@ -189,6 +192,18 @@ internal sealed class CloudHttp
         var document = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
         try
         {
+            // Checked before a tree is built: nothing may walk a deeper one.
+            using (var check = XmlReader.Create(new MemoryStream(body), settings))
+            {
+                while (check.Read())
+                {
+                    if (check.Depth > MaxXmlDepth)
+                    {
+                        throw new RemoteStorageException("The service sent a response that is nested too deeply.");
+                    }
+                }
+            }
+
             using var reader = XmlReader.Create(new MemoryStream(body), settings);
             document.Load(reader);
         }

@@ -1283,6 +1283,7 @@ public sealed partial class TransferSession : IAsyncDisposable
             LengthHint = source.Length,
             ContentType = properties.ContentType,
             Metadata = properties.Metadata,
+            Owner = User.Name,
         };
         await AwaitChangeAsync(
             async ValueTask () =>
@@ -1365,6 +1366,7 @@ public sealed partial class TransferSession : IAsyncDisposable
         LengthHint = options.ExpectedLength,
         ContentType = options.ContentType,
         Metadata = options.Metadata,
+        Owner = User.Name,
     };
 
     private async ValueTask TrackAsync(IAsyncDisposable transfer)

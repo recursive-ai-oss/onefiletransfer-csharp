@@ -385,13 +385,15 @@ public sealed partial class TransferSession
     }
 
     // Holds a part to the size limit and the quota while the store reads it.
-    private sealed class PartStream(Stream inner, TransferSession session, VirtualPath path, long room) : Stream
+    private sealed class PartStream(Stream inner, TransferSession session, VirtualPath path, long room) : Stream, IDeclaredLength
     {
         private long _read;
 
         public long Charged { get; private set; }
 
         public FileTransferException? Failure { get; private set; }
+
+        public long? DeclaredLength => DeclaredLengths.Of(inner);
 
         public override bool CanRead => true;
 

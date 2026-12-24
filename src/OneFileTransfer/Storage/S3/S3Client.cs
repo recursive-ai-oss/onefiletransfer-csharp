@@ -62,7 +62,11 @@ public sealed class S3Client
 
         _credentials = Settings.Credentials ?? AwsCredentialProviders.Default(configuration);
         _http = new CloudHttp(CloudHttp.Trusting(Settings.TrustedRoots, Settings.HttpHandler), Settings.Retry, Settings.TimeProvider);
+        ArgumentOutOfRangeException.ThrowIfLessThan(Settings.MaxBufferedUploadBytes, 1, nameof(settings));
+        UploadBudget = new UploadBudget(Settings.MaxBufferedUploadBytes, Settings.Retry.AttemptTimeout, Settings.TimeProvider);
     }
+
+    internal UploadBudget UploadBudget { get; }
 
     /// <summary>The settings.</summary>
     public S3ClientSettings Settings { get; }

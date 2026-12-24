@@ -20,7 +20,13 @@ public sealed class AzureBlobClient
     internal const string ServiceVersion = "2021-12-02";
     internal const int MaxBlocks = 50_000;
 
-    private const int MaxDocumentBytes = 32 * 1024 * 1024;
+    // A document costs some fifteen times its size once parsed. A listing is asked for in pages that fit; a block list comes
+    // whole, and the longest, of 100 000 uncommitted blocks, needs more.
+    private const int MaxDocumentBytes = 8 * 1024 * 1024;
+
+    private const int MaxBlockListBytes = 16 * 1024 * 1024;
+
+    private const int MaxPageSize = 1000;
     private const int MaxMetadataBytes = 8 * 1024;
     private const int MaxNameLength = 1024;
 
@@ -112,7 +118,11 @@ public sealed class AzureBlobClient
         }
 
         _http = new CloudHttp(CloudHttp.Trusting(Settings.TrustedRoots, Settings.HttpHandler), Settings.Retry, Settings.TimeProvider);
+        ArgumentOutOfRangeException.ThrowIfLessThan(Settings.MaxBufferedUploadBytes, 1, nameof(settings));
+        UploadBudget = new UploadBudget(Settings.MaxBufferedUploadBytes, Settings.Retry.AttemptTimeout, Settings.TimeProvider);
     }
+
+    internal UploadBudget UploadBudget { get; }
 
     /// <summary>The settings.</summary>
     public AzureBlobClientSettings Settings { get; }
@@ -284,7 +294,7 @@ public sealed class AzureBlobClient
         CancellationToken cancellationToken = default)
     {
         List<KeyValuePair<string, string>> query = [new("comp", "blocklist"), new("blocklisttype", committed ? "committed" : "uncommitted")];
-        XmlElement? root = await DocumentAsync("Get Block List", container, RequireName(name), query, missingIsNull: true, cancellationToken).ConfigureAwait(false);
+        XmlElement? root = await DocumentAsync("Get Block List", container, RequireName(name), query, missingIsNull: true, cancellationToken, MaxBlockListBytes).ConfigureAwait(false);
         if (root is null)
         {
             return [];
@@ -437,7 +447,7 @@ public sealed class AzureBlobClient
     /// <param name="prefix">Only names starting with this.</param>
     /// <param name="delimiter">Groups names sharing a part up to the next delimiter into one prefix.</param>
     /// <param name="marker">From the previous page.</param>
-    /// <param name="maxResults">From 1 to 5000.</param>
+    /// <param name="maxResults">From 1; a page holds at most 1000.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     public async ValueTask<ObjectPage> ListBlobsAsync(
         string container,
@@ -453,7 +463,7 @@ public sealed class AzureBlobClient
         [
             new("restype", "container"),
             new("comp", "list"),
-            new("maxresults", CloudHttp.Number(Math.Min(maxResults, 5000))),
+            new("maxresults", CloudHttp.Number(Math.Min(maxResults, MaxPageSize))),
         ];
         if (prefix.Length > 0)
         {
@@ -786,7 +796,8 @@ public sealed class AzureBlobClient
         string? name,
         List<KeyValuePair<string, string>> query,
         bool missingIsNull,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        int maxBytes = MaxDocumentBytes) =>
         await SendAsync<XmlElement?>(
             operation,
             HttpMethod.Get,
@@ -806,7 +817,7 @@ public sealed class AzureBlobClient
                         return missingIsNull && failure.Error.ErrorCode == "BlobNotFound" ? CloudReply.Ok<XmlElement?>(null) : failure;
                     }
 
-                    byte[] body = await CloudHttp.ReadBodyAsync(response.Content, MaxDocumentBytes, token).ConfigureAwait(false);
+                    byte[] body = await CloudHttp.ReadBodyAsync(response.Content, maxBytes, token).ConfigureAwait(false);
 
                     // The document may start with a byte order mark.
                     return CloudReply.Ok<XmlElement?>(CloudHttp.ParseXml(body));
