@@ -307,7 +307,9 @@ internal sealed partial class ConfigurationReader
             settings.Int(name) is not { } value ? fallback : value > 0 ? value : throw settings.Problem(name, "expected a positive number");
         long Size(string name, long fallback) =>
             settings.Long(name) is not { } value ? fallback : value >= 0 ? value : throw settings.Problem(name, "expected a number that is not negative");
-        TimeSpan Duration(string name, TimeSpan fallback) => settings.Time(name) ?? fallback;
+        TimeSpan Duration(string name, TimeSpan fallback, TimeSpan? longest = null) => settings.Time(name, longest) ?? fallback;
+        TimeSpan Wait(string name, TimeSpan fallback) => Duration(name, fallback, Durations.LongestWait);
+        TimeSpan Period(string name, TimeSpan fallback) => Duration(name, fallback, Durations.LongestPeriod);
 
         Limits = d with
         {
@@ -318,10 +320,10 @@ internal sealed partial class ConfigurationReader
             MaxLoginFailuresPerAddress = Count("maxLoginFailuresPerAddress", d.MaxLoginFailuresPerAddress),
             MaxLoginFailuresPerUser = Count("maxLoginFailuresPerUser", d.MaxLoginFailuresPerUser),
             MaxConcurrentLoginsPerAddress = Count("maxConcurrentLoginsPerAddress", d.MaxConcurrentLoginsPerAddress),
-            LoginBackoff = Duration("loginBackoff", d.LoginBackoff),
-            MaxLoginBackoff = Duration("maxLoginBackoff", d.MaxLoginBackoff),
-            MaxUserLoginBackoff = Duration("maxUserLoginBackoff", d.MaxUserLoginBackoff),
-            LoginFailureMemory = Duration("loginFailureMemory", d.LoginFailureMemory),
+            LoginBackoff = Period("loginBackoff", d.LoginBackoff),
+            MaxLoginBackoff = Period("maxLoginBackoff", d.MaxLoginBackoff),
+            MaxUserLoginBackoff = Period("maxUserLoginBackoff", d.MaxUserLoginBackoff),
+            LoginFailureMemory = Period("loginFailureMemory", d.LoginFailureMemory),
             MaxUserNameLength = Count("maxUserNameLength", d.MaxUserNameLength),
             MaxFileBytes = Size("maxFileBytes", d.MaxFileBytes),
             MaxListPageSize = Count("maxListPageSize", d.MaxListPageSize),
@@ -332,12 +334,12 @@ internal sealed partial class ConfigurationReader
             MaxCommandBytes = Count("maxCommandBytes", d.MaxCommandBytes),
             MaxRequestHeaderBytes = Count("maxRequestHeaderBytes", d.MaxRequestHeaderBytes),
             MaxRequestDocumentBytes = Count("maxRequestDocumentBytes", d.MaxRequestDocumentBytes),
-            LoginTimeout = Duration("loginTimeout", d.LoginTimeout),
-            IdleTimeout = Duration("idleTimeout", d.IdleTimeout),
+            LoginTimeout = Wait("loginTimeout", d.LoginTimeout),
+            IdleTimeout = Wait("idleTimeout", d.IdleTimeout),
             MaxRequestHeaders = Count("maxRequestHeaders", d.MaxRequestHeaders),
-            RequestHeaderTimeout = Duration("requestHeaderTimeout", d.RequestHeaderTimeout),
+            RequestHeaderTimeout = Wait("requestHeaderTimeout", d.RequestHeaderTimeout),
             MinRequestBodyBytesPerSecond = (int)Math.Min(Size("minRequestBodyBytesPerSecond", d.MinRequestBodyBytesPerSecond), int.MaxValue),
-            RequestBodyGracePeriod = Duration("requestBodyGracePeriod", d.RequestBodyGracePeriod),
+            RequestBodyGracePeriod = Wait("requestBodyGracePeriod", d.RequestBodyGracePeriod),
             MaxUnreadBodyBytes = Size("maxUnreadBodyBytes", d.MaxUnreadBodyBytes),
         };
         settings.Done();
@@ -405,7 +407,7 @@ internal sealed partial class ConfigurationReader
         bool? plaintext = settings.Bool("allowBasicOverPlaintext");
         TimeSpan? cache = settings.Time("credentialCacheLifetime");
         bool? infinite = settings.Bool("allowInfiniteDepth");
-        TimeSpan? lockTimeout = settings.Time("maxLockTimeout");
+        TimeSpan? lockTimeout = settings.Time("maxLockTimeout", Durations.LongestPeriod);
         int? userLocks = settings.Int("maxLocksPerUser");
         int? locks = settings.Int("maxLocks");
         long? userProperties = settings.Long("maxPropertyBytesPerUser");
@@ -462,8 +464,8 @@ internal sealed partial class ConfigurationReader
         string? inbound = settings.String("inboundDirectory");
         bool? overwrite = settings.Bool("overwriteExisting");
         int? attempts = Positive(settings, "receiptDeliveryAttempts");
-        TimeSpan? retry = settings.Time("receiptRetryDelay");
-        TimeSpan? timeout = settings.Time("receiptDeliveryTimeout");
+        TimeSpan? retry = settings.Time("receiptRetryDelay", Durations.LongestWait);
+        TimeSpan? timeout = settings.Time("receiptDeliveryTimeout", Durations.LongestWait);
         int? pending = Positive(settings, "maxPendingReceipts");
         string? spool = settings.String("spoolDirectory");
         string? state = settings.String("stateDirectory");
@@ -638,7 +640,7 @@ internal sealed partial class ConfigurationReader
             throw settings.Problem("publicAddress", "expected an IPv4 address");
         }
 
-        TimeSpan? dataTimeout = settings.Time("dataConnectionTimeout");
+        TimeSpan? dataTimeout = settings.Time("dataConnectionTimeout", Durations.LongestWait);
         settings.Done();
 
         Ftp = s =>

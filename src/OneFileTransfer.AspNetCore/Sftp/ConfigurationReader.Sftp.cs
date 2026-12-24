@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Net;
 using System.Threading;
+using RecursiveAI.OneFileTransfer.Limits;
 using RecursiveAI.OneCrypto.Keys;
 using RecursiveAI.OneCrypto.Pkcs;
 using RecursiveAI.OneFileTransfer.Sftp;
@@ -53,7 +54,7 @@ internal sealed partial class ConfigurationReader
         int? reorderWindowBytes = Number("reorderWindowBytes", 0, int.MaxValue);
         int? maxReorderBytes = Number("maxReorderBytes", 0, int.MaxValue);
         bool? resume = settings.Bool("resumeInterruptedUploads");
-        TimeSpan? idleTimeout = settings.Time("idleTimeout");
+        TimeSpan? idleTimeout = settings.Time("idleTimeout", Durations.LongestWait);
         if (idleTimeout == TimeSpan.Zero)
         {
             throw settings.Problem("idleTimeout", "expected a duration longer than zero");

@@ -62,7 +62,8 @@ internal sealed class SettingsObject
             ? value : throw Problem(name, "expected a whole number");
     }
 
-    public TimeSpan? Time(string name)
+    // longest: what the setting the time goes into accepts.
+    public TimeSpan? Time(string name, TimeSpan? longest = null)
     {
         if (Value(name) is not { } text)
         {
@@ -70,9 +71,15 @@ internal sealed class SettingsObject
         }
 
         // TimeSpan reads a bare number as days, which nobody means by "30".
-        return text.Contains(':', StringComparison.Ordinal) && TimeSpan.TryParse(text, CultureInfo.InvariantCulture, out TimeSpan value)
-            && value >= TimeSpan.Zero
-            ? value : throw Problem(name, "expected a duration such as 00:00:30 or 1.00:00:00");
+        if (!text.Contains(':', StringComparison.Ordinal) || !TimeSpan.TryParse(text, CultureInfo.InvariantCulture, out TimeSpan value)
+            || value < TimeSpan.Zero)
+        {
+            throw Problem(name, "expected a duration such as 00:00:30 or 1.00:00:00");
+        }
+
+        return longest is { } most && value > most
+            ? throw Problem(name, "the duration is longer than " + most.Days.ToString(CultureInfo.InvariantCulture) + " days")
+            : value;
     }
 
     public Uri? Url(string name)
