@@ -215,7 +215,7 @@ public sealed class GcsClient
         foreach (JsonElement item in root.Items("items"))
         {
             GcsObjectInfo info = Info(item);
-            items.Add(new ObjectItem(info.Name, false, info.Length, info.Updated, Generation(info.Generation)));
+            items.Add(new ObjectItem(info.Name, false, info.Length, info.Updated, Generation(info.Generation)) { ContentMd5 = info.Md5Hash });
         }
 
         foreach (JsonElement item in root.Items("prefixes"))

@@ -9,7 +9,11 @@ namespace RecursiveAI.OneFileTransfer.Stores;
 /// <param name="Length">Object size.</param>
 /// <param name="LastModified">Object modification time.</param>
 /// <param name="ETag">Object tag.</param>
-public readonly record struct ObjectItem(string Key, bool IsPrefix = false, long Length = 0, DateTimeOffset? LastModified = null, string? ETag = null);
+public readonly record struct ObjectItem(string Key, bool IsPrefix = false, long Length = 0, DateTimeOffset? LastModified = null, string? ETag = null)
+{
+    // The MD5 of the content in base64, where a listing gives one apart from the tag.
+    internal string? ContentMd5 { get; init; }
+}
 
 /// <summary>A page of a flat listing.</summary>
 /// <param name="Items">Objects and prefixes together, ordered by the UTF-8 bytes of their keys.</param>

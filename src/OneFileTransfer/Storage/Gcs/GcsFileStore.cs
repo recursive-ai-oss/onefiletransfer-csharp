@@ -126,32 +126,19 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
             buffer.Append(chunk.AsSpan(0, read));
         }
 
+        // S3 clients take a part's tag to be the MD5 of its content and compare it.
+        string md5 = buffer.Hash(HashAlgorithmName.MD5).ToLowerInvariant();
         GcsObjectInfo stored = await Client.PutAsync(
             Bucket, upload.Prefix + partNumber.ToString("D5", CultureInfo.InvariantCulture), buffer, new GcsPutOptions(), cancellationToken).ConfigureAwait(false);
         buffer.Release();
-        return new UploadPart(partNumber, stored.Length, GcsClient.Generation(stored.Generation));
+        return new UploadPart(partNumber, stored.Length, md5);
     }
 
     /// <inheritdoc/>
     public async ValueTask<IReadOnlyList<UploadPart>> ListPartsAsync(VirtualPath path, string uploadId, CancellationToken cancellationToken = default)
     {
-        Multipart upload = Find(path, uploadId);
-        List<UploadPart> parts = [];
-        await ForEachStagedAsync(
-            upload,
-            item =>
-            {
-                // Part objects are the five-digit names; the others are what completion made of them.
-                string name = item.Key[upload.Prefix.Length..];
-                if (name.Length == 5 && int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int number))
-                {
-                    parts.Add(new UploadPart(number, item.Length, item.ETag!));
-                }
-
-                return default;
-            },
-            cancellationToken).ConfigureAwait(false);
-        return parts;
+        IReadOnlyList<StagedPart> staged = await ListStagedPartsAsync(Find(path, uploadId), cancellationToken).ConfigureAwait(false);
+        return [.. staged.Select(static p => p.Part)];
     }
 
     /// <inheritdoc/>
@@ -159,13 +146,13 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
     {
         ArgumentNullException.ThrowIfNull(parts);
         Multipart upload = Find(path, uploadId);
-        Dictionary<int, UploadPart> byNumber = (await ListPartsAsync(path, uploadId, cancellationToken).ConfigureAwait(false)).ToDictionary(static p => p.Number);
-        List<UploadPart> chosen = [];
+        Dictionary<int, StagedPart> byNumber = (await ListStagedPartsAsync(upload, cancellationToken).ConfigureAwait(false)).ToDictionary(static p => p.Part.Number);
+        List<StagedPart> chosen = [];
         foreach (UploadPart part in parts)
         {
-            if ((chosen.Count > 0 && part.Number <= chosen[^1].Number)
-                || !byNumber.TryGetValue(part.Number, out UploadPart stored)
-                || stored.ETag != part.ETag)
+            if ((chosen.Count > 0 && part.Number <= chosen[^1].Part.Number)
+                || !byNumber.TryGetValue(part.Number, out StagedPart stored)
+                || stored.Part.ETag != part.ETag)
             {
                 throw new TransferProtocolException("The part list does not match the uploaded parts.");
             }
@@ -259,6 +246,34 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
         }
     }
 
+    // The parts as the bucket has them: the tag is the MD5 of the content, and composing names the generation.
+    private async ValueTask<IReadOnlyList<StagedPart>> ListStagedPartsAsync(Multipart upload, CancellationToken cancellationToken)
+    {
+        List<StagedPart> parts = [];
+        await ForEachStagedAsync(
+            upload,
+            item =>
+            {
+                // Part objects are the five-digit names; the others are what completion made of them.
+                string name = item.Key[upload.Prefix.Length..];
+                if (name.Length == 5 && int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int number))
+                {
+                    Span<byte> md5 = stackalloc byte[16]; // One MD5.
+                    if (item.ContentMd5 is not { } listed || !Convert.TryFromBase64String(listed, md5, out int written) || written != md5.Length
+                        || !long.TryParse(item.ETag, NumberStyles.None, CultureInfo.InvariantCulture, out long generation))
+                    {
+                        throw new RemoteStorageException("The service listed a part without its checksum or generation.");
+                    }
+
+                    parts.Add(new StagedPart(new UploadPart(number, item.Length, Convert.ToHexStringLower(md5)), generation));
+                }
+
+                return default;
+            },
+            cancellationToken).ConfigureAwait(false);
+        return parts;
+    }
+
     private ValueTask ForEachStagedAsync(Multipart upload, Func<ObjectItem, ValueTask> action, CancellationToken cancellationToken) =>
         ForEachObjectAsync(upload.Prefix, action, cancellationToken);
 
@@ -297,6 +312,8 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
             ETag = generation is { } g ? GcsClient.Generation(g) : null,
         };
 
+    private readonly record struct StagedPart(UploadPart Part, long Generation);
+
     private sealed class Multipart(string key, string prefix, FileWriteOptions options)
     {
         public string Key { get; } = key;
@@ -316,13 +333,13 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
     }
 
     // The staged result of a multipart upload. A compose takes 32 sources, so more parts are joined in rounds.
-    private sealed class Assembled(GcsFileStore store, string uploadId, Multipart upload, List<UploadPart> parts) : IFileUpload
+    private sealed class Assembled(GcsFileStore store, string uploadId, Multipart upload, List<StagedPart> parts) : IFileUpload
     {
         private readonly List<string> _made = [];
         private GcsObjectInfo? _whole;
         private bool _ended;
 
-        public long Length { get; } = parts.Sum(static p => p.Length);
+        public long Length { get; } = parts.Sum(static p => p.Part.Length);
 
         public ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("An assembled upload takes no more data.");
@@ -411,7 +428,7 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
         private async ValueTask<List<(string, long)>> ReduceAsync(CancellationToken cancellationToken)
         {
             List<(string, long)> sources =
-                [.. parts.Select(p => (upload.Prefix + p.Number.ToString("D5", CultureInfo.InvariantCulture), long.Parse(p.ETag, CultureInfo.InvariantCulture)))];
+                [.. parts.Select(p => (upload.Prefix + p.Part.Number.ToString("D5", CultureInfo.InvariantCulture), p.Generation))];
             for (int round = 0; sources.Count > MaxSources; round++)
             {
                 List<(string, long)> next = [];
