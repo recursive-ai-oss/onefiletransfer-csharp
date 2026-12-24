@@ -1,12 +1,18 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneCrypto;
+using RecursiveAI.OneCrypto.Keys;
 
 namespace RecursiveAI.OneFileTransfer.As2;
 
 /// <summary>
 /// One of our certificates with its RSA or ECDSA private key, used to sign what we send and to open what is encrypted to us.
 /// The certificate and key stay the caller's: dispose them after the profile is no longer in use.
+/// <para>
+/// An RSA private key that can be exported is also kept as bytes in this object's memory for as long as it lives, so that it
+/// can be loaded in the way that evens out the timing of PKCS #1 v1.5 decryption. One that cannot, such as a key in a token,
+/// is used where it is, and a small difference in timing remains: partners should then encrypt to it with RSA-OAEP.
+/// </para>
 /// <para>
 /// Opening what is encrypted to an elliptic-curve certificate needs key agreement. Windows binds a certificate that may sign to
 /// signing only, so there the key is exported and imported again for agreement, which its export policy has to allow: load a
@@ -16,6 +22,10 @@ namespace RecursiveAI.OneFileTransfer.As2;
 public sealed class As2KeyPair
 {
     private readonly X509Certificate2 _certificate;
+
+    // The RSA private key in PKCS #8, or null when there is no RSA key or it cannot be exported. OneCrypto evens out the
+    // timing of PKCS #1 v1.5 decryption only for a key it has loaded from bytes itself.
+    private readonly byte[]? _rsaKey;
 
     /// <summary>Wraps a certificate that has its private key.</summary>
     /// <param name="certificate">An RSA or ECDSA certificate with a private key.</param>
@@ -51,6 +61,7 @@ public sealed class As2KeyPair
         }
 
         _certificate = certificate;
+        _rsaKey = rsa is null ? null : Export(rsa);
         Parsed = Certificate.Parse(certificate.RawData);
     }
 
@@ -58,6 +69,8 @@ public sealed class As2KeyPair
     public X509Certificate2 PublicCertificate => _certificate;
 
     internal Certificate Parsed { get; }
+
+    internal bool HasRsaKeyBytes => _rsaKey is not null;
 
     internal bool IsValidAt(DateTimeOffset at) => at >= Parsed.NotBefore && at <= Parsed.NotAfter;
 
@@ -81,6 +94,15 @@ public sealed class As2KeyPair
 
     internal CmsDecryptionKey DecryptionKey(out IDisposable key)
     {
+        // The certificate goes with the key, so that only the recipient entry naming it is opened.
+        if (_rsaKey is not null)
+        {
+            LoadedItems loaded = Crypto.Load(_rsaKey);
+            key = loaded;
+            return CmsDecryptionKey.FromKey(loaded.PrivateKeys[0].Decryption!, Parsed);
+        }
+
+        // A key that stays where it is: in a token, or in a store that does not let it out.
         if (_certificate.GetRSAPrivateKey() is { } rsa)
         {
             key = rsa;
@@ -91,6 +113,18 @@ public sealed class As2KeyPair
             ?? throw new InvalidOperationException("The EC key cannot be used for key agreement.");
         key = ec;
         return CmsDecryptionKey.FromECDiffieHellman(ec, Parsed);
+    }
+
+    private static byte[]? Export(RSA rsa)
+    {
+        try
+        {
+            return rsa.ExportPkcs8PrivateKey();
+        }
+        catch (Exception e) when (e is CryptographicException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     // Null when the certificate's elliptic-curve key cannot do key agreement.

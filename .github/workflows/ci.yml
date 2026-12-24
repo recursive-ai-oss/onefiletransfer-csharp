@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: recursive-ai-oss/onessh-csharp
-          ref: a04a9d182148936a4f077f6d199b9ebe1541c505 # 0.1.0-preview.9
+          ref: f403991e56e14bdf500f22a2155aa321bfdf6cab # 0.1.0-preview.10
           path: .onessh
           persist-credentials: false
       # Build output goes outside the checkout; the runner context is only available inside steps.

@@ -24,6 +24,8 @@ A profile names the partner, lists the certificates it may sign with and the one
 
 An elliptic-curve certificate of our own has to do key agreement to open what is encrypted to it. **Windows binds a certificate that may sign to signing only**, so there the key is exported and imported again for agreement, and its export policy has to allow that: load a PKCS#12 file with `X509KeyStorageFlags.Exportable`. A certificate that cannot is refused when the key pair is made. RSA certificates, and other systems, need nothing.
 
+An RSA private key that can be exported is loaded by OneCrypto from its bytes, which the key pair holds in memory: OneCrypto evens out the timing of PKCS #1 v1.5 decryption only for such a key. A key that cannot be exported (a token, a store that does not let it out) is used where it is; a small difference in timing then remains, so have partners use RSA-OAEP with it where they can. Only the recipient entry that names our certificate is opened.
+
 ## Order of layers
 
 Sending: payload, then compression (before signing), then the signature, then compression (after signing), then encryption. Receiving accepts signature and compression in either order, each at most once, and encryption only as the outermost layer.

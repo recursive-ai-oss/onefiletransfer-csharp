@@ -36,6 +36,9 @@ public sealed class As2PaddingOracleTests
     }
 
     [Fact]
+    public void AnExportableRsaKeyIsLoadedFromItsBytes() => Assert.True(new As2KeyPair(BobCertificate).HasRsaKeyBytes);
+
+    [Fact]
     public async Task GoodAndBadPaddingLookTheSame()
     {
         using As2OutgoingMessage sent = await As2Exchange.Build(BobPartner);

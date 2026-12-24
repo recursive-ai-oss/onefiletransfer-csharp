@@ -2,11 +2,11 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- OneSsh has no published package yet: building with IncludeSftp needs a package source that has this version. -->
-    <OneSshVersion Condition="'$(OneSshVersion)' == ''">0.1.0-preview.9</OneSshVersion>
+    <OneSshVersion Condition="'$(OneSshVersion)' == ''">0.1.0-preview.10</OneSshVersion>
   </PropertyGroup>
   <ItemGroup>
     <!-- Family libraries, pinned. -->
-    <PackageVersion Include="RecursiveAI.OneCrypto" Version="1.0.1" />
+    <PackageVersion Include="RecursiveAI.OneCrypto" Version="1.1.0" />
     <PackageVersion Include="RecursiveAI.OneSsh" Version="$(OneSshVersion)" />
   </ItemGroup>
   <ItemGroup>

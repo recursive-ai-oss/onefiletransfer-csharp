@@ -50,7 +50,7 @@ keys, the channel settings below and a sink for the SSH layer's own audit record
   [Interrupted uploads](#interrupted-uploads-and-resume).
 - **Audit:** the host's records of an SFTP connection carry a `ConnectionId`, the same as in the records `SshAudit`
   receives from the SSH layer.
-- **Algorithms** are OneSsh's defaults. A client that offers only ChaCha20-Poly1305 or AES-CTR ciphers cannot connect.
+- **Algorithms** are OneSsh's defaults.
 
 ## Connecting
 
