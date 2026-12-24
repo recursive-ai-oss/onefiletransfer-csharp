@@ -68,11 +68,14 @@ internal static class S3Errors
         };
 
         bool expiredTemporary = code == "ExpiredToken" && credentials.Expiration is not null;
+        // Conditional writes: a delete that finishes during the write answers 409, and PutObject and CopyObject are to be
+        // sent again. A completed multipart upload is not: S3 asks for a new upload.
+        bool overtaken = code == "ConditionalRequestConflict" && operation is "PutObject" or "CopyObject";
         bool throttled = code is "SlowDown" or "RequestTimeout" || CloudHttp.IsThrottle(status);
         return new CloudFailure(
             error,
-            Transient: throttled || expiredTemporary || code is "InternalError" || CloudHttp.IsTransient(status),
-            NotProcessed: throttled || expiredTemporary);
+            Transient: throttled || expiredTemporary || overtaken || code is "InternalError" || CloudHttp.IsTransient(status),
+            NotProcessed: throttled || expiredTemporary || overtaken);
     }
 
     private static string? SafeRegion(string value) =>

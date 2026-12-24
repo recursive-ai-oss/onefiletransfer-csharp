@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -290,7 +291,8 @@ public static class AzureCredentialProviders
 
                     return new ValueTask<HttpRequestMessage>(request);
                 },
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                instanceMetadata: header is null).ConfigureAwait(false);
         }
 
         // Plain http only to this machine or an address that cannot be routed beyond it and its network.
@@ -327,7 +329,8 @@ public static class AzureCredentialProviders
             CloudHttp http,
             string operation,
             Func<CancellationToken, ValueTask<HttpRequestMessage>> create,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool instanceMetadata = false)
         {
             DateTimeOffset asked = _settings.TimeProvider.GetUtcNow();
             return await http.SendAsync<AzureCredential>(
@@ -346,7 +349,9 @@ public static class AzureCredentialProviders
                             {
                                 ErrorCode = code ?? "NoCredentials",
                             },
-                            CloudHttp.IsTransient(response.StatusCode));
+                            // The instance metadata service answers 404 or 410 while it is being updated.
+                            CloudHttp.IsTransient(response.StatusCode)
+                                || (instanceMetadata && response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone));
                     }
 
                     // Entra gives a lifetime in seconds, the metadata endpoints also the time it ends.

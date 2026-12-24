@@ -193,7 +193,7 @@ internal sealed class CloudHttp
         try
         {
             // Checked before a tree is built: nothing may walk a deeper one.
-            using (var check = XmlReader.Create(new MemoryStream(body), settings))
+            using (var check = XmlReader.Create(Document(body), settings))
             {
                 while (check.Read())
                 {
@@ -204,7 +204,7 @@ internal sealed class CloudHttp
                 }
             }
 
-            using var reader = XmlReader.Create(new MemoryStream(body), settings);
+            using var reader = XmlReader.Create(Document(body), settings);
             document.Load(reader);
         }
         catch (XmlException)
@@ -213,6 +213,13 @@ internal sealed class CloudHttp
         }
 
         return document.DocumentElement!;
+    }
+
+    // S3 keeps a slow copy or completion alive with white space, which may not stand before an XML declaration.
+    private static MemoryStream Document(byte[] body)
+    {
+        int start = body.AsSpan().IndexOfAnyExcept(" \t\r\n"u8);
+        return start < 0 ? new MemoryStream([]) : new MemoryStream(body, start, body.Length - start);
     }
 
     private TimeSpan Delay(int attempt, TimeSpan? retryAfter)
