@@ -30,6 +30,9 @@ public sealed partial class TransferSession
         }
 
         var entries = new List<FileEntry>(uploads.Count);
+
+        // Held over the publishing and the undoing of it, so that ending the session also waits for what a failure removes.
+        Publication? publishing = null;
         try
         {
             foreach (FileUpload upload in uploads)
@@ -37,6 +40,7 @@ public sealed partial class TransferSession
                 await upload.CheckAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            publishing = BeginPublishing();
             foreach (FileUpload upload in uploads)
             {
                 entries.Add(await upload.CommitCoreAsync(cancellationToken).ConfigureAwait(false));
@@ -58,6 +62,10 @@ public sealed partial class TransferSession
             }
 
             throw;
+        }
+        finally
+        {
+            publishing?.Dispose();
         }
 
         for (int i = 0; i < entries.Count; i++)

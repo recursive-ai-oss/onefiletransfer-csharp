@@ -257,6 +257,7 @@ public sealed partial class TransferSession
     public async ValueTask AbortMultipartUploadAsync(VirtualPath path, string uploadId, CancellationToken cancellationToken = default)
     {
         Demand(Permissions.Write, AuditAction.Upload, path);
+        using Publication publication = BeginPublishing();
         await AbortRecordAsync(Multipart(), path, uploadId, AuditOutcome.Aborted, "multipart", cancellationToken).ConfigureAwait(false);
     }
 

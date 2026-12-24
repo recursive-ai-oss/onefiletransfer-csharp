@@ -393,7 +393,8 @@ public sealed class TransferHost
     /// servers drop its connection, so transfers in progress stop as they do when a connection is lost: nothing half-written
     /// is published, and a partial upload is kept or discarded as after a lost connection. A login checked before the call
     /// but not finished opens no session, and a remembered HTTP login is checked again. When this returns, the ended
-    /// sessions publish nothing more. Only sessions of this host are reached, not those of another host or process. Kept
+    /// sessions change nothing more: nothing is published, deleted, renamed, copied or created. It waits for a change that
+    /// the storage target is already making, and a recursive delete or copy stops where it is. Only sessions of this host are reached, not those of another host or process. Kept
     /// uploads, pending multipart uploads and WebDAV locks stay until they expire or are removed. Each ended session is
     /// audited as <see cref="AuditAction.EndSession"/>; one event is recorded when there was none.
     /// </remarks>

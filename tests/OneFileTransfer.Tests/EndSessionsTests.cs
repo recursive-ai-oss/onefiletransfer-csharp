@@ -102,6 +102,100 @@ public sealed class EndSessionsTests
     }
 
     [Fact]
+    public async Task ARecursiveDeleteStopsWhereItIs()
+    {
+        var store = new HeldStore();
+        var rig = new Rig();
+        rig.UseStorage(Storage.Custom(store));
+        await using TransferSession session = await rig.LoginAsync();
+        await session.CreateDirectoryAsync(Rig.P("d"));
+        foreach (string name in new[] { "d/a", "d/b", "d/c" })
+        {
+            await Rig.UploadAsync(session, name, "x");
+        }
+
+        store.Hold("delete");
+        Task deleting = session.DeleteDirectoryAsync(Rig.P("d"), recursive: true).AsTask();
+        await store.Held.WaitAsync(Patience);
+        Task<int> ending = rig.Host.EndSessionsAsync("alice").AsTask();
+        Assert.False(ending.IsCompleted);
+        store.Release();
+
+        await ending.WaitAsync(Patience);
+        await Assert.ThrowsAsync<PermissionDeniedException>(() => deleting.WaitAsync(Patience));
+        Assert.Equal(["delete"], store.Changes);
+    }
+
+    [Theory]
+    [InlineData("delete file", "delete")]
+    [InlineData("delete directory", "delete directory")]
+    [InlineData("create directory", "create")]
+    [InlineData("rename", "move")]
+    [InlineData("copy", "copy")]
+    [InlineData("copy directory", "create")]
+    [InlineData("set time", "time")]
+    public async Task TheCallWaitsForAChangeTheStoreIsMaking(string operation, string held)
+    {
+        var store = new HeldStore();
+        var rig = new Rig();
+        rig.UseStorage(Storage.Custom(store));
+        await using TransferSession session = await rig.LoginAsync();
+        await session.CreateDirectoryAsync(Rig.P("empty"));
+        await session.CreateDirectoryAsync(Rig.P("full"));
+        await Rig.UploadAsync(session, "full/f", "x");
+        await Rig.UploadAsync(session, "f", "x");
+
+        store.Hold(held);
+        Task changing = operation switch
+        {
+            "delete file" => session.DeleteFileAsync(Rig.P("f")).AsTask(),
+            "delete directory" => session.DeleteDirectoryAsync(Rig.P("empty")).AsTask(),
+            "create directory" => session.CreateDirectoryAsync(Rig.P("new")).AsTask(),
+            "rename" => session.RenameAsync(Rig.P("f"), Rig.P("g")).AsTask(),
+            "copy" => session.CopyAsync(Rig.P("f"), Rig.P("g")).AsTask(),
+            "copy directory" => session.CopyAsync(Rig.P("full"), Rig.P("other")).AsTask(),
+            _ => session.SetLastModifiedAsync(Rig.P("f"), DateTimeOffset.UnixEpoch).AsTask(),
+        };
+        await store.Held.WaitAsync(Patience);
+
+        // With nothing to wait for, the task is complete as soon as it is returned.
+        Task<int> ending = rig.Host.EndSessionsAsync("alice").AsTask();
+        Assert.False(ending.IsCompleted);
+        store.Release();
+
+        await ending.WaitAsync(Patience);
+        await Record.ExceptionAsync(() => changing.WaitAsync(Patience));
+        Assert.Equal([held], store.Changes);
+    }
+
+    [Fact]
+    public async Task TheCallWaitsForTheUndoingOfAHalfPublishedSet()
+    {
+        var store = new HeldStore();
+        var rig = new Rig();
+        rig.UseStorage(Storage.Custom(store));
+        await using TransferSession session = await rig.LoginAsync();
+        FileUpload first = await session.OpenUploadAsync(Rig.P("a"));
+        FileUpload second = await session.OpenUploadAsync(Rig.P("b"));
+
+        store.Hold("commit");
+        Task completing = session.CompleteAllAsync([first, second]).AsTask();
+        await store.Held.WaitAsync(Patience);
+        Task<int> ending = rig.Host.EndSessionsAsync("alice").AsTask();
+
+        // The first file is published, the second refused, and the first is then removed again.
+        store.Hold("delete", release: true);
+        await store.Held.WaitAsync(Patience);
+        await Task.WhenAny(ending, Task.Delay(500));
+        Assert.False(ending.IsCompleted);
+        store.Release();
+
+        await ending.WaitAsync(Patience);
+        await Assert.ThrowsAsync<PermissionDeniedException>(() => completing.WaitAsync(Patience));
+        Assert.Null(await store.StatAsync(VirtualPath.Parse("alice/a"), default));
+    }
+
+    [Fact]
     public async Task FtpUploadIsCutAndKeptAsAfterALostConnection()
     {
         await using var server = new FtpRig();
@@ -324,6 +418,120 @@ public sealed class EndSessionsTests
         }
 
         return total;
+    }
+
+    // Holds the next change of one kind until released, and records the changes made from then on.
+    private sealed class HeldStore : IFileStore
+    {
+        private readonly MemoryFileStore _inner = new();
+        private string? _hold;
+        private TaskCompletionSource _held = new();
+        private TaskCompletionSource _release = new();
+
+        public Task Held => _held.Task;
+
+        public List<string> Changes { get; } = [];
+
+        private bool Recording { get; set; }
+
+        public void Hold(string change, bool release = false)
+        {
+            TaskCompletionSource previous = _release;
+            _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _hold = change;
+            Recording = true;
+            if (release)
+            {
+                previous.TrySetResult();
+            }
+        }
+
+        public void Release() => _release.TrySetResult();
+
+        private async ValueTask ChangeAsync(string change)
+        {
+            if (Recording)
+            {
+                Changes.Add(change);
+            }
+
+            if (_hold == change)
+            {
+                _hold = null;
+                Task release = _release.Task;
+                _held.TrySetResult();
+                await release;
+            }
+        }
+
+        public ValueTask<FileEntry?> StatAsync(VirtualPath path, CancellationToken cancellationToken) => _inner.StatAsync(path, cancellationToken);
+
+        public ValueTask<ListPage> ListAsync(VirtualPath directory, ListRequest request, CancellationToken cancellationToken) =>
+            _inner.ListAsync(directory, request, cancellationToken);
+
+        public ValueTask<Stream> OpenReadAsync(VirtualPath path, ByteRange range, CancellationToken cancellationToken) =>
+            _inner.OpenReadAsync(path, range, cancellationToken);
+
+        public async ValueTask<IFileUpload> BeginWriteAsync(VirtualPath path, FileWriteOptions options, CancellationToken cancellationToken) =>
+            new Upload(this, await _inner.BeginWriteAsync(path, options, cancellationToken));
+
+        public async ValueTask CreateDirectoryAsync(VirtualPath path, CancellationToken cancellationToken)
+        {
+            await ChangeAsync("create");
+            await _inner.CreateDirectoryAsync(path, cancellationToken);
+        }
+
+        public async ValueTask DeleteFileAsync(VirtualPath path, CancellationToken cancellationToken)
+        {
+            await ChangeAsync("delete");
+            await _inner.DeleteFileAsync(path, cancellationToken);
+        }
+
+        public async ValueTask DeleteDirectoryAsync(VirtualPath path, CancellationToken cancellationToken)
+        {
+            await ChangeAsync("delete directory");
+            await _inner.DeleteDirectoryAsync(path, cancellationToken);
+        }
+
+        public async ValueTask CopyFileAsync(VirtualPath source, VirtualPath destination, bool overwrite, CancellationToken cancellationToken)
+        {
+            await ChangeAsync("copy");
+            await _inner.CopyFileAsync(source, destination, overwrite, cancellationToken);
+        }
+
+        public async ValueTask MoveAsync(VirtualPath source, VirtualPath destination, bool overwrite, CancellationToken cancellationToken)
+        {
+            await ChangeAsync("move");
+            await _inner.MoveAsync(source, destination, overwrite, cancellationToken);
+        }
+
+        public async ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken)
+        {
+            await ChangeAsync("time");
+            await _inner.SetLastModifiedAsync(path, lastModified, cancellationToken);
+        }
+
+        public bool CanSetLastModified => true;
+
+        private sealed class Upload(HeldStore store, IFileUpload inner) : IFileUpload
+        {
+            public long Length => inner.Length;
+
+            public ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken) => inner.WriteAsync(data, cancellationToken);
+
+            public ValueTask<Stream> OpenStagedAsync(CancellationToken cancellationToken) => inner.OpenStagedAsync(cancellationToken);
+
+            public ValueTask AbortAsync(CancellationToken cancellationToken) => inner.AbortAsync(cancellationToken);
+
+            public async ValueTask<FileEntry> CommitAsync(CancellationToken cancellationToken)
+            {
+                await store.ChangeAsync("commit");
+                return await inner.CommitAsync(cancellationToken);
+            }
+
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
     }
 
     private sealed class GatedStore : IFileStore
