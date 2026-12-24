@@ -18,9 +18,7 @@ Small programs, one for each job. Copy the closest one.
 
 Run these from this folder. The servers listen on this machine only; Ctrl+C stops one. [users.json](users.json) holds the
 sample users `alice` and `bob`, password `sample-password`, with published keys: replace them before anyone else can reach
-a server. Certificates and host keys are made on the first run; files land in `files/` or `incoming/`.
-
-The SFTP samples need OneSsh, which isn't on nuget.org yet: add `-p:RestoreAdditionalProjectSources=DIR`, naming a folder that holds its package.
+a server. Certificates and host keys are made on the first run, except AspNetCoreHost's SSH host key; files land in `files/` or `incoming/`.
 
 ```sh
 # FtpsServer
@@ -28,7 +26,7 @@ dotnet run --project FtpsServer
 curl --ssl-reqd --cacert server.pem -u alice:sample-password -T README.md --ftp-create-dirs ftp://127.0.0.1:2121/outbox/
 
 # SftpServer (at the sftp prompt: put README.md)
-dotnet run --project SftpServer -p:IncludeSftp=true
+dotnet run --project SftpServer
 sftp -o PubkeyAuthentication=no -P 2222 alice@127.0.0.1
 
 # WebDavServer
@@ -57,9 +55,12 @@ dotnet run --project FtpsPull
 
 # SftpPull (start SftpServer and S3Server, and give alice something to fetch)
 mkdir -p files/alice/outbox && cp README.md files/alice/outbox/
-dotnet run --project SftpPull -p:IncludeSftp=true
+dotnet run --project SftpPull
 
-# AspNetCoreHost: FTPS, S3, WebDAV and AS2 in one application (stop the other servers first)
-cd AspNetCoreHost && dotnet run
-curl --cacert AspNetCoreHost/data/certificates/server.pem -u alice:sample-password-change-me -T README.md https://localhost:8443/dav/README.md
+# AspNetCoreHost: SFTP, FTPS, S3, WebDAV and AS2 in one application (stop the other servers first).
+# It needs an SSH host key, made once.
+cd AspNetCoreHost
+mkdir -p data && ssh-keygen -t ed25519 -N "" -f data/ssh_host_ed25519_key
+dotnet run
+curl --cacert data/certificates/server.pem -u alice:sample-password-change-me -T ../README.md https://localhost:8443/dav/README.md
 ```

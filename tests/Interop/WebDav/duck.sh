@@ -7,10 +7,9 @@
 #   DUCK_ROOT          what tools/fetch-duck.sh printed
 #   INTEROP_FTP_DLL    tests/Interop/Ftp, built (it serves FTPS, and relays the FTPS and WebDAV connections it cuts)
 #   INTEROP_WEBDAV_DLL tests/Interop/WebDav, built
-#   INTEROP_SFTP_HOST  tests/Interop/SftpHost, built with IncludeSftp=true
+#   INTEROP_SFTP_HOST  tests/Interop/SftpHost, built
 #   STORE_DLL          tests/Interop/Store, built, for a target other than local disk
-# A project not given is built into the work directory; SftpHost then needs a package source that has OneSsh
-# (RestoreAdditionalProjectSources).
+# A project not given is built into the work directory.
 # Needs dotnet, bwrap, openssl, python3 and keytool (any Java's).
 #
 # duck is a Java program and finds the home directory from the account, whatever HOME says. So it runs under bwrap, where
@@ -102,7 +101,7 @@ if [[ " $protocols " == *" ftps "* || " $protocols " == *" webdav "* ]]; then
     ftps_port=$PORT ftps_relay=$RELAY_PORT dav_relay=$OTHER_RELAY_PORT
 fi
 if [[ " $protocols " == *" sftp "* ]]; then
-    sftp_dll=$(IncludeSftp=true driver "${INTEROP_SFTP_HOST:-}" SftpHost/SftpHost.csproj SftpHost.dll) || exit 1
+    sftp_dll=$(driver "${INTEROP_SFTP_HOST:-}" SftpHost/SftpHost.csproj SftpHost.dll) || exit 1
     SFTPHOST_PASSWORD=$password dotnet "$sftp_dll" --listen --work "$work/sftp" --key "$work/host_key" \
         >"$work/sftp.log" 2>&1 &
     pids+=($!)

@@ -92,11 +92,9 @@ internal static class Escape
             case "ftp" or "ftps":
                 await FtpEscape.RunAsync(check, all, server.Port, protocol == "ftps", Accounts.Password);
                 break;
-#if SFTP_SSH
             case "sftp":
                 await SftpEscape.RunAsync(check, all, server.Port, server.HostKey!, Accounts.Password);
                 break;
-#endif
             case "webdav":
                 await WebDavEscape.RunAsync(check, all, server.Port, Accounts.Password);
                 break;

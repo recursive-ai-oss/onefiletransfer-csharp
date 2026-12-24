@@ -17,7 +17,7 @@ shift
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd -P)
 if [ -z "${DLL:-}" ]; then
-    IncludeSftp=${IncludeSftp:-true} dotnet build "$here" -c Release --artifacts-path "$WORK/build" >"$WORK/build.log" 2>&1 ||
+    dotnet build "$here" -c Release --artifacts-path "$WORK/build" >"$WORK/build.log" 2>&1 ||
         { grep -E 'error' "$WORK/build.log" | sort -u | head -20 >&2; exit 1; }
     DLL=$(find "$WORK/build/bin" -name '*.Interop.Attack.dll' | head -1)
 fi

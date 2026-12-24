@@ -6,7 +6,7 @@
 #
 # Usage: tests/Interop/Sftp/filezilla.sh <filezilla root> <SftpHost.dll> <work directory> [part...]
 #   <filezilla root>  what tools/fetch-filezilla.sh printed
-#   <SftpHost.dll>    tests/Interop/SftpHost built with IncludeSftp=true
+#   <SftpHost.dll>    tests/Interop/SftpHost, built
 #   STORE_DLL         tests/Interop/Store, built, for a target other than local disk (start one with target.sh)
 #   part              trust, login, file-lena, file-sam, folder-lena, folder-sam, large-lena, large-sam, manage-lena, manage-sam, resume-lena, resume-sam; all by default
 # Needs dotnet, curl, python3, ssh-keygen, bwrap, Xvfb and ffmpeg (for screenshots). Screenshots and logs are left in the work

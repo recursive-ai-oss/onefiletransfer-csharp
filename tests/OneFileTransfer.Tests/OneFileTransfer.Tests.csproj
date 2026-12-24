@@ -16,12 +16,6 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
-  <!-- The tests of SFTP over SSH need the package built with OneSsh. -->
-  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
-    <Compile Remove="LoginWaitTests.cs" />
-    <Compile Remove="Ssh/**" />
-  </ItemGroup>
-
   <!-- The fuzz targets, so that their seeds and saved findings run as tests. -->
   <ItemGroup>
     <Compile Include="../../fuzz/OneFileTransfer.Fuzz/Targets/*.cs" LinkBase="Fuzz" />

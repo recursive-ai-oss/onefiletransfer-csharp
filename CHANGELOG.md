@@ -6,8 +6,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Changed
 
-- SFTP: moved to OneSsh 0.1.0-preview.10.
-- AS2: moved to OneCrypto 1.1.0. As its notes on PKCS #1 v1.5 decryption recommend, an RSA private key that can be exported is loaded by OneCrypto from its bytes.
+- SFTP is part of every build and of the ASP.NET Core package, and is built on OneSsh 1.0.0.
+- AS2: moved to OneCrypto 1.1.1. As its notes on PKCS #1 v1.5 decryption recommend, an RSA private key that can be exported is loaded by OneCrypto from its bytes.
 - FTP: after `SIZE` reported a kept partial upload, a download that follows a transfer or a listing gets the committed file instead of 450.
 - WebDAV: listing a large collection stays quick when thousands of locks are held.
 - WebDAV: `DELETE` by a user who may not read or list removes a file they hold a lock on, instead of only the lock.

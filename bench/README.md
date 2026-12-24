@@ -20,13 +20,13 @@ Needs the .NET SDK, Linux or macOS, `ssh-keygen`, an `sshd` for the SFTP groups 
 (`tools/fetch-s3-peers.sh`, Linux x64 only). Nothing needs root, and every server listens on loopback.
 
 ```bash
-ONESSH_FEED=<folder holding the OneSsh package> bench/run.sh results ftp ftps webdav sftp-client sftp-server
+bench/run.sh results ftp ftps webdav sftp-client sftp-server
 MINIO=<path>/bin/minio bench/run.sh results s3
 bench/run.sh results ftps -- --row list                 # one row of one group
-SSHD=<path>/usr/sbin/sshd ONESSH_FEED=<folder> bench/run.sh results sftp-client -- --sshnet-async
+SSHD=<path>/usr/sbin/sshd bench/run.sh results sftp-client -- --sshnet-async
 ```
 
-Without `ONESSH_FEED` the SFTP groups are left out of the build. Each group is meant to finish within 20 minutes; a row can
+Each group is meant to finish within 20 minutes; a row can
 be run alone. Options after `--`: `--row`, `--reps` (9), `--warmups` (2), `--large-mb` (512), `--small-count` (200),
 `--list-count` (10000), `--data` (where the served files are kept; `/dev/shm` where there is one, so that the disk is not
 what is measured), `--source` (recorded in the output, for the commit measured) and `--sshnet-async` (SSH.NET's

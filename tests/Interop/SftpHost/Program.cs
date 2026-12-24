@@ -6,7 +6,7 @@
 // names holding it); --log <file> (events and audit records are appended). Anything else is ignored, since some clients add
 // the arguments they would give to ssh.
 //
-// Built with IncludeSftp it can also serve SFTP over SSH: --listen, described in Listen.cs.
+// It can also serve SFTP over SSH: --listen, described in Listen.cs.
 
 using System.Linq;
 using RecursiveAI.OneFileTransfer;
@@ -17,13 +17,11 @@ using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Users;
 
-#if SFTP_SSH
 if (args.Contains("--listen"))
 {
     return await Listen.RunAsync(args);
 }
 
-#endif
 string? root = null;
 string? logPath = null;
 string? reject = null;

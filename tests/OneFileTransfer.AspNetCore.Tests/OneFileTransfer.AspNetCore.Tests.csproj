@@ -12,14 +12,6 @@
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
   </PropertyGroup>
 
-  <!-- The tests of hosted SFTP need the packages built with OneSsh. -->
-  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
-    <DefineConstants>$(DefineConstants);ONEFILETRANSFER_SFTP</DefineConstants>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
-    <Compile Remove="Sftp/**" />
-  </ItemGroup>
-
   <ItemGroup>
     <Using Include="System.Linq" />
     <Using Include="System.Text" />

@@ -10,8 +10,7 @@ PEERS=/path/to/peers bash tests/Interop/Attack/run.sh escape --targets local,mem
 bash tests/Interop/Attack/run.sh flood
 ```
 
-Needs the .NET SDK, bash and curl. SFTP is served over SSH, so the OneSsh package has to be restorable
-(`RestoreAdditionalProjectSources` while it is not published). The `s3` target needs the MinIO binary that
+Needs the .NET SDK, bash and curl. The `s3` target needs the MinIO binary that
 `tools/fetch-s3-peers.sh` puts in `PEERS`; `azure` and `gcs` need Docker (`tools/run-cloud-peer.sh`). `run.sh` starts and
 stops those servers, on three loopback ports from `PORT` (14610). The flood needs Linux: it uses 127.0.0.2 and 127.0.0.3
 and reads `/proc`.

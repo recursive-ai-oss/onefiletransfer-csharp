@@ -141,10 +141,7 @@ dll() {
     [ -n "$dll" ] || { reason="no $assembly under $drivers"; return 1; }
 }
 ftp_dll() { dll Interop/Ftp/OneFileTransfer.Interop.Ftp.csproj; }
-sftp_dll() {
-    [ "${IncludeSftp:-}" = true ] || { skip "IncludeSftp is not true: SFTP over SSH needs OneSsh"; return; }
-    dll Interop/SftpHost/SftpHost.csproj
-}
+sftp_dll() { dll Interop/SftpHost/SftpHost.csproj; }
 dav_dll() { dll Interop/WebDav/OneFileTransfer.Interop.WebDav.csproj; }
 s3_dll() { dll Interop/S3/OneFileTransfer.Interop.S3.csproj; }
 
@@ -427,7 +424,6 @@ done
 export AWS_EC2_METADATA_DISABLED=true
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
 unset SSH_AUTH_SOCK DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
-export IncludeSftp=${IncludeSftp:-true}
 
 # Every name is checked before anything runs.
 selected=()

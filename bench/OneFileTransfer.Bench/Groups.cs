@@ -50,11 +50,9 @@ internal static partial class Groups
     {
         "ftp" or "ftps" or "webdav" => StartServersAsync(name, setup),
         "s3" => StartS3Async(setup),
-#if SFTP_SSH
         "sftp-client" => StartSftpClientAsync(setup),
         "sftp-server" => StartSftpServerAsync(setup),
-#endif
-        _ => throw new InvalidOperationException($"Build with -p:IncludeSftp=true to run {name}."),
+        _ => throw new InvalidOperationException($"There is no group {name}."),
     };
 
     public static string VersionOf(Type type) =>

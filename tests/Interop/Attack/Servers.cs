@@ -10,11 +10,9 @@ using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 using RecursiveAI.OneFileTransfer.WebDav;
-#if SFTP_SSH
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneSsh.Client;
 using RecursiveAI.OneSsh.Server;
-#endif
 
 namespace RecursiveAI.OneFileTransfer.Interop.Attack;
 
@@ -47,9 +45,7 @@ internal sealed class RunningServer : IAsyncDisposable
 
     public int Port { get; private set; }
 
-#if SFTP_SSH
     public ISshHostKeyVerifier? HostKey { get; private set; }
-#endif
 
     /// <summary>The public half of the SFTP host key, for a client in another process.</summary>
     public string HostKeyBlob { get; private set; } = "-";
@@ -81,7 +77,6 @@ internal sealed class RunningServer : IAsyncDisposable
                 });
                 (running._server, running.Port) = (ftp, ftp.LocalEndPoint.Port);
                 break;
-#if SFTP_SSH
             case "sftp":
                 var key = new SshHostKey(SftpHostKey.LoadOrCreate(Path.Combine(work, "host_key")));
                 var sftp = SftpServer.Start(new SftpServerSettings { Host = host, EndPoint = loopback, HostKeys = [key] });
@@ -89,7 +84,6 @@ internal sealed class RunningServer : IAsyncDisposable
                 running.HostKey = SshHostKeyVerifiers.PublicKey(key.PublicKey);
                 running.HostKeyBlob = AuthorizedKeysUserProvider.Fingerprint(key.PublicKey.Blob.Span);
                 break;
-#endif
             case "webdav":
                 var webdav = WebDavServer.Start(new WebDavServerSettings { Host = host, EndPoint = loopback, Tls = Tls(), OnError = onError });
                 (running._server, running.Port) = (webdav, webdav.LocalEndPoint.Port);
@@ -132,7 +126,7 @@ internal sealed class RunningServer : IAsyncDisposable
 
                 break;
             default:
-                throw new ArgumentException("This build does not serve " + protocol + "; SFTP needs IncludeSftp=true.");
+                throw new ArgumentException("There is no server for " + protocol + ".");
         }
 
         return running;

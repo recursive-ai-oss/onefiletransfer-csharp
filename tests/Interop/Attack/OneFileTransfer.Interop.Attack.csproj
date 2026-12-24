@@ -9,14 +9,6 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
-  <!-- SFTP is only served over SSH with OneSsh. -->
-  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
-    <DefineConstants>$(DefineConstants);SFTP_SSH</DefineConstants>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
-    <Compile Remove="Sftp*.cs" />
-  </ItemGroup>
-
   <ItemGroup>
     <Using Include="System.Linq" />
     <Using Include="System.Text" />

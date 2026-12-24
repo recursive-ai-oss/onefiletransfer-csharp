@@ -14,11 +14,6 @@
     <ArtifactsPath Condition="'$(ONEFILETRANSFER_ARTIFACTS)' == ''">$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
   </PropertyGroup>
 
-  <PropertyGroup Label="Optional packages">
-    <!-- The SFTP package builds on OneSsh. It is left empty and unpacked unless this is true. -->
-    <IncludeSftp Condition="'$(IncludeSftp)' == ''">false</IncludeSftp>
-  </PropertyGroup>
-
   <PropertyGroup Label="Language and analysis">
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>

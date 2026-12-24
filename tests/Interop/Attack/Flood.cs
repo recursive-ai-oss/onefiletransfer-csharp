@@ -12,9 +12,7 @@ using RecursiveAI.OneFileTransfer.As2;
 using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Limits;
 using RecursiveAI.OneFileTransfer.Sessions;
-#if SFTP_SSH
 using RecursiveAI.OneSsh.Client;
-#endif
 
 namespace RecursiveAI.OneFileTransfer.Interop.Attack;
 
@@ -511,9 +509,7 @@ internal static class Flood
         public static Peer Create(string protocol, int port, string hostKey, string work) => protocol switch
         {
             "ftp" or "ftps" => new FtpPeer(port, protocol == "ftps"),
-#if SFTP_SSH
             "sftp" => new SftpPeer(port, hostKey),
-#endif
             "webdav" => new WebDavPeer(port),
             "s3" => new S3Peer(port),
             "as2" => new As2Peer(port, work),
@@ -610,7 +606,6 @@ internal static class Flood
         }
     }
 
-#if SFTP_SSH
     private sealed class SftpPeer(int port, string fingerprint) : Peer
     {
         private readonly ISshHostKeyVerifier _hostKey = SshHostKeyVerifiers.Fingerprint(fingerprint);
@@ -682,7 +677,6 @@ internal static class Flood
             public void Dispose() => client.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
     }
-#endif
 
     // A request whose body does not arrive keeps its session for as long as the body is waited for.
     private static async Task<IDisposable?> HoldPutAsync(Wire wire, string head)

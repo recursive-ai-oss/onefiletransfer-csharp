@@ -77,9 +77,6 @@ read.
   `TransferSession`. One session may serve several channels at once. Only asynchronous stream calls are made.
 - `SftpClient.ConnectAsync(input, output, ...)` returns a client.
 
-The SSH parts are built when the `IncludeSftp` MSBuild property is true, which needs a package source holding the
-`RecursiveAI.OneSsh` version `OneSshVersion` names.
-
 ## Versions
 
 The server speaks versions 3 to 6 (draft-ietf-secsh-filexfer-02, -04, -05 and -13) and answers with the lower of the
@@ -333,14 +330,14 @@ temporary name off (Preferences, Transfer, Endurance; `put -resumesupport=off` i
 
 ## Interoperability checks
 
-With `IncludeSftp`, the tests also run OpenSSH against the server and the client against `sshd`, when these are set:
+The tests also run OpenSSH against the server and the client against `sshd`, when these are set:
 `ONEFILETRANSFER_OPENSSH` (the directory of `ssh`, `sftp` and `ssh-keygen`), `ONEFILETRANSFER_SSHD` (an `sshd` program,
 run unprivileged on loopback with its own keys and configuration) and `ONEFILETRANSFER_S3_ENDPOINT`. Observed with
 OpenSSH 10.2p1: `sftp` logs in by key and by password, uploads, lists, downloads, renames and deletes on the local and S3
 targets; the client pulls a file from `sshd`.
 
 - `tests/Interop/Sftp/winscp.ps1` (Windows) and `tests/Interop/Sftp/filezilla.sh` (Linux) repeat the WinSCP and FileZilla
-  checks against `tests/Interop/SftpHost`, built with `IncludeSftp`.
+  checks against `tests/Interop/SftpHost`.
 - `tests/Interop/openssh-sftp.sh` runs OpenSSH's `sftp -D` against the host in `tests/Interop/SftpHost`.
 - `tools/fetch-sftp-peers.sh` unpacks OpenSSH's `sftp-server`; set `ONEFILETRANSFER_SFTP_SERVER` to run the client tests
   against it.

@@ -1,8 +1,8 @@
 # ASP.NET Core hosting
 
 `RecursiveAI.OneFileTransfer.AspNetCore` serves the protocols from an ASP.NET Core application: S3, WebDAV and AS2 on
-Kestrel, on the application's ports and with its TLS, and FTP/FTPS as a hosted service beside it. A build with the
-`IncludeSftp` property also hosts [SFTP](#sftp).
+Kestrel, on the application's ports and with its TLS, and FTP/FTPS and [SFTP](#sftp) as hosted services
+beside it.
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
@@ -39,7 +39,7 @@ repeat values. Relative file and directory names start at the content root. Dura
 | `s3` | `region`, `baseHostName`, `maxClockSkew`, `maxRequestDocumentBytes`, `contentTagCacheEntries`, `sandboxObjects` |
 | `webDav` | `realm`, `allowBasicOverPlaintext`, `credentialCacheLifetime`, `allowInfiniteDepth`, `maxLockTimeout`, `maxLocksPerUser`, `maxLocks`, `maxPropertyBytesPerUser`, `maxPropertyBytes` |
 | `ftp` | `address`, `port`, `certificate`, `implicitTls`, `allowPlaintextLogin`, `allowClearDataConnections`, `allowAnonymous`, `allowActiveMode`, `passivePorts` (`50000-50100`), `publicAddress`, `dataConnectionTimeout`. Its presence starts the server |
-| `sftp` | `address`, `port` (22), `hostKeys` (a list of `{ "path", "passphrase" }`), `idleTimeout`, `maxVersion`, `maxDataBytes`, `maxOpenHandles`, `maxPendingRequests`, `reorderWindowBytes`, `maxReorderBytes`, `resumeInterruptedUploads` ([sftp](sftp.md)). Its presence starts the server. Needs a build with SFTP |
+| `sftp` | `address`, `port` (22), `hostKeys` (a list of `{ "path", "passphrase" }`), `idleTimeout`, `maxVersion`, `maxDataBytes`, `maxOpenHandles`, `maxPendingRequests`, `reorderWindowBytes`, `maxReorderBytes`, `resumeInterruptedUploads` ([sftp](sftp.md)). Its presence starts the server. |
 | `as2` | `identity` (`name`, `certificates`, `mailAddress`), `partners`, `inboundDirectory`, `overwriteExisting`, `receiptDeliveryAttempts`, `receiptRetryDelay`, `receiptDeliveryTimeout`, `maxPendingReceipts`, `spoolDirectory`, `stateDirectory` |
 
 A permissions list written `[]` gives no permissions. `null` or `{}` in its place is refused, so that a mistake cannot
@@ -68,7 +68,7 @@ which configuration reads like any other source.
 ## Code
 
 `AddOneFileTransfer` returns a builder: `AddStorage` (a custom `IFileStore`), `AddAuthenticator`, `AddIdentityUsers`,
-`ConfigureHost` (events, the pre-commit hook, an audit sink, access keys), `ConfigureFtpServer` and, with SFTP,
+`ConfigureHost` (events, the pre-commit hook, an audit sink, access keys), `ConfigureFtpServer` and
 `ConfigureSftpServer`. Each `Map` method takes
 a function that changes the settings read from configuration:
 
@@ -236,8 +236,7 @@ Entity Framework has its own limits there.
 
 ## SFTP
 
-The server is part of the package when it is built with the `IncludeSftp` MSBuild property, which needs a package source
-holding `RecursiveAI.OneSsh` ([sftp](sftp.md)). Without it an `sftp` object in the configuration stops startup.
+An `sftp` object in the configuration starts an SFTP server ([sftp](sftp.md)).
 
 ```json
 "sftp": { "port": 2222, "hostKeys": [ { "path": "keys/ssh_host_ed25519_key" } ] }
@@ -258,5 +257,5 @@ SFTP logins use the same users as every other protocol: configured passwords and
 and Identity passwords, with the same lockout and two-factor rules. Limits, quotas, session counts and login back-off are
 the shared ones. `SftpServerService.LocalEndPoint` says where the server listens.
 
-`samples/AspNetCoreHost`, built with SFTP, also reads `appsettings.Sftp.json`; make its host key first, as above, at
+`samples/AspNetCoreHost` also reads `appsettings.Sftp.json`; make its host key first, as above, at
 `data/ssh_host_ed25519_key`.

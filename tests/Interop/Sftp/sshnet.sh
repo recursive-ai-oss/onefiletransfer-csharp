@@ -6,8 +6,7 @@
 # Usage: tests/Interop/Sftp/sshnet.sh [work directory]
 #   STORE_DLL         tests/Interop/Store, built, for a target other than local disk (start one with ../target.sh)
 #   SSHNET_PACKAGES   what tools/fetch-sshnet.sh printed
-#   INTEROP_SFTP_HOST tests/Interop/SftpHost built with IncludeSftp=true; built into the work directory when not set, which
-#                     needs a package source that has OneSsh (RestoreAdditionalProjectSources)
+#   INTEROP_SFTP_HOST tests/Interop/SftpHost, built; built into the work directory when not set
 # Needs dotnet and ssh-keygen.
 set -u
 umask 077
@@ -23,7 +22,7 @@ mkdir -p "$work/host/keys" "$work/client"
 
 driver=${INTEROP_SFTP_HOST:-}
 if [ -z "$driver" ]; then
-    IncludeSftp=true ONEFILETRANSFER_ARTIFACTS=$work/artifacts dotnet build "$here/../SftpHost/SftpHost.csproj" -v quiet -clp:NoSummary \
+    ONEFILETRANSFER_ARTIFACTS=$work/artifacts dotnet build "$here/../SftpHost/SftpHost.csproj" -v quiet -clp:NoSummary \
         >"$work/build-host.log" 2>&1 || { cat "$work/build-host.log"; exit 1; }
     driver=$(find "$work/artifacts" -name SftpHost.dll -path '*bin*' | head -n 1)
 fi

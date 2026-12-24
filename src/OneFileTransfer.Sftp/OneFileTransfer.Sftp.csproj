@@ -4,10 +4,6 @@
     <Description>SFTP server and client for .NET. Host an SFTP server inside your application in a few lines, or copy files to and from one, with storage on local disk, Amazon S3, Azure Blob Storage or Google Cloud Storage. Part of OneFileTransfer. Unaffiliated with other products of similar name.</Description>
   </PropertyGroup>
 
-  <PropertyGroup>
-    <IsPackable>$(IncludeSftp)</IsPackable>
-  </PropertyGroup>
-
   <ItemGroup>
     <Using Include="System.Linq" />
     <InternalsVisibleTo Include="$(LibName).Tests" />
@@ -21,12 +17,7 @@
     <ProjectReference Include="../OneFileTransfer/OneFileTransfer.csproj" />
   </ItemGroup>
 
-  <!-- Serving and connecting over SSH needs OneSsh. -->
-  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
-    <Compile Remove="Ssh/**" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'$(IncludeSftp)' == 'true'">
+  <ItemGroup>
     <PackageReference Include="RecursiveAI.OneSsh" />
   </ItemGroup>
 

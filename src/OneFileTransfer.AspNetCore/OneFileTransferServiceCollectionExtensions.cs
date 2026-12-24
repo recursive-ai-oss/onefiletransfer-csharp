@@ -40,10 +40,8 @@ public static class OneFileTransferServiceCollectionExtensions
         services.AddSingleton(static provider => provider.GetRequiredService<FileTransferRuntime>().Storage);
         services.AddSingleton(static provider => new FtpServerService(provider));
         services.AddSingleton<IHostedService>(static provider => provider.GetRequiredService<FtpServerService>());
-#if ONEFILETRANSFER_SFTP
         services.AddSingleton(static provider => new SftpServerService(provider));
         services.AddSingleton<IHostedService>(static provider => provider.GetRequiredService<SftpServerService>());
-#endif
 
         // S3 user metadata is echoed as the bytes the client sent, which Kestrel refuses to write unless told how.
         services.PostConfigure<KestrelServerOptions>(static options =>

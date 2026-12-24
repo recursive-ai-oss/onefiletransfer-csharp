@@ -68,14 +68,7 @@ internal sealed partial class ConfigurationReader
         reader.ReadWebDav(settings.Object("webDav"));
         reader.ReadAs2(settings.Object("as2"));
         reader.ReadFtp(settings.Object("ftp"));
-#if ONEFILETRANSFER_SFTP
         reader.ReadSftp(settings.Object("sftp"));
-#else
-        if (settings.Has("sftp"))
-        {
-            throw settings.Problem("sftp", "SFTP hosting is not part of this build of the package, which is made with the IncludeSftp property");
-        }
-#endif
         settings.Done();
         return reader;
     }

@@ -5,7 +5,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tests\Interop\Sftp\winscp.ps1 -Driver <SftpHost.dll> -WinScp <dir> -Work <dir>
 #
-# <SftpHost.dll> is tests/Interop/SftpHost built with IncludeSftp=true; <dir> is what tools\fetch-winscp.cmd printed.
+# <SftpHost.dll> is tests/Interop/SftpHost, built; <dir> is what tools\fetch-winscp.cmd printed.
 # Needs dotnet and the OpenSSH client's ssh-keygen.
 param(
     [Parameter(Mandatory = $true)] [string] $Driver,

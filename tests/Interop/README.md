@@ -19,9 +19,6 @@ one of our servers, the target is the server's storage; where our client drives 
 side. `target.sh` starts the stand-in for a row and removes it afterwards, and the checks look at what an object store
 holds through this library's own client (`Store/`).
 
-SFTP over SSH needs the OneSsh packages. Until they are on nuget.org, set `RestoreAdditionalProjectSources` to a feed
-that has them (and `OneSshVersion` if the feed has another version). `IncludeSftp` is set by the script.
-
 Logs and the servers' files go under `OFT_WORK`, which must not be below `/tmp`, and one line a row is appended to
 `OFT_WORK/results.txt`. The header of `matrix.sh` lists the other settings.
 

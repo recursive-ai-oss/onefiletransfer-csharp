@@ -11,14 +11,6 @@
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
-  <!-- The SFTP groups need OneSsh, like the SFTP package over SSH. -->
-  <PropertyGroup Condition="'$(IncludeSftp)' == 'true'">
-    <DefineConstants>$(DefineConstants);SFTP_SSH</DefineConstants>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(IncludeSftp)' != 'true'">
-    <Compile Remove="Sftp*.cs" />
-  </ItemGroup>
-
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="FubarDev.FtpServer" />
@@ -28,7 +20,7 @@
     <PackageReference Include="FubarDev.WebDavServer.Locking.InMemory" />
     <PackageReference Include="FubarDev.WebDavServer.Props.Store.InMemory" />
     <PackageReference Include="Newtonsoft.Json" />
-    <PackageReference Include="SSH.NET" Condition="'$(IncludeSftp)' == 'true'" />
+    <PackageReference Include="SSH.NET" />
   </ItemGroup>
 
   <ItemGroup>

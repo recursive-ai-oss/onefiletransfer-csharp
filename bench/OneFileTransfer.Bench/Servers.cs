@@ -9,9 +9,7 @@ using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
 using RecursiveAI.OneFileTransfer.WebDav;
-#if SFTP_SSH
 using RecursiveAI.OneFileTransfer.Sftp;
-#endif
 
 namespace OneFileTransfer.Bench;
 
@@ -73,13 +71,11 @@ internal static class Servers
             case "s3":
                 var s3 = S3Server.Listen(0, tls: null, auth: users, address: IPAddress.Loopback);
                 return new Listening(s3, s3.LocalEndPoint.Port);
-#if SFTP_SSH
             case "sftp":
                 string keys = Path.Combine(directory, "client_key.pub");
                 var auth = new AuthorizedKeysUserProvider(keys, [user]) { StrictModes = false };
                 var sftp = SftpServer.Listen(0, Path.Combine(directory, "host_key"), auth: auth, address: IPAddress.Loopback);
                 return new Listening(sftp, sftp.LocalEndPoint.Port);
-#endif
             default:
                 throw new ArgumentException($"No {protocol} server.", nameof(protocol));
         }

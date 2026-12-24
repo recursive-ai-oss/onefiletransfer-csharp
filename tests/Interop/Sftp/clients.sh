@@ -5,7 +5,7 @@
 # names (start a stand-in with ../target.sh, and set STORE_DLL to ../Store, built).
 #
 # Usage: tests/Interop/Sftp/clients.sh <openssh|lftp|rclone> <SftpHost.dll> <work directory>
-#   <SftpHost.dll>  tests/Interop/SftpHost built with IncludeSftp=true
+#   <SftpHost.dll>  tests/Interop/SftpHost, built
 #   LFTP, RCLONE    the program, when it is not the one on the PATH
 # Needs ssh, ssh-keygen and sftp. Nothing of the caller's SSH configuration, keys or known hosts is read or written.
 set -u
