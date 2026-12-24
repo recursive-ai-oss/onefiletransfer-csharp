@@ -192,7 +192,11 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
 
         VirtualPath storePath = StorePath(path);
-        await DiscardSuspendedAsync(storePath, cancellationToken).ConfigureAwait(false);
+        using (BeginPublishing())
+        {
+            await DiscardSuspendedAsync(storePath, cancellationToken).ConfigureAwait(false);
+        }
+
         IFileUpload inner = await StoreCallAsync(
             () => Store.BeginWriteAsync(storePath, WriteOptions(Permitted(options, existing)), cancellationToken),
             AuditAction.Upload,
@@ -306,6 +310,7 @@ public sealed partial class TransferSession : IAsyncDisposable
             return false;
         }
 
+        using Publication publication = BeginPublishing();
         await DiscardSuspendedAsync(StorePath(path), cancellationToken).ConfigureAwait(false);
         return true;
     }
@@ -376,7 +381,7 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
 
         await RequireDirectoryAsync(path.Parent, AuditAction.CreateDirectory, cancellationToken).ConfigureAwait(false);
-        await StoreAsync(() => Store.CreateDirectoryAsync(StorePath(path), cancellationToken), AuditAction.CreateDirectory, path).ConfigureAwait(false);
+        await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(path), CancellationToken.None), AuditAction.CreateDirectory, path, cancellationToken).ConfigureAwait(false);
         Audit(AuditAction.CreateDirectory, AuditOutcome.Succeeded, path);
     }
 
@@ -394,11 +399,13 @@ public sealed partial class TransferSession : IAsyncDisposable
                     throw new PathNotFoundException("No such file.");
                 }
 
-                await StoreAsync(() => Store.DeleteFileAsync(StorePath(path), cancellationToken), AuditAction.Delete, path).ConfigureAwait(false);
+                // What is kept of an upload over the file goes with it, as part of the same change.
+                using Publication publication = BeginPublishing();
+                await StoreChangeAsync(() => Store.DeleteFileAsync(StorePath(path), CancellationToken.None), AuditAction.Delete, path, cancellationToken).ConfigureAwait(false);
+                await DiscardSuspendedAsync(StorePath(path), CancellationToken.None).ConfigureAwait(false);
                 return -entry.Length;
             },
             cancellationToken).ConfigureAwait(false);
-        await DiscardSuspendedAsync(StorePath(path), cancellationToken).ConfigureAwait(false);
         await DeletedAsync(path, isDirectory: false).ConfigureAwait(false);
     }
 
@@ -420,7 +427,7 @@ public sealed partial class TransferSession : IAsyncDisposable
             {
                 if (!recursive)
                 {
-                    await StoreAsync(() => Store.DeleteDirectoryAsync(StorePath(path), cancellationToken), AuditAction.Delete, path).ConfigureAwait(false);
+                    await StoreChangeAsync(() => Store.DeleteDirectoryAsync(StorePath(path), CancellationToken.None), AuditAction.Delete, path, cancellationToken).ConfigureAwait(false);
                     return 0;
                 }
 
@@ -431,7 +438,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                 {
                     if (!entry.IsDirectory)
                     {
-                        await StoreAsync(() => Store.DeleteFileAsync(StorePath(entry.Path), cancellationToken), AuditAction.Delete, entry.Path).ConfigureAwait(false);
+                        await StoreChangeAsync(() => Store.DeleteFileAsync(StorePath(entry.Path), CancellationToken.None), AuditAction.Delete, entry.Path, cancellationToken).ConfigureAwait(false);
                         freed += entry.Length;
                     }
                 }
@@ -512,6 +519,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                     AuditAction.Rename,
                     source).ConfigureAwait(false);
                 moved = true;
+                await DiscardSuspendedAsync(StorePath(destination), CancellationToken.None).ConfigureAwait(false);
                 return -(to?.Length ?? 0);
             },
             cancellationToken).ConfigureAwait(false);
@@ -520,7 +528,6 @@ public sealed partial class TransferSession : IAsyncDisposable
             return;
         }
 
-        await DiscardSuspendedAsync(StorePath(destination), cancellationToken).ConfigureAwait(false);
         Audit(AuditAction.Rename, AuditOutcome.Succeeded, source, destination);
         if (published is not null)
         {
@@ -602,7 +609,7 @@ public sealed partial class TransferSession : IAsyncDisposable
 
                 if (from.IsDirectory)
                 {
-                    await StoreAsync(() => Store.CreateDirectoryAsync(StorePath(destination), cancellationToken), AuditAction.Copy, destination).ConfigureAwait(false);
+                    await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(destination), CancellationToken.None), AuditAction.Copy, destination, cancellationToken).ConfigureAwait(false);
                 }
 
                 foreach (FileEntry entry in entries)
@@ -618,7 +625,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                     }
                     else if (!(await FindAsync(target, AuditAction.Copy, target, cancellationToken).ConfigureAwait(false) is { IsDirectory: true }))
                     {
-                        await StoreAsync(() => Store.CreateDirectoryAsync(StorePath(target), cancellationToken), AuditAction.Copy, target).ConfigureAwait(false);
+                        await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(target), CancellationToken.None), AuditAction.Copy, target, cancellationToken).ConfigureAwait(false);
                     }
                 }
 
@@ -714,7 +721,7 @@ public sealed partial class TransferSession : IAsyncDisposable
     public async ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken = default)
     {
         Demand(Permissions.Write, AuditAction.Access, path);
-        await StoreAsync(() => Store.SetLastModifiedAsync(StorePath(path), lastModified, cancellationToken), AuditAction.Access, path).ConfigureAwait(false);
+        await StoreChangeAsync(() => Store.SetLastModifiedAsync(StorePath(path), lastModified, CancellationToken.None), AuditAction.Access, path, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The space used and the quota. Any permission is enough. Counting may list every file.</summary>
@@ -800,7 +807,16 @@ public sealed partial class TransferSession : IAsyncDisposable
 
     private static PermissionDeniedException Ending() => new("The session has been ended.");
 
-    // Held around every call that makes something a user's: ending the session refuses new ones and waits for these.
+    // A short change to what the user has. Once started it is not cancelled: whether it happened must be known before the
+    // session can be said to have ended.
+    private async ValueTask StoreChangeAsync(Func<ValueTask> call, AuditAction action, VirtualPath path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using Publication publication = BeginPublishing();
+        await StoreAsync(call, action, path).ConfigureAwait(false);
+    }
+
+    // Held around every call that changes what a user has: ending the session refuses new ones and waits for these.
     private Publication BeginPublishing()
     {
         lock (_lock)
@@ -1102,7 +1118,7 @@ public sealed partial class TransferSession : IAsyncDisposable
     {
         try
         {
-            await StoreAsync(() => Store.DeleteDirectoryAsync(StorePath(directory), cancellationToken), AuditAction.Delete, directory).ConfigureAwait(false);
+            await StoreChangeAsync(() => Store.DeleteDirectoryAsync(StorePath(directory), CancellationToken.None), AuditAction.Delete, directory, cancellationToken).ConfigureAwait(false);
         }
         catch (PathNotFoundException)
         {
@@ -1234,6 +1250,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                             throw new RemoteStorageException("The file changed while it was being copied.");
                         }
 
+                        using Publication publication = BeginPublishing();
                         await upload.CommitAsync(cancellationToken).ConfigureAwait(false);
                     }
                 }

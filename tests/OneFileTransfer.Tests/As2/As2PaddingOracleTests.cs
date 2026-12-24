@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using RecursiveAI.OneCrypto;
 using RecursiveAI.OneCrypto.Asn1;
@@ -107,5 +108,21 @@ public sealed class As2PaddingOracleTests
         using As2OutgoingMessage sent = await As2Exchange.Build(BobPartner with { Sign = false, Cipher = As2ContentCipher.Aes256Gcm });
         using As2IncomingMessage received = await As2Exchange.Receive(sent.Headers, As2Exchange.Bytes(sent.Content));
         Assert.Equal(As2Disposition.InsufficientMessageSecurity, received.Disposition);
+    }
+
+    [Fact]
+    public void APkcs12KeyLoadedByTheKeyPairGetsTheEvenTiming()
+    {
+        byte[] pkcs12 = BobCertificate.Export(X509ContentType.Pkcs12, "test-only");
+        As2KeyPair pair = As2KeyPair.FromPkcs12(pkcs12, "test-only");
+        using (pair.PublicCertificate)
+        {
+            Assert.True(pair.HasEvenDecryptionTiming);
+            Assert.True(pair.HasRsaKeyBytes);
+        }
+
+        // Without the flag, Windows and macOS keep the key from being exported, and the pair says so.
+        using X509Certificate2 kept = X509CertificateLoader.LoadPkcs12(pkcs12, "test-only");
+        Assert.Equal(!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS(), new As2KeyPair(kept).HasEvenDecryptionTiming);
     }
 }

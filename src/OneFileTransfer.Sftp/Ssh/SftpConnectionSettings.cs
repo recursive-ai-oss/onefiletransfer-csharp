@@ -1,4 +1,5 @@
 using RecursiveAI.OneCrypto.Keys;
+using RecursiveAI.OneFileTransfer.Limits;
 using RecursiveAI.OneSsh.Client;
 
 namespace RecursiveAI.OneFileTransfer.Sftp;
@@ -37,7 +38,7 @@ public sealed record SftpConnectionSettings
     public ISigningKey? PrivateKey { get; init; }
 
     /// <summary>How long to wait for the TCP connection; 30 seconds. Logging in then has two minutes.</summary>
-    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan ConnectTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// How the SFTP client behaves. <see cref="SftpClientSettings.LeaveOpen"/> does not apply: the client owns its connection.

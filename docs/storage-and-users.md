@@ -44,8 +44,12 @@ which users changed.
   connection that carries it: FTP (421 when no transfer is running), the whole SSH connection for SFTP, and the HTTP
   connection of a running WebDAV, S3 or AS2 request. A front end of your own should watch `Ended`.
 - Transfers in progress stop as when a connection is lost. Nothing half-written is published; a partial upload is kept or
-  discarded as after a lost connection. When the call returns, those sessions publish nothing more: it waits for a commit,
-  rename or copy that was already being stored.
+  discarded as after a lost connection.
+- When the call returns, those sessions change nothing more in the storage target: nothing is published, deleted, renamed,
+  copied or created. The call waits for a change the target is already making, so it takes as long as that change does
+  (the rename of a large directory on an object store, for instance); its cancellation token stops the waiting. A recursive
+  delete or copy stops where it is and leaves the rest. A request a remote service had not answered when the connection was
+  cut may still be carried out by the service.
 - A login checked before the call and not yet finished opens no session, and a remembered HTTP login is checked again.
 - Nothing stops the user logging in again. A client that retries does so, with what the provider says then.
 - Kept uploads, pending multipart uploads and WebDAV locks stay until they expire or are removed.

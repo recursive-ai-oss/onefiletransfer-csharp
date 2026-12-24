@@ -485,6 +485,17 @@ internal sealed partial class ConfigurationReader
 
     private As2KeyPair ReadKeyPair(SettingsObject settings)
     {
+        // A PKCS#12 file is loaded by AS2 itself, which needs its key exportable where a server certificate does not.
+        if (settings.String("thumbprint") is null && settings.String("keyPath") is null && settings.String("path") is { } file
+            && !IsPemName(file))
+        {
+            string full = FullPath(file);
+            string? password = settings.String("password");
+            settings.Done();
+            return Load(settings, "path", "not a readable AS2 certificate with its RSA or ECDSA private key, or the password is wrong",
+                () => As2KeyPair.FromPkcs12File(full, password));
+        }
+
         X509Certificate2 certificate = ReadServerCertificate(settings, out X509Certificate2Collection? intermediates);
         foreach (X509Certificate2 intermediate in intermediates ?? [])
         {
@@ -549,6 +560,9 @@ internal sealed partial class ConfigurationReader
             settings, name, "not a readable certificate file", () => X509CertificateLoader.LoadCertificateFromFile(FullPath(file)))).ToList();
 
     // { "path": "server.pfx", "password": "..." }, { "path": "cert.pem", "keyPath": "key.pem" } or { "thumbprint": "..." }.
+    private static bool IsPemName(string path) =>
+        path.EndsWith(".pem", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".crt", StringComparison.OrdinalIgnoreCase);
+
     private X509Certificate2 ReadServerCertificate(SettingsObject settings, out X509Certificate2Collection? intermediates)
     {
         string? thumbprint = settings.String("thumbprint");
@@ -564,8 +578,7 @@ internal sealed partial class ConfigurationReader
             string path = FullPath(settings.Required("path"));
             string? keyPath = settings.String("keyPath");
             string? password = settings.String("password");
-            bool pem = keyPath is not null || path.EndsWith(".pem", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith(".crt", StringComparison.OrdinalIgnoreCase);
+            bool pem = keyPath is not null || IsPemName(path);
             loaded = Load(settings, "path", "not a readable certificate with its private key, or the password is wrong", () => pem
                 ? TlsSettings.FromPemFiles(path, keyPath is null ? null : FullPath(keyPath))
                 : TlsSettings.FromPkcs12File(path, password));

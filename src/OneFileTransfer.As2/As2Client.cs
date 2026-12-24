@@ -1,4 +1,5 @@
 using System.Net.Http;
+using RecursiveAI.OneFileTransfer.Limits;
 
 namespace RecursiveAI.OneFileTransfer.As2;
 
@@ -35,13 +36,13 @@ public sealed record As2ClientSettings
     public int MaxAttempts { get; init; } = 3;
 
     /// <summary>The wait before the second attempt, doubling after that; 2 seconds.</summary>
-    public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(2);
+    public TimeSpan RetryDelay { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(2);
 
     /// <summary>The longest wait between attempts; 1 minute.</summary>
-    public TimeSpan MaxRetryDelay { get; init; } = TimeSpan.FromMinutes(1);
+    public TimeSpan MaxRetryDelay { get; init => field = Durations.Wait(value); } = TimeSpan.FromMinutes(1);
 
     /// <summary>The time one attempt may take, the synchronous receipt included; 10 minutes.</summary>
-    public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(10);
+    public TimeSpan Timeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromMinutes(10);
 }
 
 /// <summary>How a send ended, once the partner had the message.</summary>

@@ -1,3 +1,5 @@
+using RecursiveAI.OneFileTransfer.Limits;
+
 namespace RecursiveAI.OneFileTransfer.Sftp;
 
 /// <summary>
@@ -46,7 +48,7 @@ public sealed partial record SftpServerSettings
     /// The channel is closed when nothing is asked of it for this long, or a reply cannot be sent for this long; 5 minutes.
     /// <see cref="Timeout.InfiniteTimeSpan"/> turns this off.
     /// </summary>
-    public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(5);
+    public TimeSpan IdleTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromMinutes(5);
 
     internal int MaxPacketBytes => MaxDataBytes + 1024;
 

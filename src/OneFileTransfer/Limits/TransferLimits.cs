@@ -2,7 +2,9 @@ namespace RecursiveAI.OneFileTransfer.Limits;
 
 /// <summary>
 /// The limits one <see cref="Sessions.TransferHost"/> enforces, and passes to the protocol servers that share it. All are on by
-/// default. Sizes are bytes.
+/// default. Sizes are bytes. A time to wait is at most 24 days (int.MaxValue milliseconds) or
+/// <see cref="Timeout.InfiniteTimeSpan"/>, a back-off or the memory of failures at most 365 days; setting more, or less than
+/// zero, throws <see cref="ArgumentOutOfRangeException"/>.
 /// </summary>
 public sealed record TransferLimits
 {
@@ -34,16 +36,19 @@ public sealed record TransferLimits
     public int MaxConcurrentLoginsPerAddress { get; init; } = 16;
 
     /// <summary>The first wait after too many failures; it doubles with each further one. 1 second.</summary>
-    public TimeSpan LoginBackoff { get; init; } = TimeSpan.FromSeconds(1);
+    public TimeSpan LoginBackoff { get; init => field = Durations.Period(value); } = TimeSpan.FromSeconds(1);
 
     /// <summary>The longest wait imposed on an address; 15 minutes.</summary>
-    public TimeSpan MaxLoginBackoff { get; init; } = TimeSpan.FromMinutes(15);
+    public TimeSpan MaxLoginBackoff { get; init => field = Durations.Period(value); } = TimeSpan.FromMinutes(15);
 
     /// <summary>The longest wait imposed on a user name; 1 minute, so the real user is not locked out for long.</summary>
-    public TimeSpan MaxUserLoginBackoff { get; init; } = TimeSpan.FromMinutes(1);
+    public TimeSpan MaxUserLoginBackoff { get; init => field = Durations.Period(value); } = TimeSpan.FromMinutes(1);
 
-    /// <summary>Failures are forgotten after this long without another; 15 minutes. A successful login does not clear them.</summary>
-    public TimeSpan LoginFailureMemory { get; init; } = TimeSpan.FromMinutes(15);
+    /// <summary>
+    /// Failures are forgotten after this long without another, counted from the end of the back-off where the last one led to
+    /// a back-off; 15 minutes. A successful login does not clear them.
+    /// </summary>
+    public TimeSpan LoginFailureMemory { get; init => field = Durations.Period(value); } = TimeSpan.FromMinutes(15);
 
     /// <summary>The longest user name, in characters; 256.</summary>
     public int MaxUserNameLength { get; init; } = 256;
@@ -76,10 +81,10 @@ public sealed record TransferLimits
     public int MaxRequestDocumentBytes { get; init; } = 1024 * 1024;
 
     /// <summary>How long a peer may take to authenticate; 1 minute. Enforced by the protocol server.</summary>
-    public TimeSpan LoginTimeout { get; init; } = TimeSpan.FromMinutes(1);
+    public TimeSpan LoginTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromMinutes(1);
 
     /// <summary>How long a connection may stay silent; 5 minutes. Enforced by the protocol server.</summary>
-    public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(5);
+    public TimeSpan IdleTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromMinutes(5);
 
     /// <summary>The most header fields, and the most trailer fields, of an HTTP request; 100. Enforced by the protocol server.</summary>
     public int MaxRequestHeaders { get; init; } = 100;
@@ -88,7 +93,7 @@ public sealed record TransferLimits
     /// How long an HTTP request line and headers may take to arrive, and how long a new connection may wait before its first
     /// request; 30 seconds. Enforced by the protocol server.
     /// </summary>
-    public TimeSpan RequestHeaderTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan RequestHeaderTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// The slowest rate, in bytes per second, at which an HTTP request body may arrive once <see cref="RequestBodyGracePeriod"/>
@@ -101,7 +106,7 @@ public sealed record TransferLimits
     /// How long an HTTP request body may stall, or run below the minimum rate, before it is dropped; 30 seconds. Enforced by
     /// the protocol server.
     /// </summary>
-    public TimeSpan RequestBodyGracePeriod { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan RequestBodyGracePeriod { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// The most bytes of a request body nobody read that are read and dropped to keep the connection; 1 MiB. Beyond it the
@@ -121,7 +126,7 @@ public sealed record TransferLimits
     /// How long a connection may keep the server waiting to send before <see cref="MinResponseBytesPerSecond"/> applies; 30
     /// seconds. Counted over all the responses of one connection. Enforced by the HTTP server.
     /// </summary>
-    public TimeSpan ResponseGracePeriod { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan ResponseGracePeriod { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// The most failed TLS handshakes reported as audit events in one minute, over all peers, and never more than one a minute for

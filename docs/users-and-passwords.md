@@ -136,7 +136,7 @@ The protocol verifies that the peer holds the private key before it asks; a prov
 [options] keytype base64-key [comment]
 ```
 
-Key types: `ssh-ed25519`, `ssh-rsa` (1024 bits or more), `ecdsa-sha2-nistp256`/`384`/`521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`/`nistp384`, `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`. A line may be 256 KiB.
+Key types: `ssh-ed25519`, `ssh-rsa` (1024 bits or more), `ecdsa-sha2-nistp256`/`384`/`521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`/`nistp384`, `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`. A line may be 256 KiB. A security key (`sk-`) has to be touched: a signature made without its user present is refused.
 
 As in sshd, **a line ends at LF only**, and only space and tab separate fields. CRLF files work. A carriage return in the middle of a line does not end it: in the comment it is part of the comment, so text after it is not a key of its own, and in the options the line is refused. A line with a NUL is refused.
 

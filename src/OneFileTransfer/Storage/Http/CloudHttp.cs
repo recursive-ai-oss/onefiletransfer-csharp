@@ -2,10 +2,11 @@ using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
-using System.Security.Cryptography.X509Certificates;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Xml;
+using RecursiveAI.OneFileTransfer.Limits;
 
 namespace RecursiveAI.OneFileTransfer.Stores;
 
@@ -16,15 +17,15 @@ public sealed record CloudRetrySettings
     public int MaxAttempts { get; init; } = 4;
 
     /// <summary>The longest first wait; 200 ms. Each further one doubles, and the actual wait is random below it.</summary>
-    public TimeSpan BaseDelay { get; init; } = TimeSpan.FromMilliseconds(200);
+    public TimeSpan BaseDelay { get; init => field = Durations.Wait(value); } = TimeSpan.FromMilliseconds(200);
 
     /// <summary>The longest wait, also for a server's <c>Retry-After</c>; 20 seconds.</summary>
-    public TimeSpan MaxDelay { get; init; } = TimeSpan.FromSeconds(20);
+    public TimeSpan MaxDelay { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// How long one attempt may take to send its request and receive the reply, and how long a download may stall; 5 minutes.
     /// </summary>
-    public TimeSpan AttemptTimeout { get; init; } = TimeSpan.FromMinutes(5);
+    public TimeSpan AttemptTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromMinutes(5);
 }
 
 /// <summary>What may safely be sent again.</summary>

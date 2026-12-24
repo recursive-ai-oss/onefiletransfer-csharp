@@ -431,4 +431,94 @@ public sealed class LoginWaitTests
 
         Assert.Equal(0, host.LoginsWaiting);
     }
+
+    [Fact]
+    public void AFailureCountsWhenTheTableIsFull()
+    {
+        var throttle = new LoginThrottle(new TransferLimits { MaxLoginFailuresPerAddress = 1 }, new ManualTime());
+        for (int i = 0; throttle.Count < LoginThrottle.MaxEntries - 1; i++)
+        {
+            throttle.Fail(null, "filler" + i);
+        }
+
+        var peer = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 1);
+        throttle.TryBegin(peer, "victim", out _)!.Fail();
+
+        Assert.Null(throttle.TryBegin(peer, "another", out _));
+    }
+
+    [Fact]
+    public async Task AVeryLongPatienceIsWaitedOut()
+    {
+        var throttle = new LoginThrottle(new TransferLimits { MaxConcurrentLoginsPerAddress = 1 }, TimeProvider.System);
+        var peer = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 1);
+        LoginThrottle.Attempt first = throttle.TryBegin(peer, "a", out _)!;
+        Task<LoginThrottle.Admission> waiting = throttle
+            .AdmitAsync(peer, "b", LoginThrottle.Claim.AddressAndName, TimeSpan.FromDays(60), null, default).AsTask();
+        first.Release();
+
+        LoginThrottle.Admission admission = await waiting.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.NotNull(admission.Attempt);
+        Assert.Equal(0, throttle.Waiting);
+    }
+
+    [Fact]
+    public async Task AWaitThatThrowsLeavesNoWaiterBehind()
+    {
+        var throttle = new LoginThrottle(new TransferLimits { MaxConcurrentLoginsPerAddress = 1 }, TimeProvider.System);
+        var peer = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 1);
+        using LoginThrottle.Attempt first = throttle.TryBegin(peer, "a", out _)!;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await throttle.AdmitAsync(
+            peer, "b", LoginThrottle.Claim.AddressAndName, TimeSpan.FromMinutes(5), () => throw new InvalidOperationException(), default));
+
+        Assert.Equal(0, throttle.Waiting);
+    }
+
+    [Fact]
+    public void ATimeTooLongForATimerIsRefusedWhenItIsSet()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>("LoginTimeout", () => new TransferLimits { LoginTimeout = TimeSpan.FromDays(60) });
+        Assert.Throws<ArgumentOutOfRangeException>("IdleTimeout", () => new TransferLimits { IdleTimeout = TimeSpan.MaxValue });
+        Assert.Throws<ArgumentOutOfRangeException>(
+            "LoginFailureMemory", () => new TransferLimits { LoginFailureMemory = TimeSpan.MaxValue });
+        Assert.Throws<ArgumentOutOfRangeException>(
+            "DataConnectionTimeout",
+            () => new FtpServerSettings { Host = null!, DataConnectionTimeout = TimeSpan.FromDays(60) });
+        var longest = new TransferLimits { LoginTimeout = TimeSpan.FromDays(24), IdleTimeout = Timeout.InfiniteTimeSpan };
+        Assert.Equal(TimeSpan.FromDays(24), longest.LoginTimeout);
+    }
+
+    [Fact]
+    public void TheEndOfTheLongestBackOffIsNotAFreshStart()
+    {
+        var time = new ManualTime();
+        var limits = new TransferLimits();
+        var throttle = new LoginThrottle(limits, time);
+        var peer = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 1);
+        int Burst()
+        {
+            var attempts = new List<LoginThrottle.Attempt>();
+            while (attempts.Count < 100 && throttle.TryBegin(peer, "name" + attempts.Count, out _) is { } attempt)
+            {
+                attempts.Add(attempt);
+            }
+
+            attempts.ForEach(attempt => attempt.Fail());
+            return attempts.Count;
+        }
+
+        Assert.Equal(16, Burst());
+
+        time.Now += limits.MaxLoginBackoff + TimeSpan.FromSeconds(1);
+        Assert.Equal(1, Burst());
+        Assert.Null(throttle.TryBegin(peer, "next", out TimeSpan retryAfter));
+        Assert.Equal(limits.MaxLoginBackoff, retryAfter);
+
+        // Quiet for the whole memory time after the wait was over.
+        time.Now += limits.MaxLoginBackoff + limits.LoginFailureMemory;
+        Assert.Equal(1, Burst());
+        time.Now += limits.MaxLoginBackoff + limits.LoginFailureMemory + TimeSpan.FromSeconds(1);
+        Assert.Equal(16, Burst());
+    }
 }
