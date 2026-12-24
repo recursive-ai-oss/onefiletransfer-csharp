@@ -14,6 +14,7 @@
 #
 # duck is a Java program and finds the home directory from the account, whatever HOME says. So it runs under bwrap, where
 # only the system, the package itself and the work directory exist, with a directory of this run in place of the home.
+# The home is mounted first, so that a work directory below it is still there afterwards.
 set -u
 umask 077
 
@@ -112,7 +113,7 @@ fi
 
 sandbox=(bwrap --die-with-parent --unshare-pid --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin
     --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc /etc --proc /proc --dev /dev --tmpfs /tmp
-    --ro-bind "$duck_root/opt/duck" /opt/duck --bind "$work" "$work" --bind "$work/home" "$account_home"
+    --ro-bind "$duck_root/opt/duck" /opt/duck --bind "$work/home" "$account_home" --bind "$work" "$work"
     --setenv HOME "$account_home" --unsetenv DBUS_SESSION_BUS_ADDRESS
     --setenv JAVA_TOOL_OPTIONS "-Djavax.net.ssl.trustStore=$work/trust -Djavax.net.ssl.trustStorePassword=changeit")
 # duck <arguments>: its transcript, one line per step, in $work/duck.log (replaced) and $work/duck-<protocols>.log (kept).
