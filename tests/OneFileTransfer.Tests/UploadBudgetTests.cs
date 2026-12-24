@@ -57,13 +57,19 @@ public class UploadBudgetTests
         });
         var store = new S3FileStore(client, "bucket");
         byte[] data = new byte[40 * MiB];
-        var uploads = new List<IFileUpload>();
         var writes = new List<Task>();
         for (int i = 0; i < 6; i++)
         {
             IFileUpload upload = await store.BeginWriteAsync(VirtualPath.Parse("f" + i), new FileWriteOptions());
-            uploads.Add(upload);
-            writes.Add(upload.WriteAsync(data).AsTask());
+
+            // Ended as soon as written: an upload that stays open keeps the share of the part it is filling.
+            writes.Add(Task.Run(async () =>
+            {
+                await using (upload)
+                {
+                    await upload.WriteAsync(data);
+                }
+            }));
         }
 
         await Task.Delay(1000);
@@ -81,11 +87,6 @@ public class UploadBudgetTests
             catch (RemoteStorageException) when (serviceFails)
             {
             }
-        }
-
-        foreach (IFileUpload upload in uploads)
-        {
-            await upload.DisposeAsync();
         }
 
         Assert.Equal(0, client.UploadBudget.Used);
