@@ -20,7 +20,8 @@ public sealed class GcsClient
 {
     internal const int ChunkAlignment = 256 * 1024;
 
-    private const int MaxDocumentBytes = 32 * 1024 * 1024;
+    // A document costs some fifteen times its size once parsed. A full page of 1000 names of the longest kind, escaped, fits.
+    private const int MaxDocumentBytes = 8 * 1024 * 1024;
     private const int MaxMetadataBytes = 8 * 1024;
     private const int MaxNameBytes = 1024;
     private const string JsonType = "application/json; charset=utf-8";
@@ -199,6 +200,9 @@ public sealed class GcsClient
         ArgumentNullException.ThrowIfNull(prefix);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxResults, 1);
         var url = new StringBuilder($"{_root}/storage/v1/b/{RequireBucket(bucket)}/o?maxResults={CloudHttp.Number(Math.Min(maxResults, 1000))}");
+
+        // Only what is read, so that custom metadata, up to 8 KiB an object, does not make a page too large.
+        url.Append("&fields=items(name,size,generation,updated),prefixes,nextPageToken");
         if (prefix.Length > 0)
         {
             url.Append("&prefix=").Append(Uri.EscapeDataString(prefix));
