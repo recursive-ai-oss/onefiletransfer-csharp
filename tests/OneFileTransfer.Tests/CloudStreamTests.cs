@@ -114,4 +114,32 @@ public sealed class CloudStreamTests
 
         Assert.Equal(["first ", "second"], bucket.Composed);
     }
+
+    private static FakeHandler Answering(HttpStatusCode status) => new((_, _) => FakeHandler.Reply(status, "content"));
+
+    [Theory]
+    [InlineData("s3")]
+    [InlineData("azure")]
+    [InlineData("gcs")]
+    public async Task AnOpenedFileHasTheLengthTheServiceDeclared(string service)
+    {
+        foreach ((ByteRange range, HttpStatusCode status, long expected) in new[]
+        {
+            (ByteRange.All, HttpStatusCode.OK, 7L),
+            (new ByteRange(0, 3), HttpStatusCode.PartialContent, 3L),
+        })
+        {
+            FakeHandler handler = Answering(status);
+            IFileStore store = service switch
+            {
+                "s3" => new S3FileStore("bucket", new S3ClientSettings { Credentials = AwsCredentialProviders.Static("test-access-key", "test-secret-key"), HttpHandler = handler }),
+                "azure" => new AzureBlobFileStore("container", new AzureBlobClientSettings { AccountName = "account", Credentials = AzureCredentialProviders.Static(AzureCredential.SharedKey("account", "dGVzdC1rZXk=")), HttpHandler = handler }),
+                _ => new GcsFileStore("bucket", Gcs(handler)),
+            };
+
+            await using Stream opened = await store.OpenReadAsync(VirtualPath.Parse("/f"), range);
+
+            Assert.Equal(expected, opened.Length);
+        }
+    }
 }
