@@ -33,6 +33,8 @@ internal sealed class As2Bob : IAsyncDisposable
 
     public As2Server Server { get; private set; } = null!;
 
+    public TransferHost Host { get; private set; } = null!;
+
     public Uri Url => new($"http://127.0.0.1:{Server.LocalEndPoint.Port}/as2");
 
     /// <summary>Alice's profile of this server.</summary>
@@ -61,12 +63,18 @@ internal sealed class As2Bob : IAsyncDisposable
             {
                 OnUpload = (e, _) =>
                 {
-                    bob.Uploads.Add(e.Path.Value);
+                    // Messages sent at once are stored at once.
+                    lock (bob.Uploads)
+                    {
+                        bob.Uploads.Add(e.Path.Value);
+                    }
+
                     return default;
                 },
                 PreCommit = preCommit is null ? null : (e, _) => new(preCommit(e)),
             },
         });
+        bob.Host = host;
         var settings = new As2ServerSettings
         {
             Host = host,
@@ -551,6 +559,102 @@ public sealed class As2TransportTests
         Assert.Equal(60, bob.Uploads.Count);
         Assert.Equal(60, (await bob.FilesAsync()).Length);
         messages.ForEach(m => m.Dispose());
+    }
+
+    // The message is held once its signature has verified, and others from the same address then take every place they can.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    public async Task AVerifiedMessageIsStoredThoughOthersFromItsAddressAreInProgress(int places)
+    {
+        var store = new HeldStore();
+        await using As2Bob bob = As2Bob.Start(
+            limits: new TransferLimits { MaxConcurrentLoginsPerAddress = places }, configure: s => s with { Store = store });
+        using As2OutgoingMessage message = await Build(BobPartner);
+        var reply = As2Raw.PostAsync(bob.Url, message);
+        await store.Reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var connection = new TransferConnection("as2", new IPEndPoint(IPAddress.Loopback, 1), false);
+        var others = Enumerable.Range(0, places)
+            .Select(_ => bob.Host.WaitForAttemptAsync(connection, Alice, default).AsTask()).ToArray();
+        store.Resume.SetResult();
+        (int status, _, byte[] body) = await reply.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(200, status);
+        Assert.DoesNotContain("processed/", Encoding.Latin1.GetString(body), StringComparison.Ordinal);
+        Assert.Single(bob.Uploads);
+        Assert.DoesNotContain(bob.Audit, a => a.Outcome == AuditOutcome.Denied);
+        foreach (var other in others)
+        {
+            (await other.WaitAsync(TimeSpan.FromSeconds(30)))!.Release();
+        }
+    }
+
+    [Fact]
+    public async Task AMessageThatGetsNoTurnInTimeIsToBeSentAgainAndNothingCountsAgainstIt()
+    {
+        await using As2Bob bob = As2Bob.Start(
+            limits: new TransferLimits { MaxConcurrentLoginsPerAddress = 1, LoginTimeout = TimeSpan.FromSeconds(3) });
+        using As2OutgoingMessage message = await Build(BobPartner);
+        var connection = new TransferConnection("as2", new IPEndPoint(IPAddress.Loopback, 1), false);
+        var other = (await bob.Host.WaitForAttemptAsync(connection, Alice, default))!;
+
+        (int status, As2Headers headers, _) = await As2Raw.PostAsync(bob.Url, message);
+        other.Release();
+
+        Assert.Equal(503, status);
+        Assert.Equal("5", headers["Retry-After"]);
+        Assert.DoesNotContain(bob.Audit, a => a.Outcome == AuditOutcome.Denied);
+        Assert.Equal(200, (await As2Raw.PostAsync(bob.Url, message)).Status);
+        Assert.Single(bob.Uploads);
+    }
+
+    [Fact]
+    public async Task APartnerThatIsNoUserCountsAgainstTheNameAndTheAddress()
+    {
+        await using As2Bob bob = As2Bob.Start(
+            AlicePartner with { UserName = "nobody" },
+            limits: new TransferLimits { MaxLoginFailuresPerUser = 1, MaxLoginFailuresPerAddress = 1 });
+        using As2OutgoingMessage message = await Build(BobPartner);
+
+        (_, _, byte[] body) = await As2Raw.PostAsync(bob.Url, message);
+
+        Assert.Contains("authentication-failed", Encoding.Latin1.GetString(body), StringComparison.Ordinal);
+        var elsewhere = new TransferConnection("as2", new IPEndPoint(IPAddress.Parse("192.0.2.9"), 1), false);
+        Assert.Throws<AuthenticationFailedException>(() => bob.Host.ThrowIfBlocked(elsewhere, "nobody"));
+        Assert.Equal(429, (await As2Raw.PostAsync(bob.Url, message)).Status);
+    }
+
+    private sealed class HeldStore : IAs2Store
+    {
+        private readonly As2MemoryStore _inner = new();
+
+        public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask<As2StoredReceipt?> FindReceivedAsync(string partnerName, string messageId, CancellationToken cancellationToken)
+        {
+            Reached.TrySetResult();
+            await Resume.Task.WaitAsync(cancellationToken);
+            return await _inner.FindReceivedAsync(partnerName, messageId, cancellationToken);
+        }
+
+        public ValueTask<bool> HasReceivedSignedAsync(string partnerName, string signatureDigest, CancellationToken cancellationToken) =>
+            _inner.HasReceivedSignedAsync(partnerName, signatureDigest, cancellationToken);
+
+        public ValueTask AddReceivedAsync(
+            string partnerName, string messageId, As2StoredReceipt receipt, IReadOnlyList<string> signatureDigests, CancellationToken cancellationToken) =>
+            _inner.AddReceivedAsync(partnerName, messageId, receipt, signatureDigests, cancellationToken);
+
+        public ValueTask AddSentAsync(string partnerName, string messageId, As2SentMessage sent, CancellationToken cancellationToken) =>
+            _inner.AddSentAsync(partnerName, messageId, sent, cancellationToken);
+
+        public ValueTask<As2SentMessage?> FindSentAsync(string partnerName, string messageId, CancellationToken cancellationToken) =>
+            _inner.FindSentAsync(partnerName, messageId, cancellationToken);
+
+        public ValueTask<bool> RemoveSentAsync(string partnerName, string messageId, CancellationToken cancellationToken) =>
+            _inner.RemoveSentAsync(partnerName, messageId, cancellationToken);
     }
 
     [Fact]

@@ -18,6 +18,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- AS2: a message whose signature has verified is no longer refused as a failed login because other messages from the same address were still being checked.
 - `authorized_keys`: a line ends at LF only, as in sshd. A carriage return used to end a line too, so text after one, in a comment for instance, was read as a key of its own, without the options of the real line.
 - macOS: ending a session, stopping the server or aborting a transfer no longer leaves a client that was reading waiting forever. The system can lose the reset, so the FTP and HTTP servers end such a connection in order there; the missing TLS close_notify, HTTP length or final chunk, or FTP reply shows that it was cut short.
 - Local disk storage on Windows: a junction put at the name of one of the store's own records, kept uploads or multipart files no longer stops it from writing that file; the junction is removed and not followed.

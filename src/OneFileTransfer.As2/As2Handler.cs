@@ -312,6 +312,8 @@ public sealed class As2Handler : IAsyncDisposable
             throw;
         }
 
+        // A message that proves to be its partner's keeps the turn until it has logged in. A turn given back stays given back.
+        using LoginThrottle.Attempt? held = turn;
         using As2IncomingMessage message = read;
 
         // A receipt we could not sign must be found out before anything is stored, or the partner never learns that it was.
@@ -349,7 +351,6 @@ public sealed class As2Handler : IAsyncDisposable
         }
         else
         {
-            turn!.Release();
             string id = As2Http.Key(message.MessageId);
             if (!TryReserve(partner.Name, id, message.SignatureDigests))
             {
@@ -364,11 +365,14 @@ public sealed class As2Handler : IAsyncDisposable
                     () => _settings.Store.FindReceivedAsync(partner.Name, id, cancellationToken)).ConfigureAwait(false);
                 if (earlier is not null)
                 {
+                    turn!.Release();
                     // RFC 4130 §5.5: the reply sent before is sent again.
                     receipt = earlier;
                 }
                 else if (await IsRepeatAsync(partner.Name, message.SignatureDigests, cancellationToken).ConfigureAwait(false))
                 {
+                    turn!.Release();
+
                     // RFC 4130 §7.5.5 and §7.5.6: the same signed content under another Message-ID is not delivered again, and
                     // the receipt says "processed/warning: duplicate-document".
                     message.Disposition = As2Disposition.Duplicate;
@@ -380,7 +384,7 @@ public sealed class As2Handler : IAsyncDisposable
                     TransferSession? session = null;
                     try
                     {
-                        session = await host.LoginAsync(new PartnerCredential(userName), connection, cancellationToken).ConfigureAwait(false);
+                        session = await host.LoginProvenAsync(turn!, new PartnerCredential(userName), connection, cancellationToken).ConfigureAwait(false);
                         await using (session.ConfigureAwait(false))
                         {
                             await DeliverAsync(session, message, cancellationToken).ConfigureAwait(false);

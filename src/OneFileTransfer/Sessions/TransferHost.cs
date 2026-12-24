@@ -164,6 +164,24 @@ public sealed class TransferHost
         return await OpenSessionAsync(user, connection, mark).ConfigureAwait(false);
     }
 
+    // LoginAsync for a peer whose proof was checked under a ticket from WaitForAttemptAsync, which it still holds. Taking a
+    // second ticket here would refuse it whenever other attempts from its address filled the places, and waiting for one
+    // while holding the first could leave every holder waiting. The ticket is given back or failed on every path.
+    internal async ValueTask<TransferSession> LoginProvenAsync(
+        LoginThrottle.Attempt attempt, Credential credential, TransferConnection connection, CancellationToken cancellationToken)
+    {
+        long mark = EndMark;
+        User? user = await AskAuthenticatorAsync(attempt, credential, connection, cancellationToken).ConfigureAwait(false);
+        if (user is null)
+        {
+            RefuseAttempt(attempt, connection, credential.UserName!, detail: null);
+            throw new AuthenticationFailedException();
+        }
+
+        attempt.Release();
+        return await OpenSessionAsync(user, connection, mark).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Starts the logins of one connection, for a client that may offer several public keys before one fits. Dispose the
     /// result when the connection ends.
@@ -270,7 +288,7 @@ public sealed class TransferHost
         return attempt is null && retryAfter > TimeSpan.Zero ? throw BackingOff(connection, userName, retryAfter) : attempt;
     }
 
-    internal void RefuseAttempt(LoginThrottle.Attempt attempt, TransferConnection connection, string userName, string detail)
+    internal void RefuseAttempt(LoginThrottle.Attempt attempt, TransferConnection connection, string userName, string? detail)
     {
         attempt.Fail(userName);
         Audit(connection, AuditAction.Login, AuditOutcome.Denied, userName, detail: detail);
@@ -614,13 +632,20 @@ public sealed class TransferHost
         Credential credential, TransferConnection connection, CancellationToken cancellationToken)
     {
         LoginThrottle.Attempt attempt = BeginAttempt(connection, credential.UserName);
+        return (await AskAuthenticatorAsync(attempt, credential, connection, cancellationToken).ConfigureAwait(false), attempt);
+    }
+
+    // Null when the provider refuses. A provider that fails gives the ticket back.
+    private async ValueTask<User?> AskAuthenticatorAsync(
+        LoginThrottle.Attempt attempt, Credential credential, TransferConnection connection, CancellationToken cancellationToken)
+    {
         try
         {
-            return (await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false), attempt);
+            return await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false);
         }
         catch (FileTransferException e) when (e is PermissionDeniedException or AuthenticationFailedException)
         {
-            return (null, attempt);
+            return null;
         }
         catch (Exception e)
         {

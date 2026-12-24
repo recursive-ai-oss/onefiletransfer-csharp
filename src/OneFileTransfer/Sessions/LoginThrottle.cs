@@ -314,14 +314,19 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         public TaskCompletionSource? Freed { get; set; }
     }
 
-    /// <summary>One login attempt. End it exactly once.</summary>
-    internal sealed class Attempt(LoginThrottle owner, State? address, State? user)
+    /// <summary>
+    /// One login attempt. End it with <see cref="Fail()"/> or <see cref="Release"/>; only the first ending counts, and
+    /// disposing one that has not ended releases it.
+    /// </summary>
+    internal sealed class Attempt(LoginThrottle owner, State? address, State? user) : IDisposable
     {
         private bool _ended;
 
         public void Fail() => End(failed: true);
 
         public void Release() => End(failed: false);
+
+        public void Dispose() => Release();
 
         /// <summary>Fails a ticket that was taken for the address alone, counting against the name too.</summary>
         public void Fail(string userName)
