@@ -22,7 +22,7 @@ run() {
     local memory=$1 inside=$2 image=$3
     shift 3
     docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image"
-    docker run --detach --rm --name "$name" --memory "$memory" --memory-swap "$memory" --user "$(id -u):$(id -g)" \
+    docker run --detach --rm --name "$name" --cpus 2 --memory "$memory" --memory-swap "$memory" --user "$(id -u):$(id -g)" \
         --publish "127.0.0.1:$port:$inside" --volume "$data:/data" "$image" "$@" >/dev/null
 }
 
