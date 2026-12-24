@@ -150,6 +150,63 @@ public sealed class AuthorizedKeysTests : IDisposable
     }
 
     [Theory]
+    // An unsupported or unknown option, a command that cannot be honoured, damaged options, a CR or a NUL.
+    [InlineData("verify-required {0}")]
+    [InlineData("no-such-option {0}")]
+    [InlineData("command=\"/bin/true\" {0}")]
+    [InlineData("command=\"internal-sftp -R\" {0}")]
+    [InlineData("from=\"192.0.2.10/99\" {0}")]
+    [InlineData("from=\"192.0.2.10 {0}")]
+    [InlineData("command=\"x\"{0}")]
+    [InlineData("no-pty,{0}")]
+    [InlineData("no-pty\r {0}")]
+    [InlineData("restrict\r{0}")]
+    [InlineData("environment=\"A=\rB\" {0}")]
+    [InlineData("restrict {0} comment\0")]
+    [InlineData("no-such-option,principals=\"cert-authority\" {0}")]
+    public async Task AKeyOnARefusedLineDoesNotSignInByAnotherLine(string format)
+    {
+        string refused = string.Format(CultureInfo.InvariantCulture, format, SshKeys.Ed25519);
+
+        foreach (string content in new[] { $"{refused}\n{SshKeys.Ed25519}", $"{SshKeys.Ed25519}\n{refused}" })
+        {
+            _problems.Clear();
+
+            Assert.False(await AcceptsAsync(content));
+            Assert.EndsWith("its key is refused on every line of this file", Assert.Single(_problems).Reason, StringComparison.Ordinal);
+        }
+
+        // Other keys are not touched.
+        Assert.True(await AcceptsAsync($"{refused}\n{SshKeys.Ecdsa256}", SshKeys.Ecdsa256));
+    }
+
+    [Fact]
+    public async Task AKeyWithACarriageReturnInsideItIsStillRecognised()
+    {
+        int middle = SshKeys.Ed25519.Length - 20;
+        string split = SshKeys.Ed25519[..middle] + "\r" + SshKeys.Ed25519[middle..];
+
+        Assert.False(await AcceptsAsync($"verify-required {split}\n{SshKeys.Ed25519}"));
+    }
+
+    [Theory]
+    // Lines that are good but do not apply now, and a certificate authority, leave a plain line for the key alone (as in sshd).
+    [InlineData("from=\"198.51.100.1\" {0}")]
+    [InlineData("from=\"!192.0.2.10,*\" {0}")]
+    [InlineData("expiry-time=\"20000101\" {0}")]
+    [InlineData("restrict,command=\"internal-sftp\" {0}")]
+    [InlineData("cert-authority {0}")]
+    [InlineData("Cert-Authority,command=\"/bin/true\" {0}")]
+    [InlineData("principals=\"a b\",cert-authority {0}")]
+    public async Task AnotherLineForTheKeyStillCounts(string format)
+    {
+        string other = string.Format(CultureInfo.InvariantCulture, format, SshKeys.Ed25519);
+
+        Assert.True(await AcceptsAsync($"{other}\n{SshKeys.Ed25519}"));
+        Assert.True(await AcceptsAsync($"{SshKeys.Ed25519}\n{other}"));
+    }
+
+    [Theory]
     // Restrictions that hold by themselves here, and grants of things never offered.
     [InlineData("restrict")]
     [InlineData("RESTRICT,pty,agent-forwarding,port-forwarding,user-rc,X11-forwarding")]

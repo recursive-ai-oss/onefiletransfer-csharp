@@ -18,6 +18,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- `authorized_keys`: a key on a line that is refused, for an option that cannot be honoured for instance, no longer signs in through another line of the file without that restriction.
 - AS2: a message whose signature has verified is no longer refused as a failed login because other messages from the same address were still being checked.
 - `authorized_keys`: a line ends at LF only, as in sshd. A carriage return used to end a line too, so text after one, in a comment for instance, was read as a key of its own, without the options of the real line.
 - macOS: ending a session, stopping the server or aborting a transfer no longer leaves a client that was reading waiting forever. The system can lose the reset, so the FTP and HTTP servers end such a connection in order there; the missing TLS close_notify, HTTP length or final chunk, or FTP reply shows that it was cut short.

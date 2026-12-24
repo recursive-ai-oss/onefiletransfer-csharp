@@ -130,17 +130,97 @@ internal sealed class AuthorizedKey
             return false;
         }
 
-        var blob = new byte[data.Length * 3 / 4];
-        if (data.IsEmpty || !Convert.TryFromBase64Chars(data, blob, out int written) || !IsKeyOfType(blob.AsSpan(0, written), typeName))
+        if (!TryReadBlob(data, typeName, out byte[]? blob))
         {
             reason = "the key is damaged or is not of the type named";
             return false;
         }
 
-        result.Blob = blob[..written];
+        result.Blob = blob;
         key = result;
         reason = null;
         return true;
+    }
+
+    /// <summary>
+    /// The keys that can be read on a line that is not used, so that no other line lets one of them in without what this one
+    /// asked for. None for a <c>cert-authority</c> line, whose key is an authority's and signs nobody in by itself.
+    /// </summary>
+    public static List<byte[]> KeysOnRefusedLine(string line)
+    {
+        var keys = new List<byte[]>();
+        if (IsAuthorityLine(line))
+        {
+            return keys;
+        }
+
+        Find(line, keys);
+
+        // sshd skips a CR inside the base64 of a key, so the line is read once more without them.
+        if (line.Contains('\r', StringComparison.Ordinal))
+        {
+            Find(line.Replace("\r", string.Empty, StringComparison.Ordinal), keys);
+        }
+
+        return keys;
+
+        // Damaged options leave no telling where the key begins, so every word that could part them from it separates here.
+        static void Find(string text, List<byte[]> keys)
+        {
+            string[] words = text.Split([' ', '\t', '\r', '\0', '\v', '\f', '"', ','], StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i + 1 < words.Length; i++)
+            {
+                if (KeyTypes.Contains(words[i]) && TryReadBlob(words[i + 1], words[i], out byte[]? blob))
+                {
+                    keys.Add(blob);
+                }
+            }
+        }
+    }
+
+    // Whether cert-authority is one of the options: the names between the commas, up to the first blank outside quotes.
+    private static bool IsAuthorityLine(ReadOnlySpan<char> line)
+    {
+        line = line.TrimStart(" \t");
+        bool quoted = false;
+        int start = 0;
+        for (int at = 0; at <= line.Length; at++)
+        {
+            char c = at < line.Length ? line[at] : ' ';
+            if (c == '"')
+            {
+                quoted = !quoted;
+            }
+            else if (quoted && c == '\\' && at + 1 < line.Length && line[at + 1] == '"')
+            {
+                at++;
+            }
+            else if (!quoted && c is ',' or ' ' or '\t')
+            {
+                if (line[start..at].Equals("cert-authority", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                if (c != ',')
+                {
+                    break;
+                }
+
+                start = at + 1;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryReadBlob(ReadOnlySpan<char> data, string type, [NotNullWhen(true)] out byte[]? blob)
+    {
+        var bytes = new byte[data.Length * 3 / 4];
+        blob = !data.IsEmpty && Convert.TryFromBase64Chars(data, bytes, out int written) && IsKeyOfType(bytes.AsSpan(0, written), type)
+            ? bytes[..written]
+            : null;
+        return blob is not null;
     }
 
     private static ReadOnlySpan<char> FirstWord(ReadOnlySpan<char> text)

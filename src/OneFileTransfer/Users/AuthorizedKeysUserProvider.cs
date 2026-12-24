@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -17,7 +18,8 @@ public sealed record AuthorizedKeysProblem(string Path, int? Line, string Reason
 /// </summary>
 /// <remarks>
 /// The file is read at every attempt, so changes take effect at once. A line that is malformed, or carries an option that
-/// cannot be enforced, is skipped and reported; the other lines still count. On Unix a file that others could have written is
+/// cannot be enforced, is not used and is reported; a key that can be read on such a line does not sign in by any other line
+/// of the file either, unless the line is a <c>cert-authority</c> one. The other lines still count. On Unix a file that others could have written is
 /// not used at all (<see cref="StrictModes"/>).
 /// </remarks>
 public sealed class AuthorizedKeysUserProvider : IUserAuthenticator
@@ -144,6 +146,7 @@ public sealed class AuthorizedKeysUserProvider : IUserAuthenticator
 
         DateTimeOffset now = TimeProvider.GetUtcNow();
         bool listed = false;
+        bool refused = false;
         ReadOnlySpan<char> all = Encoding.UTF8.GetString(content).AsSpan().TrimStart('\uFEFF');
         int number = 0;
 
@@ -158,9 +161,12 @@ public sealed class AuthorizedKeysUserProvider : IUserAuthenticator
                 continue;
             }
 
-            if (!AuthorizedKey.TryParse(line.ToString(), out AuthorizedKey? entry, out string? reason))
+            string written = line.ToString();
+            if (!AuthorizedKey.TryParse(written, out AuthorizedKey? entry, out string? reason))
             {
-                Report(path, number, reason);
+                List<byte[]> keys = AuthorizedKey.KeysOnRefusedLine(written);
+                refused |= keys.Any(k => credential.KeyBlob.Span.SequenceEqual(k));
+                Report(path, number, keys.Count == 0 ? reason : reason + "; its key is refused on every line of this file");
             }
             else if (credential.KeyBlob.Span.SequenceEqual(entry.Blob))
             {
@@ -168,7 +174,7 @@ public sealed class AuthorizedKeysUserProvider : IUserAuthenticator
             }
         }
 
-        return listed;
+        return listed && !refused;
     }
 
     private string? ResolvedStop()
