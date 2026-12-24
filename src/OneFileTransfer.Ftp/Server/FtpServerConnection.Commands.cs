@@ -758,6 +758,22 @@ internal sealed partial class FtpServerConnection
             // Whether there is anything worth keeping if the upload stops here.
             bool keep = resumed;
             DataConnection? data = null;
+
+            // A read under TLS gives at most one record, so what is already waiting is gathered into one write to storage.
+            // Nothing is held while there is nothing more to read, and what is held when the transfer fails is written first.
+            byte[] buffer = new byte[TransferBufferBytes];
+            int held = 0;
+            async ValueTask WriteHeldAsync(CancellationToken token)
+            {
+                int count = held;
+                held = 0;
+                if (count > 0)
+                {
+                    await upload.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+                    keep = true;
+                }
+            }
+
             try
             {
                 (data, Reply failure) = await ConnectDataAsync(channel, secure, cancellationToken).ConfigureAwait(false);
@@ -767,15 +783,19 @@ internal sealed partial class FtpServerConnection
                     return failure;
                 }
 
-                byte[] buffer = new byte[TransferBufferBytes];
                 int read;
                 bool received = false;
-                while ((read = await data.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+                while ((read = await data.ReadAsync(buffer.AsMemory(held)).ConfigureAwait(false)) > 0)
                 {
                     received = true;
-                    await upload.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    keep = true;
+                    held += read;
+                    if (held == buffer.Length || !data.HasWaitingData)
+                    {
+                        await WriteHeldAsync(cancellationToken).ConfigureAwait(false);
+                    }
                 }
+
+                await WriteHeldAsync(cancellationToken).ConfigureAwait(false);
 
                 if (!data.EndedCleanly)
                 {
@@ -814,6 +834,25 @@ internal sealed partial class FtpServerConnection
             catch (Exception e)
             {
                 data?.Abort();
+                if (held > 0 && e is not (QuotaExceededException or LimitExceededException or UploadRejectedException))
+                {
+                    // The transfer's own token may be what ended it, so these last bytes get a short time of their own.
+                    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    try
+                    {
+                        await WriteHeldAsync(limit.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception refused) when (refused is QuotaExceededException or LimitExceededException)
+                    {
+                        // They take the upload over a limit, which is what the client has to be told.
+                        e = refused;
+                    }
+                    catch (Exception unwritten) when (unwritten is FileTransferException or IOException or OperationCanceledException or InvalidOperationException)
+                    {
+                        // The session has ended or storage fails: what was written before is kept.
+                    }
+                }
+
                 if (e is not (QuotaExceededException or LimitExceededException or UploadRejectedException))
                 {
                     await InterruptedAsync(upload, keep).ConfigureAwait(false);
