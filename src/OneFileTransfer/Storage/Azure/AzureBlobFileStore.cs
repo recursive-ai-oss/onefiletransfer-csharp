@@ -267,11 +267,7 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
     protected override ValueTask<IFileUpload> BeginObjectAsync(string key, FileWriteOptions options, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
-        // The expected length is the peer's claim, so it can raise the block size only so far.
-        long needed = ((options.LengthHint ?? 0) + AzureBlobClient.MaxBlocks - 1) / AzureBlobClient.MaxBlocks;
-        int blockSize = (int)Math.Clamp(needed, Settings.BlockSize, Math.Max(Settings.BlockSize, 512 * 1024 * 1024));
-        return new(new Upload(this, key, options, blockSize));
+        return new(new Upload(this, key, options));
     }
 
     /// <inheritdoc/>
@@ -442,7 +438,7 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
     }
 
     // One streamed upload: a single request if it fits in one block, otherwise blocks and a block list.
-    private sealed class Upload(AzureBlobFileStore store, string key, FileWriteOptions options, int blockSize) : IResumableUpload
+    private sealed class Upload(AzureBlobFileStore store, string key, FileWriteOptions options) : IResumableUpload
     {
         private readonly byte[] _id = RandomNumberGenerator.GetBytes(16);
         private readonly List<string> _blocks = [];
@@ -452,6 +448,9 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
         private string _target = "";
         private bool _staged;
         private Exception? _failure;
+
+        // The size of the block being filled.
+        private int BlockSize => PartSizes.Of(_blocks.Count + _sending.Count + 1, store.Settings.BlockSize, options.LengthHint, AzureBlobClient.MaxBlocks);
 
         public UploadState State { get; set; }
 
@@ -465,12 +464,12 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
                 cancellationToken.ThrowIfCancellationRequested();
 
                 // A full block is sent only once more data follows it, so a file of one block is a single request.
-                if (_buffer.Length == blockSize)
+                if (_buffer.Length == BlockSize)
                 {
                     await SendBlockAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                int count = (int)Math.Min(data.Length, blockSize - _buffer.Length);
+                int count = (int)Math.Min(data.Length, BlockSize - _buffer.Length);
                 _buffer.Append(data.Span[..count]);
                 data = data[count..];
                 Length += count;
