@@ -209,7 +209,7 @@ internal static class S3Targets
         {
             try
             {
-                S3Xml.Read(data, root);
+                S3Xml.Read(data, root, maxElements: 100_000);
             }
             catch (Exception e) when (e is FileTransferException)
             {
