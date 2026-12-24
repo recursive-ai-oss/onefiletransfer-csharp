@@ -14,7 +14,7 @@ All limits are on by default and set in one place, shared by the protocol server
 | User name length | 256 |
 | File size | 16 GiB |
 | Listing page / entries per enumeration, recursive delete or copy | 1000 / 100 000 |
-| Pending multipart and suspended uploads per user | 1000 |
+| Pending multipart and suspended uploads per user | 100 |
 | Parts per upload | 10 000 |
 | Quota recount interval | 10 min |
 | Command line / request headers / request document | 8 KiB / 32 KiB / 1 MiB |
@@ -25,6 +25,9 @@ All limits are on by default and set in one place, shared by the protocol server
 | Failed TLS handshakes recorded per minute, one per address | 20 |
 | Time to log in / idle time | 1 min / 5 min |
 | Memory target capacity | 256 MiB |
+| WebDAV: locks on one resource / lock owner / property names of one request | 16 / 1024 characters / 4096 characters ([WebDAV](webdav-server.md#what-a-reply-can-cost)) |
+| S3 request XML: size / elements | 4 MiB / 100 000 |
+| Password checks running at once | one per processor core |
 | AS2: incoming message / held unverified, all and per address / time to arrive | 512 MiB / 2 GiB and 1.5 GiB / 1 h ([AS2](as2.md)) |
 
 A desktop client may open a new connection for most of its requests and leave the old ones open; the Windows WebDAV client
@@ -35,6 +38,20 @@ first, is not closed; if no other can be, the new one is refused.
 A time to wait (the login, idle, header and grace limits, and the timeouts of server and client settings) is at most 24 days or `Timeout.InfiniteTimeSpan`; a back-off, the memory of failures, and the longest WebDAV lock are at most 365 days. Longer is refused with `ArgumentOutOfRangeException` where it is set.
 
 A length a client declares for an upload (`Content-Length`, or the fields S3 and the macOS WebDAV client use) is refused before anything is read when it is over the file size limit or more than the quota has room for: WebDAV 413 or 507, S3 `EntityTooLarge` or `QuotaExceeded`. Below that it only sizes the parts of a cloud upload, which stay at their usual size for any length the default file size limit allows.
+
+## Stored data
+
+There is no quota unless one is set (`QuotaBytes` on the user), so storage is bounded only per file (16 GiB) and by what is
+unfinished: a user's pending uploads can hold 100 x 16 GiB = 1.6 TiB, and each open upload a file more. Set a quota where
+that matters. 100 is well above what the common S3 clients keep open while copying a folder of hundreds of large files.
+
+## Password checks
+
+A password check is deliberately slow (PBKDF2). At most one per processor core runs at a time, over all servers of the
+process. Further logins wait their turn, addresses taking turns, so an address that floods delays itself and not the
+others; a login that gets no turn within the time to log in is told the server is busy and counts against nobody. The
+bound covers the built-in providers and ASP.NET Core Identity (which has a line of its own). A provider of your own is not
+held back.
 
 ## Login back-off
 

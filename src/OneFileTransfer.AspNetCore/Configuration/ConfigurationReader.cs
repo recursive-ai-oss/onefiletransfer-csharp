@@ -372,6 +372,7 @@ internal sealed partial class ConfigurationReader
         string? region = settings.String("region");
         TimeSpan? skew = settings.Time("maxClockSkew");
         int? documents = settings.Int("maxRequestDocumentBytes");
+        int? elements = Positive(settings, "maxRequestDocumentElements");
         int? tags = settings.Int("contentTagCacheEntries");
         bool? sandbox = settings.Bool("sandboxObjects");
         settings.Done();
@@ -391,6 +392,7 @@ internal sealed partial class ConfigurationReader
             Region = region is { Length: > 0 } ? region : s.Region,
             MaxClockSkew = skew ?? s.MaxClockSkew,
             MaxRequestDocumentBytes = documents ?? s.MaxRequestDocumentBytes,
+            MaxRequestDocumentElements = elements ?? s.MaxRequestDocumentElements,
             ContentTagCacheEntries = tags ?? s.ContentTagCacheEntries,
             SandboxObjects = sandbox ?? s.SandboxObjects,
         };
@@ -410,6 +412,9 @@ internal sealed partial class ConfigurationReader
         TimeSpan? lockTimeout = settings.Time("maxLockTimeout", Durations.LongestPeriod);
         int? userLocks = settings.Int("maxLocksPerUser");
         int? locks = settings.Int("maxLocks");
+        int? resourceLocks = Positive(settings, "maxLocksPerResource");
+        int? owner = Positive(settings, "maxLockOwnerCharacters");
+        int? names = Positive(settings, "maxRequestedPropertyNameCharacters");
         long? userProperties = settings.Long("maxPropertyBytesPerUser");
         long? properties = settings.Long("maxPropertyBytes");
         settings.Done();
@@ -422,6 +427,9 @@ internal sealed partial class ConfigurationReader
             MaxLockTimeout = lockTimeout ?? s.MaxLockTimeout,
             MaxLocksPerUser = userLocks ?? s.MaxLocksPerUser,
             MaxLocks = locks ?? s.MaxLocks,
+            MaxLocksPerResource = resourceLocks ?? s.MaxLocksPerResource,
+            MaxLockOwnerCharacters = owner ?? s.MaxLockOwnerCharacters,
+            MaxRequestedPropertyNameCharacters = names ?? s.MaxRequestedPropertyNameCharacters,
             MaxPropertyBytesPerUser = userProperties ?? s.MaxPropertyBytesPerUser,
             MaxPropertyBytes = properties ?? s.MaxPropertyBytes,
         };

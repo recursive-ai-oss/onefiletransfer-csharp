@@ -1,5 +1,11 @@
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using RecursiveAI.OneFileTransfer.As2;
+using RecursiveAI.OneFileTransfer.S3;
+using RecursiveAI.OneFileTransfer.Users;
+using RecursiveAI.OneFileTransfer.WebDav;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -65,6 +71,56 @@ public class ConfigurationTests
         error = await Assert.ThrowsAsync<FileTransferConfigurationException>(
             () => Rig.StartAsync(settings: new() { ["FileTransfer:storage:default:type"] = "memory" }));
         Assert.Equal("FileTransfer:users", error.Setting);
+    }
+
+    [Fact]
+    public void TheLimitsOnWhatARequestMayCostAreRead()
+    {
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=test.invalid", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+        string folder = Directory.CreateTempSubdirectory("config-").FullName;
+        string pem = Path.Combine(folder, "station.pem");
+        string keyFile = Path.Combine(folder, "station.key");
+        File.WriteAllText(pem, certificate.ExportCertificatePem());
+        File.WriteAllText(keyFile, key.ExportPkcs8PrivateKeyPem());
+        var settings = new Dictionary<string, string?>
+        {
+            ["f:storage:default:type"] = "memory",
+            ["f:webDav:maxLocksPerResource"] = "3",
+            ["f:webDav:maxLockOwnerCharacters"] = "200",
+            ["f:webDav:maxRequestedPropertyNameCharacters"] = "300",
+            ["f:s3:maxRequestDocumentElements"] = "400",
+            ["f:as2:identity:name"] = "Station",
+            ["f:as2:identity:certificates:0:path"] = pem,
+            ["f:as2:identity:certificates:0:keyPath"] = keyFile,
+            ["f:as2:partners:0:name"] = "Partner",
+            ["f:as2:partners:0:signingCertificates:0"] = pem,
+            ["f:as2:maxMessageBytes"] = "500",
+            ["f:as2:maxUnverifiedBytes"] = "700",
+            ["f:as2:maxUnverifiedBytesPerAddress"] = "600",
+            ["f:as2:maxReceiveTime"] = "00:02:00",
+        };
+        IConfigurationRoot configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+
+        ConfigurationReader read = ConfigurationReader.Read(
+            configuration.GetSection("f"), "f", folder, new Dictionary<string, Storage>());
+
+        var host = new TransferHost(new TransferHostSettings { Authenticator = CallbackAuthenticator.Passwords((_, _) => null) });
+        WebDavSettings webDav = read.WebDav(new WebDavSettings { Host = host });
+        Assert.Equal((3, 200, 300), (webDav.MaxLocksPerResource, webDav.MaxLockOwnerCharacters, webDav.MaxRequestedPropertyNameCharacters));
+        S3ServerSettings s3 = read.S3(new S3ServerSettings { Host = host, EndPoint = new IPEndPoint(IPAddress.Loopback, 0) });
+        Assert.Equal(400, s3.MaxRequestDocumentElements);
+        As2ServerSettings as2 = read.As2!.Apply(new As2ServerSettings
+        {
+            Host = host,
+            Identity = read.As2.Identity,
+            Partners = read.As2.Partners,
+        });
+        var limits = as2.Processing.Limits;
+        Assert.Equal((500, 700, 600), (limits.MaxMessageBytes, limits.MaxUnverifiedBytes, limits.MaxUnverifiedBytesPerAddress));
+        Assert.Equal(TimeSpan.FromMinutes(2), limits.MaxReceiveTime);
+        Directory.Delete(folder, recursive: true);
     }
 
     [Theory]
