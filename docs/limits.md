@@ -24,7 +24,7 @@ All limits are on by default and set in one place, shared by the protocol server
 | HTTP response, slowest rate / grace period | 240 bytes per second / 30 s |
 | Failed TLS handshakes recorded per minute, one per address | 20 |
 | Time to log in / idle time | 1 min / 5 min |
-| Memory target capacity | 256 MiB |
+| Memory target capacity, each entry counting 300 bytes and its name besides its content | 256 MiB |
 | Upload buffers of one cloud storage client, all users together (`MaxBufferedUploadBytes` of its settings) | 1 GiB |
 
 A desktop client may open a new connection for most of its requests and leave the old ones open; the Windows WebDAV client
