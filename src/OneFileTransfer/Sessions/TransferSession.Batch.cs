@@ -84,13 +84,13 @@ public sealed partial class TransferSession
             await ChangeAsync(
                 async () =>
                 {
-                    await StoreAsync(() => Store.DeleteFileAsync(StorePath(entry.Path), CancellationToken.None), AuditAction.Upload, entry.Path).ConfigureAwait(false);
+                    await AwaitChangeAsync(() => Store.DeleteFileAsync(StorePath(entry.Path), CancellationToken.None), AuditAction.Upload, entry.Path).ConfigureAwait(false);
                     return -entry.Length;
                 },
                 CancellationToken.None).ConfigureAwait(false);
             Audit(AuditAction.Upload, AuditOutcome.Aborted, entry.Path, "removed with the rest of its set");
         }
-        catch (FileTransferException e)
+        catch (Exception e) when (e is FileTransferException or StoreAbandonedException)
         {
             // The failure that brought us here is the one to report.
             Audit(AuditAction.Upload, AuditOutcome.Failed, entry.Path, "could not be removed: " + e.GetType().Name);

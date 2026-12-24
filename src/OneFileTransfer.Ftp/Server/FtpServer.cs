@@ -161,10 +161,7 @@ public sealed class FtpServer : IAsyncDisposable
         await _stopping.CancelAsync().ConfigureAwait(false);
         _listener.Dispose();
         await _accepting.ConfigureAwait(false);
-        using (cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), _abort))
-        {
-            await Task.WhenAll(_connections.Keys).ConfigureAwait(false);
-        }
+        await ServerRun.DrainAsync(Task.WhenAll(_connections.Keys), _abort, cancellationToken).ConfigureAwait(false);
     }
     /// <summary>
     /// Serves until Ctrl+C or SIGTERM, until <paramref name="cancellationToken"/> is cancelled, or until the server is stopped

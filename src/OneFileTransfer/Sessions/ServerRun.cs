@@ -8,6 +8,28 @@ internal static class ServerRun
     // How long transfers in progress get to finish when a signal or the token stops the server.
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(10);
 
+    // What gets to unwind after everything was cut off, before a server stops waiting for it.
+    internal static readonly TimeSpan AbortWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Waits for a stopping server's connections. Cancelling the token aborts them, and what has not ended a little later,
+    /// such as a call into a storage target that ignores its token, is left behind.
+    /// </summary>
+    public static async Task DrainAsync(Task connections, CancellationTokenSource abort, CancellationToken cancellationToken)
+    {
+        using (cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), abort))
+        {
+            try
+            {
+                await connections.WaitAsync(abort.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (abort.IsCancellationRequested)
+            {
+                await Task.WhenAny(connections, Task.Delay(AbortWait, CancellationToken.None)).ConfigureAwait(false);
+            }
+        }
+    }
+
     /// <param name="stopAsync">The server's <c>StopAsync</c>.</param>
     /// <param name="stopping">Cancelled when anything begins to stop the server.</param>
     /// <param name="cancellationToken">The caller's request to stop.</param>

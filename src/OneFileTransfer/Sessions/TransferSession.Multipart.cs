@@ -225,7 +225,8 @@ public sealed partial class TransferSession
                 () => store.AssembleAsync(storePath, uploadId, parts, cancellationToken),
                 AuditAction.Upload,
                 path).ConfigureAwait(false);
-            await using (assembled.ConfigureAwait(false))
+            Task? stillRunning = null;
+            try
             {
                 length = assembled.Length;
                 if (length > Host.Limits.MaxFileBytes)
@@ -234,6 +235,22 @@ public sealed partial class TransferSession
                 }
 
                 entry = await CommitAsync(assembled, path, cancellationToken).ConfigureAwait(false);
+            }
+            catch (StoreAbandonedException e)
+            {
+                stillRunning = e.Running;
+                throw;
+            }
+            finally
+            {
+                if (stillRunning is null)
+                {
+                    await assembled.DisposeAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    _ = DisposeAfterAsync(stillRunning, assembled);
+                }
             }
         }
         catch (UploadRejectedException)
@@ -267,7 +284,7 @@ public sealed partial class TransferSession
     private async ValueTask AbortRecordAsync(IMultipartFileStore store, VirtualPath path, string uploadId, AuditOutcome outcome, string detail, CancellationToken cancellationToken)
     {
         VirtualPath storePath = StorePath(path);
-        await StoreAsync(() => store.AbortMultipartUploadAsync(storePath, uploadId, cancellationToken), AuditAction.Upload, path).ConfigureAwait(false);
+        await AwaitChangeAsync(() => store.AbortMultipartUploadAsync(storePath, uploadId, cancellationToken), AuditAction.Upload, path).ConfigureAwait(false);
         MultipartRecord? record;
         lock (Ledger.SyncRoot)
         {

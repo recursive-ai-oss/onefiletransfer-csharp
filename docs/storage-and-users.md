@@ -47,13 +47,23 @@ which users changed.
   discarded as after a lost connection.
 - When the call returns, those sessions change nothing more in the storage target: nothing is published, deleted, renamed,
   copied or created. The call waits for a change the target is already making, so it takes as long as that change does
-  (the rename of a large directory on an object store, for instance); its cancellation token stops the waiting. A recursive
+  (the rename of a large directory on an object store, for instance). A target that hangs makes it wait for as long as it
+  hangs; cancelling the call's token ends the wait. The sessions are ended all the same, but the change being made may then
+  still happen. A recursive
   delete or copy stops where it is and leaves the rest. A request a remote service had not answered when the connection was
   cut may still be carried out by the service.
 - A login checked before the call and not yet finished opens no session, and a remembered HTTP login is checked again.
 - Nothing stops the user logging in again. A client that retries does so, with what the provider says then.
 - Kept uploads, pending multipart uploads and WebDAV locks stay until they expire or are removed.
 - Each ended session is audited as `EndSession`; a call that finds none is audited too.
+
+## Stopping a server while the storage target is busy
+
+A client going away does not cancel a delete, a directory creation, a time change or a commit that the target has started.
+Forcing a server down does: when the token given to `StopAsync` is cancelled, or the server is disposed, the target's token
+is cancelled too, and a change it has not answered is no longer waited for (the audit record says so). Such a change may still
+happen, and raises no event. `StopAsync` and `DisposeAsync` then return within a few seconds even if the target ignores its
+token. With Kestrel hosting, stopping is bounded by the web server.
 
 ## Storage targets
 

@@ -381,7 +381,7 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
 
         await RequireDirectoryAsync(path.Parent, AuditAction.CreateDirectory, cancellationToken).ConfigureAwait(false);
-        await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(path), CancellationToken.None), AuditAction.CreateDirectory, path, cancellationToken).ConfigureAwait(false);
+        await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(path), Connection.Forced), AuditAction.CreateDirectory, path, cancellationToken).ConfigureAwait(false);
         Audit(AuditAction.CreateDirectory, AuditOutcome.Succeeded, path);
     }
 
@@ -401,7 +401,7 @@ public sealed partial class TransferSession : IAsyncDisposable
 
                 // What is kept of an upload over the file goes with it, as part of the same change.
                 using Publication publication = BeginPublishing();
-                await StoreChangeAsync(() => Store.DeleteFileAsync(StorePath(path), CancellationToken.None), AuditAction.Delete, path, cancellationToken).ConfigureAwait(false);
+                await StoreChangeAsync(() => Store.DeleteFileAsync(StorePath(path), Connection.Forced), AuditAction.Delete, path, cancellationToken).ConfigureAwait(false);
                 await DiscardSuspendedAsync(StorePath(path), CancellationToken.None).ConfigureAwait(false);
                 return -entry.Length;
             },
@@ -427,7 +427,7 @@ public sealed partial class TransferSession : IAsyncDisposable
             {
                 if (!recursive)
                 {
-                    await StoreChangeAsync(() => Store.DeleteDirectoryAsync(StorePath(path), CancellationToken.None), AuditAction.Delete, path, cancellationToken).ConfigureAwait(false);
+                    await StoreChangeAsync(() => Store.DeleteDirectoryAsync(StorePath(path), Connection.Forced), AuditAction.Delete, path, cancellationToken).ConfigureAwait(false);
                     return 0;
                 }
 
@@ -438,7 +438,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                 {
                     if (!entry.IsDirectory)
                     {
-                        await StoreChangeAsync(() => Store.DeleteFileAsync(StorePath(entry.Path), CancellationToken.None), AuditAction.Delete, entry.Path, cancellationToken).ConfigureAwait(false);
+                        await StoreChangeAsync(() => Store.DeleteFileAsync(StorePath(entry.Path), Connection.Forced), AuditAction.Delete, entry.Path, cancellationToken).ConfigureAwait(false);
                         freed += entry.Length;
                     }
                 }
@@ -514,7 +514,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                 }
 
                 using Publication publication = BeginPublishing();
-                await StoreAsync(
+                await AwaitChangeAsync(
                     () => Store.MoveAsync(StorePath(source), StorePath(destination), overwrite && CanOverwrite, cancellationToken),
                     AuditAction.Rename,
                     source).ConfigureAwait(false);
@@ -609,7 +609,7 @@ public sealed partial class TransferSession : IAsyncDisposable
 
                 if (from.IsDirectory)
                 {
-                    await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(destination), CancellationToken.None), AuditAction.Copy, destination, cancellationToken).ConfigureAwait(false);
+                    await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(destination), Connection.Forced), AuditAction.Copy, destination, cancellationToken).ConfigureAwait(false);
                 }
 
                 foreach (FileEntry entry in entries)
@@ -618,14 +618,14 @@ public sealed partial class TransferSession : IAsyncDisposable
                     if (!entry.IsDirectory)
                     {
                         using Publication publication = BeginPublishing();
-                        await StoreAsync(
+                        await AwaitChangeAsync(
                             () => Store.CopyFileAsync(StorePath(entry.Path), StorePath(target), overwrite && CanOverwrite, cancellationToken),
                             AuditAction.Copy,
                             entry.Path).ConfigureAwait(false);
                     }
                     else if (!(await FindAsync(target, AuditAction.Copy, target, cancellationToken).ConfigureAwait(false) is { IsDirectory: true }))
                     {
-                        await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(target), CancellationToken.None), AuditAction.Copy, target, cancellationToken).ConfigureAwait(false);
+                        await StoreChangeAsync(() => Store.CreateDirectoryAsync(StorePath(target), Connection.Forced), AuditAction.Copy, target, cancellationToken).ConfigureAwait(false);
                     }
                 }
 
@@ -694,7 +694,7 @@ public sealed partial class TransferSession : IAsyncDisposable
                 if (replaceProperties is null)
                 {
                     using Publication publication = BeginPublishing();
-                    await StoreAsync(
+                    await AwaitChangeAsync(
                         () => Store.CopyFileAsync(StorePath(source), StorePath(destination), overwrite && CanOverwrite, cancellationToken),
                         AuditAction.Copy,
                         source).ConfigureAwait(false);
@@ -721,7 +721,7 @@ public sealed partial class TransferSession : IAsyncDisposable
     public async ValueTask SetLastModifiedAsync(VirtualPath path, DateTimeOffset lastModified, CancellationToken cancellationToken = default)
     {
         Demand(Permissions.Write, AuditAction.Access, path);
-        await StoreChangeAsync(() => Store.SetLastModifiedAsync(StorePath(path), lastModified, CancellationToken.None), AuditAction.Access, path, cancellationToken).ConfigureAwait(false);
+        await StoreChangeAsync(() => Store.SetLastModifiedAsync(StorePath(path), lastModified, Connection.Forced), AuditAction.Access, path, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The space used and the quota. Any permission is enough. Counting may list every file.</summary>
@@ -807,13 +807,68 @@ public sealed partial class TransferSession : IAsyncDisposable
 
     private static PermissionDeniedException Ending() => new("The session has been ended.");
 
-    // A short change to what the user has. Once started it is not cancelled: whether it happened must be known before the
-    // session can be said to have ended.
+    // A short change to what the user has. A client going away does not cancel it once started: whether it happened must be
+    // known. Only forcing the server down does, through Connection.Forced.
     private async ValueTask StoreChangeAsync(Func<ValueTask> call, AuditAction action, VirtualPath path, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using Publication publication = BeginPublishing();
-        await StoreAsync(call, action, path).ConfigureAwait(false);
+        await AwaitChangeAsync(call, action, path).ConfigureAwait(false);
+    }
+
+    // Waits for a change the store is making, but not past the server being forced down: a store that ignores its token must
+    // not keep the server, or the user's quota lock, forever. The call still counts as being published until it really ends,
+    // so ending the user's sessions waits for it.
+    private async ValueTask<T> AwaitChangeAsync<T>(Func<ValueTask<T>> call, AuditAction action, VirtualPath path)
+    {
+        Task<T> running = StoreCallAsync(call, action, path).AsTask();
+        CancellationToken forced = Connection.Forced;
+        if (running.IsCompleted || !forced.CanBeCanceled)
+        {
+            return await running.ConfigureAwait(false);
+        }
+
+        lock (_lock)
+        {
+            _publishing++;
+        }
+
+        _ = running.ContinueWith(
+            static (finished, state) =>
+            {
+                _ = finished.Exception;
+                new Publication((TransferSession)state!).Dispose();
+            },
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        try
+        {
+            return await running.WaitAsync(forced).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!running.IsCompleted)
+        {
+            Audit(action, AuditOutcome.Failed, path, "the storage target had not answered when the server was forced to stop");
+            throw new StoreAbandonedException(running);
+        }
+    }
+
+    private async ValueTask AwaitChangeAsync(Func<ValueTask> call, AuditAction action, VirtualPath path) =>
+        await AwaitChangeAsync(
+            async () =>
+            {
+                await call().ConfigureAwait(false);
+                return true;
+            },
+            action,
+            path).ConfigureAwait(false);
+
+    // For an object the store may still be using: it is disposed once the call has ended.
+    private static async Task DisposeAfterAsync(Task running, IAsyncDisposable used)
+    {
+        await running.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await used.DisposeAsync().ConfigureAwait(false);
     }
 
     // Held around every call that changes what a user has: ending the session refuses new ones and waits for these.
@@ -974,7 +1029,7 @@ public sealed partial class TransferSession : IAsyncDisposable
 
                 // Not cancellable: once started, whether it happened must be known.
                 using Publication publication = BeginPublishing();
-                committed = await StoreCallAsync(() => upload.CommitAsync(CancellationToken.None), AuditAction.Upload, path).ConfigureAwait(false);
+                committed = await AwaitChangeAsync(() => upload.CommitAsync(Connection.Forced), AuditAction.Upload, path).ConfigureAwait(false);
                 return length - old;
             },
             cancellationToken).ConfigureAwait(false);
@@ -1118,7 +1173,7 @@ public sealed partial class TransferSession : IAsyncDisposable
     {
         try
         {
-            await StoreChangeAsync(() => Store.DeleteDirectoryAsync(StorePath(directory), CancellationToken.None), AuditAction.Delete, directory, cancellationToken).ConfigureAwait(false);
+            await StoreChangeAsync(() => Store.DeleteDirectoryAsync(StorePath(directory), Connection.Forced), AuditAction.Delete, directory, cancellationToken).ConfigureAwait(false);
         }
         catch (PathNotFoundException)
         {
@@ -1229,8 +1284,8 @@ public sealed partial class TransferSession : IAsyncDisposable
             ContentType = properties.ContentType,
             Metadata = properties.Metadata,
         };
-        await StoreAsync(
-            async () =>
+        await AwaitChangeAsync(
+            async ValueTask () =>
             {
                 Stream content = await Store.OpenReadAsync(StorePath(source.Path), ByteRange.All, cancellationToken).ConfigureAwait(false);
                 await using (content.ConfigureAwait(false))
@@ -1290,7 +1345,10 @@ public sealed partial class TransferSession : IAsyncDisposable
             return;
         }
 
-        await StoreAsync(() => store.DiscardSuspendedAsync(storePath, User.Name, cancellationToken), AuditAction.Upload, storePath.RelativeTo(User.Root)).ConfigureAwait(false);
+        await AwaitChangeAsync(
+            () => store.DiscardSuspendedAsync(storePath, User.Name, cancellationToken),
+            AuditAction.Upload,
+            storePath.RelativeTo(User.Root)).ConfigureAwait(false);
         lock (Ledger.SyncRoot)
         {
             if (Ledger.Suspended.Remove((storePath, User.Name), out long kept))
@@ -1354,4 +1412,11 @@ public sealed partial class TransferSession : IAsyncDisposable
         Audit(action, AuditOutcome.Denied, path, "permission");
         throw new PermissionDeniedException();
     }
+}
+
+// The server was forced down while the store had not answered. Whether the change will happen is not known.
+internal sealed class StoreAbandonedException(Task running)
+    : OperationCanceledException("The server stopped before the storage target answered.")
+{
+    public Task Running => running;
 }

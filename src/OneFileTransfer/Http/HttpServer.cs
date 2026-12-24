@@ -49,7 +49,6 @@ public sealed record HttpServerSettings
 public sealed class HttpServer : IAsyncDisposable
 {
     private static readonly TimeSpan DisposeGrace = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan AbortWait = TimeSpan.FromSeconds(5);
 
     private readonly Socket _listener;
     private readonly ConcurrentDictionary<Http1Connection, Task> _connections = new();
@@ -164,7 +163,7 @@ public sealed class HttpServer : IAsyncDisposable
             }
 
             // A handler that ignores cancellation is left behind.
-            await Task.WhenAny(stopped, Task.Delay(AbortWait, CancellationToken.None)).ConfigureAwait(false);
+            await Task.WhenAny(stopped, Task.Delay(ServerRun.AbortWait, CancellationToken.None)).ConfigureAwait(false);
         }
     }
 

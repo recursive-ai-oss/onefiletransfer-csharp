@@ -95,6 +95,8 @@ internal sealed class Http1Exchange : HttpExchange, IDisposable
 
     public override CancellationToken Aborted => _connection.Aborted;
 
+    internal override CancellationToken Forced => _connection.Server.Aborting;
+
     internal override void Drop()
     {
         _connection.Fail();

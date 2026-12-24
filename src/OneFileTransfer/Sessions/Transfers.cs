@@ -211,6 +211,11 @@ public sealed class FileUpload : IAsyncDisposable
             {
                 entry = await _session.CommitAsync(_upload, Path, cancellationToken, _checked, Exclusive, ReplacesEmpty).ConfigureAwait(false);
             }
+            catch (StoreAbandonedException e)
+            {
+                Abandon(e.Running);
+                throw;
+            }
             catch (Exception e)
             {
                 await FailedAsync(e).ConfigureAwait(false);
@@ -242,6 +247,35 @@ public sealed class FileUpload : IAsyncDisposable
         }
 
         RequireOpen();
+    }
+
+    // The store is still committing: the upload is left to it, and cleared up once it answers, if it ever does.
+    private void Abandon(Task commit)
+    {
+        _state = State.Aborted;
+        long length = _upload.Length;
+        Finish();
+        _session.Audit(AuditAction.Upload, AuditOutcome.Aborted, Path, bytes: length, detail: "the server stopped while it was being stored");
+        _ = ClearUpAsync();
+
+        async Task ClearUpAsync()
+        {
+            await commit.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            try
+            {
+                await _upload.DisposeAsync().ConfigureAwait(false);
+
+                // As for any upload over a file that is not stored: its sender must not add the rest to the old one.
+                if (!commit.IsCompletedSuccessfully && Replaces && !Appends)
+                {
+                    await _session.RecordLostUploadAsync(Path, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch (Exception e)
+            {
+                _session.Host.ReportHandlerError(e);
+            }
+        }
     }
 
     private ValueTask FailedAsync(Exception e) => EndAsync(

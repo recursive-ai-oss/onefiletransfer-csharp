@@ -109,7 +109,10 @@ public abstract class HttpExchange
     /// <summary>The connection facts to log in with, one per request.</summary>
     /// <param name="protocol">A short protocol name for audit events, such as <c>webdav</c>.</param>
     public TransferConnection CreateTransferConnection(string protocol) =>
-        new(protocol, RemoteEndPoint, IsEncrypted) { IsRequestScoped = true, Drop = Drop, IsGone = IsGone };
+        new(protocol, RemoteEndPoint, IsEncrypted) { IsRequestScoped = true, Drop = Drop, IsGone = IsGone, Forced = Forced };
+
+    // Cancelled when our own server is forced down; never for another host, whose stop we cannot see.
+    internal virtual CancellationToken Forced => default;
 
     /// <summary>
     /// Reads a request body that is a document, such as XML, into memory. A declared length over the limit is refused before

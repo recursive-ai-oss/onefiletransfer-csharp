@@ -123,6 +123,10 @@ public sealed class TransferConnection
     // What the transport agreed, for the audit record of a login; null where the protocol does not say.
     internal string? Negotiated { get; set; }
 
+    // Cancelled when the server is forced down: its graceful stop ran out, or it was disposed. A client going away does not
+    // cancel it.
+    internal CancellationToken Forced { get; init; }
+
     // Drops what carries the sessions opened for this, where the core knows how.
     internal Action? Drop { get; init; }
 

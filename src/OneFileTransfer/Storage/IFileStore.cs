@@ -133,6 +133,16 @@ public interface IResumableUpload : IFileUpload
 /// <see cref="PermissionDeniedException"/>, anything that would lead outside its root. Stores report failures as
 /// <see cref="FileTransferException"/> types; a session turns anything else into <see cref="RemoteStorageException"/>.
 /// Members are safe to call concurrently.
+/// <para>
+/// What a session passes as the token of a change differs from what reading gets. <see cref="CreateDirectoryAsync"/>,
+/// <see cref="DeleteFileAsync"/>, <see cref="DeleteDirectoryAsync"/>, <see cref="SetLastModifiedAsync"/> and
+/// <see cref="IFileUpload.CommitAsync"/> are not cancelled because a client went away or its sessions were ended: once
+/// started they are waited for, so that what happened is known. <see cref="CopyFileAsync"/> and <see cref="MoveAsync"/> may
+/// be cancelled then. All of them are cancelled when a server of this library is forced to stop (its graceful stop ran out,
+/// or it was disposed). A store should honour that: one that does not is no longer waited for, and its change may still
+/// happen afterwards, unannounced. A store should also bound its own calls in time, since nothing else ends one that hangs
+/// while the server runs.
+/// </para>
 /// </remarks>
 public interface IFileStore
 {

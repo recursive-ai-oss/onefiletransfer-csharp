@@ -256,10 +256,7 @@ public sealed class SftpServer : IAsyncDisposable
             connection.Stop();
         }
 
-        using (cancellationToken.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), _abort))
-        {
-            await Task.WhenAll(_connections.Values).ConfigureAwait(false);
-        }
+        await ServerRun.DrainAsync(Task.WhenAll(_connections.Values), _abort, cancellationToken).ConfigureAwait(false);
     }
     /// <summary>
     /// Serves until Ctrl+C or SIGTERM, until <paramref name="cancellationToken"/> is cancelled, or until the server is stopped
@@ -354,6 +351,7 @@ public sealed class SftpServer : IAsyncDisposable
             ConnectionId = info.ConnectionId,
             IsGone = () => SocketAbort.IsClosedByPeer(socket),
             Arrived = Host.Time.GetTimestamp(),
+            Forced = _abort.Token,
         };
         connection.Peer = peer;
         connection.Exchange = Host.BeginLoginExchange(peer);

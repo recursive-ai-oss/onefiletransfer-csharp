@@ -34,6 +34,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
     // Cancelled when the server cuts everything off, or the application ends this user's sessions.
     private readonly CancellationTokenSource _cut;
     private readonly CancellationToken _abort;
+    private readonly CancellationToken _forced;
     private CancellationTokenRegistration _ended;
 
     // Bounds what the connection is waiting for: the time to log in before login, the server stopping always.
@@ -73,6 +74,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
         _stopping = stopping;
         _cut = CancellationTokenSource.CreateLinkedTokenSource(abort);
         _abort = _cut.Token;
+        _forced = abort;
         _waiting = CancellationTokenSource.CreateLinkedTokenSource(stopping, _abort);
         _transport = new EndTrackingStream(new NetworkStream(socket, ownsSocket: false));
         _control = _transport;
@@ -437,6 +439,7 @@ internal sealed partial class FtpServerConnection : IAsyncDisposable
         {
             IsGone = () => SocketAbort.IsClosedByPeer(_socket),
             Arrived = _arrived,
+            Forced = _forced,
         };
         try
         {
