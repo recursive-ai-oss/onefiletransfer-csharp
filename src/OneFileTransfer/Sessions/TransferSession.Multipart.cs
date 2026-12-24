@@ -53,7 +53,12 @@ public sealed partial class TransferSession
     /// <param name="content">The part, read to its end.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <exception cref="PathNotFoundException">There is no such upload for this path.</exception>
-    public async ValueTask<UploadPart> UploadPartAsync(VirtualPath path, string uploadId, int partNumber, Stream content, CancellationToken cancellationToken = default)
+    public ValueTask<UploadPart> UploadPartAsync(VirtualPath path, string uploadId, int partNumber, Stream content, CancellationToken cancellationToken = default) =>
+        UploadPartAsync(path, uploadId, partNumber, content, declared: null, cancellationToken);
+
+    // declared: the length the peer says the part has, where the protocol has it say so.
+    internal async ValueTask<UploadPart> UploadPartAsync(
+        VirtualPath path, string uploadId, int partNumber, Stream content, long? declared, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(content);
         Demand(Permissions.Write, AuditAction.Upload, path);
@@ -70,9 +75,17 @@ public sealed partial class TransferSession
 
         MultipartRecord record = await RecordAsync(store, path, uploadId, cancellationToken).ConfigureAwait(false);
         long others;
+        long replacing;
         lock (Ledger.SyncRoot)
         {
-            others = record.Total - record.Parts.GetValueOrDefault(partNumber);
+            long before = record.Parts.GetValueOrDefault(partNumber);
+            others = record.Total - before;
+            replacing = Math.Min(before, record.Charged);
+        }
+
+        if (declared is { } length)
+        {
+            RefuseDeclared(path, length, Host.Limits.MaxFileBytes - others, replacing);
         }
 
         var meter = new PartStream(content, this, path, Host.Limits.MaxFileBytes - others);

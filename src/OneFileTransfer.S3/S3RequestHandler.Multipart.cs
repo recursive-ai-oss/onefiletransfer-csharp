@@ -92,7 +92,7 @@ public sealed partial class S3RequestHandler
         UploadPart part;
         try
         {
-            part = await InUploadAsync(() => request.Session.UploadPartAsync(path, id, number, content, request.Aborted).AsTask())
+            part = await InUploadAsync(() => request.Session.UploadPartAsync(path, id, number, content, body.Length, request.Aborted).AsTask())
                 .ConfigureAwait(false);
             await body.FinishAsync(request.Aborted).ConfigureAwait(false);
         }

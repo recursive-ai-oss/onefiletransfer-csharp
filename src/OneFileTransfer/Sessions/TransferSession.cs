@@ -192,6 +192,18 @@ public sealed partial class TransferSession : IAsyncDisposable
         }
 
         VirtualPath storePath = StorePath(path);
+        if (options.ExpectedLength is { } declared)
+        {
+            // Refused before the store is asked for anything, and before a kept upload is discarded to make way.
+            long kept;
+            lock (Ledger.SyncRoot)
+            {
+                kept = Ledger.Suspended.GetValueOrDefault((storePath, User.Name));
+            }
+
+            RefuseDeclared(path, declared, Host.Limits.MaxFileBytes, (existing?.Length ?? 0) + kept);
+        }
+
         using (BeginPublishing())
         {
             await DiscardSuspendedAsync(storePath, cancellationToken).ConfigureAwait(false);
@@ -923,6 +935,23 @@ public sealed partial class TransferSession : IAsyncDisposable
         if (Store is IResumableFileStore store)
         {
             await StoreAsync(() => store.RecordLostUploadAsync(StorePath(path), cancellationToken), AuditAction.Upload, path).ConfigureAwait(false);
+        }
+    }
+
+    // A peer that says how much it is sending is refused before any of it is read, when it could never be stored. What the
+    // upload replaces needs no new room; the rest is checked again as the bytes arrive.
+    private void RefuseDeclared(VirtualPath path, long declared, long largest, long replaced)
+    {
+        if (declared > largest)
+        {
+            Audit(AuditAction.Upload, AuditOutcome.Denied, path, "file too large");
+            throw new LimitExceededException("The file is too large.");
+        }
+
+        if (User.QuotaBytes is { } quota && declared > replaced && declared - replaced > quota - Ledger.Used - Ledger.Reserved)
+        {
+            Audit(AuditAction.Upload, AuditOutcome.Denied, path, "quota exceeded");
+            throw new QuotaExceededException();
         }
     }
 
