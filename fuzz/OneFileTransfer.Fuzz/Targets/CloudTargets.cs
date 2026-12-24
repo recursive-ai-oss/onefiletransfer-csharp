@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http;
 using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -14,6 +15,7 @@ internal static class CloudTargets
         new("s3-client", S3, S3Seeds),
         new("azure-client", Azure, AzureSeeds),
         new("gcs-client", Gcs, GcsSeeds),
+        new("gcs-resumable", GcsResumable, GcsResumableSeeds),
         new("cloud-credentials", Credentials, CredentialSeeds),
         new("cloud-settings", SettingsFiles, SettingsSeeds),
     ];
@@ -164,6 +166,94 @@ internal static class CloudTargets
         await Fuzzing.TypedAsync(async () => await client.RewriteObjectAsync("bkt", "k", "bkt", "c"));
         await Fuzzing.TypedAsync(async () => await client.ComposeObjectAsync("bkt", [("k", 1L)], "c"));
     });
+
+    // The first byte chooses how the file is written; the rest is what the service answers to the upload's requests.
+    private static IEnumerable<byte[]> GcsResumableSeeds()
+    {
+        const string Start = "200\nLocation: https://gcs.test/upload/session\n\n";
+        const string First = "308\nRange: bytes=0-262143\n\n";
+        const string Second = "308\nRange: bytes=0-524287\n\n";
+        const string Object = "200\n\n{\"name\":\"d/f\",\"size\":\"600000\",\"generation\":\"1\",\"updated\":\"2020-01-01T00:00:00Z\"}";
+        const string Rewritten = "200\n\n{\"done\":true,\"resource\":{\"name\":\"d/f\",\"size\":\"600000\",\"generation\":\"2\"}}";
+        yield return [(byte)'0', .. Script(Start, First, Second, Object)];
+        yield return [(byte)'2', .. Script(Start, First, Second, Object, "200\nContent-Length: 3\n\nabc", Object, Rewritten, "204\n\n")];
+        yield return [(byte)'4', .. Script(Start, First, Second, "308\nRange: bytes=0-786431\n\n", Object.Replace("600000", "824288", StringComparison.Ordinal))];
+        yield return [(byte)'0', .. Script(Start, "503\n\n", First, "308\n\n", Second, "410\n\n")];
+    }
+
+    // A file longer than a chunk, so that it goes by a session: started, sent in chunks, perhaps suspended and resumed,
+    // then published.
+    private static void GcsResumable(byte[] data) => Run(async () =>
+    {
+        int mode = data.Length > 0 ? data[0] : 0;
+        var client = new GcsClient(new GcsClientSettings
+        {
+            Endpoint = new Uri("https://gcs.test/"),
+            Credentials = GoogleCredentialProviders.Anonymous(),
+            Retry = Once,
+            ChunkSize = 256 * 1024,
+            HttpHandler = new EmptyBucket(new ScriptedHandler(data.Length > 0 ? data[1..] : data)),
+        });
+        var store = new GcsFileStore(client, "bkt");
+        VirtualPath path = VirtualPath.Parse("d/f");
+        var content = new byte[300_000];
+        var options = new FileWriteOptions { Overwrite = (mode & 1) == 0, Inspectable = (mode & 2) != 0 };
+        await Fuzzing.TypedAsync(async () =>
+        {
+            IFileUpload upload = await store.BeginWriteAsync(path, options);
+            try
+            {
+                await upload.WriteAsync(content);
+                await upload.WriteAsync(content);
+                if ((mode & 4) != 0)
+                {
+                    await ((IResumableUpload)upload).SuspendAsync("u");
+                    long? held = await store.GetSuspendedLengthAsync(path, "u");
+                    Fuzzing.Require(held is >= 0 and <= 600_000, "more held than was sent");
+                    if ((mode & 8) != 0)
+                    {
+                        await store.DiscardSuspendedAsync(path, "u");
+                        return;
+                    }
+
+                    upload = await store.ResumeWriteAsync(path, "u") ?? throw new FindingException("the upload was lost");
+                    await upload.WriteAsync(content);
+                }
+
+                if (options.Inspectable)
+                {
+                    await using Stream staged = await upload.OpenStagedAsync();
+                    await staged.CopyToAsync(Stream.Null);
+                }
+
+                await upload.CommitAsync();
+            }
+            finally
+            {
+                await upload.DisposeAsync();
+            }
+        });
+    });
+
+    // Looking the destination up finds nothing, so that every scripted response goes to the upload itself.
+    private sealed class EmptyBucket(HttpMessageHandler upload) : DelegatingHandler(upload)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string url = request.RequestUri!.OriginalString;
+            if (request.Method != HttpMethod.Get || url.Contains("alt=media", StringComparison.Ordinal) || url.Contains("staging", StringComparison.Ordinal))
+            {
+                return base.SendAsync(request, cancellationToken);
+            }
+
+            bool listing = !url.Contains("/o/", StringComparison.Ordinal);
+            return Task.FromResult(new HttpResponseMessage(listing ? HttpStatusCode.OK : HttpStatusCode.NotFound)
+            {
+                RequestMessage = request,
+                Content = new StringContent(listing ? "{}" : string.Empty),
+            });
+        }
+    }
 
     // Token documents from metadata services and token endpoints. The first byte chooses the source.
     private static IEnumerable<byte[]> CredentialSeeds()
