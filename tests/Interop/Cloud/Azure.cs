@@ -34,6 +34,7 @@ internal sealed class AzureService : Service
             _application = (Env.Required("OFT_GATE_AZURE_TENANT_ID"), Env.Required("OFT_GATE_AZURE_CLIENT_ID"), Out.Hide(secret));
         }
 
+        Net.Within(request => request.RequestUri!.AbsolutePath.Split('/').Take(3).Contains(Uri.EscapeDataString(_container)));
         _endpoint = Net.Emulator is { } emulator ? new Uri(emulator, _account) : new Uri($"https://{_account}.blob.core.windows.net");
         Net.Allow(_application is null ? [$"{_account}.blob.core.windows.net"] : [$"{_account}.blob.core.windows.net", "login.microsoftonline.com"]);
     }

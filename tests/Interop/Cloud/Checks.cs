@@ -1,11 +1,15 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.RegularExpressions;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Ftp;
 using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.Tls;
 using RecursiveAI.OneFileTransfer.Users;
+
+/// <summary>The bucket or container is not there.</summary>
+internal sealed class MissingException(string name) : GateException($"There is no {name}.");
 
 internal sealed class Report(CancellationToken interrupted)
 {
@@ -342,12 +346,86 @@ internal static class Checks
         });
 }
 
-/// <summary>One service's bucket or container, which someone else made: what is in it, and the checks on it.</summary>
+/// <summary>One service's bucket or container, given to the run or made by it: what is in it, and the checks on it.</summary>
 internal abstract class Service
 {
     public abstract string Noun { get; }
 
     public abstract string Name { get; }
+
+    /// <summary>No bucket or container was given: the run makes its own, named after itself, and removes it.</summary>
+    public virtual bool Owns => false;
+
+    /// <summary>Makes it. Returns only when the service says that this request made it.</summary>
+    public virtual Task CreateAsync() => throw new NotSupportedException();
+
+    /// <summary>Removes the one that was made. Called only for an owned one that a listing has just shown empty.</summary>
+    public virtual Task RemoveAsync() => throw new NotSupportedException();
+
+    // Only asked about a failed listing, where a 404 can only mean the bucket or container itself.
+    public static bool IsMissing(Exception exception) =>
+        exception is MissingException or FileTransferException { Kind: FailureKind.NotFound }
+        || (exception is FileTransferException && exception.Message.Contains("(HTTP 404)", StringComparison.Ordinal));
+
+    protected async Task SendCreateAsync(HttpRequestMessage request, HttpStatusCode created, string variable)
+    {
+        HttpResponseMessage response;
+        try
+        {
+            response = await Net.Client.SendAsync(request);
+        }
+        catch (Exception exception) when (exception is not GateException)
+        {
+            throw new GateException($"No answer to making the {Noun} {Name} ({Out.Describe(exception)}). It may exist: run cleanup {Name}");
+        }
+
+        using (response)
+        {
+            if (response.StatusCode == created)
+            {
+                return;
+            }
+
+            int status = (int)response.StatusCode;
+            string answer = $"HTTP {status} {await ErrorAsync(response)}".TrimEnd();
+            throw new GateException(status switch
+            {
+                401 or 403 => $"this key may not make a {Noun} ({answer}). Nothing was made, written or deleted. "
+                    + $"Use a key that may (README.md), or give an empty {Noun} in {variable}.",
+                409 => $"a {Noun} {Name} exists already ({answer}), so it is not taken for this run's. Nothing was written or deleted. "
+                    + $"(A request sent again after a broken connection is answered so too: then cleanup {Name} removes it.)",
+                >= 500 => $"{answer} to making the {Noun} {Name}. It may exist: run cleanup {Name}",
+                _ => $"the {Noun} was not made ({answer}). Nothing was written or deleted.",
+            });
+        }
+    }
+
+    protected async Task SendRemoveAsync(HttpRequestMessage request)
+    {
+        using HttpResponseMessage response = await Net.Client.SendAsync(request);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new MissingException(Name);
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new GateException($"Removing the {Noun} {Name}: HTTP {(int)response.StatusCode} {await ErrorAsync(response)}");
+        }
+    }
+
+    // The service's own short name for what went wrong, where it gives one.
+    private static async Task<string> ErrorAsync(HttpResponseMessage response)
+    {
+        if (response.Headers.TryGetValues("x-ms-error-code", out IEnumerable<string>? codes))
+        {
+            return codes.First();
+        }
+
+        string body = await response.Content.ReadAsStringAsync();
+        Match match = Regex.Match(body, "<Code>([^<]{1,200})</Code>|\"message\"\\s*:\\s*\"([^\"]{1,200})\"");
+        return match.Success ? match.Groups[1].Value + match.Groups[2].Value : "";
+    }
 
     /// <summary>Objects (no upload ID) and, where the key can see them, unfinished uploads whose names start so.</summary>
     public abstract IAsyncEnumerable<(string Key, string? UploadId)> ListAsync(string prefix);

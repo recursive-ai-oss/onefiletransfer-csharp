@@ -13,6 +13,7 @@ internal sealed class GcsService : Service
         _keyJson = Out.Hide(File.ReadAllText(Env.Required("OFT_GATE_GCS_KEY_FILE")));
         Out.Hide((string?)JsonNode.Parse(_keyJson)?["private_key"] ?? throw new GateException("Not a service account key file."));
         Net.Allow("storage.googleapis.com", "oauth2.googleapis.com");
+        Net.Within(request => request.RequestUri!.AbsolutePath.Split('/').Contains(_bucket));
     }
 
     public override string Noun => "bucket";
