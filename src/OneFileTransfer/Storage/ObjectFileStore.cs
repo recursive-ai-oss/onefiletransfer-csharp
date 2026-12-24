@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text;
 
 namespace RecursiveAI.OneFileTransfer.Stores;
@@ -8,7 +9,11 @@ namespace RecursiveAI.OneFileTransfer.Stores;
 /// <param name="Length">Object size.</param>
 /// <param name="LastModified">Object modification time.</param>
 /// <param name="ETag">Object tag.</param>
-public readonly record struct ObjectItem(string Key, bool IsPrefix = false, long Length = 0, DateTimeOffset? LastModified = null, string? ETag = null);
+public readonly record struct ObjectItem(string Key, bool IsPrefix = false, long Length = 0, DateTimeOffset? LastModified = null, string? ETag = null)
+{
+    // The MD5 of the content in base64, where a listing gives one apart from the tag.
+    internal string? ContentMd5 { get; init; }
+}
 
 /// <summary>A page of a flat listing.</summary>
 /// <param name="Items">Objects and prefixes together, ordered by the UTF-8 bytes of their keys.</param>
@@ -157,6 +162,8 @@ public abstract class ObjectFileStore : IFileStore
         ObjectPage page = await ListObjectsAsync(prefix, delimited: false, null, 2, cancellationToken).ConfigureAwait(false);
         if (page.Items.Count == 0)
         {
+            // A service that keeps directories of its own may still hold one here, and drops it for this.
+            await DeleteObjectAsync(prefix, cancellationToken).ConfigureAwait(false);
             throw new PathNotFoundException();
         }
 
@@ -214,11 +221,40 @@ public abstract class ObjectFileStore : IFileStore
 
         await CheckParentsAreNotFilesAsync(destination, cancellationToken).ConfigureAwait(false);
 
-        // Copy everything before deleting anything, so a failure never loses data.
+        // Copy everything before deleting anything, and delete only what was copied: neither a failure nor a file that arrives
+        // meanwhile loses data.
         string from = PrefixOf(source);
         string to = PrefixOf(destination);
-        await ForEachKeyAsync(from, key => CopyObjectAsync(key, to + key[from.Length..], false, cancellationToken), cancellationToken).ConfigureAwait(false);
-        await ForEachKeyAsync(from, key => DeleteObjectAsync(key, cancellationToken), cancellationToken).ConfigureAwait(false);
+        List<string> copied = [];
+        await ForEachKeyAsync(
+            from,
+            async key =>
+            {
+                await CopyObjectAsync(key, to + key[from.Length..], false, cancellationToken).ConfigureAwait(false);
+                copied.Add(key);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        // Files go first, then directories from the deepest up, those without a marker included: some services keep directories
+        // of their own, and one emptied in any other order stays in its parent's listing (observed with SeaweedFS).
+        HashSet<string> directories = new(StringComparer.Ordinal);
+        foreach (string key in copied)
+        {
+            for (int slash = key.LastIndexOf('/'); slash >= from.Length - 1 && directories.Add(key[..(slash + 1)]); slash = key.LastIndexOf('/', slash - 1))
+            {
+            }
+
+            if (!key.EndsWith('/'))
+            {
+                await DeleteObjectAsync(key, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        // A directory's key is shorter than those of the directories in it.
+        foreach (string directory in directories.OrderByDescending(static d => d.Length))
+        {
+            await DeleteObjectAsync(directory, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     // Never copy or delete a key outside the directory, whatever the service lists.

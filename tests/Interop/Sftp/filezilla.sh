@@ -117,16 +117,16 @@ start() {
     here=$work/runs/$1
     shift
     mkdir -p "$here/local" "$here/xdg" "$here/home/.config/filezilla" "$here/home/.cache" "$here/home/.local/share"
-    local first=
     if [ ! -f "$here/home/.config/filezilla/filezilla.xml" ]; then
-        first=yes
-        # The message log is kept as a record of what FileZilla was told and did.
+        # The message log is kept as a record of what FileZilla was told and did. The greeting of the pinned version counts
+        # as seen, so that no welcome dialog covers the window.
         cat >"$here/home/.config/filezilla/filezilla.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <FileZilla3><Settings>
 <Setting name="Logging file" platform="unix">$here/messages.log</Setting>
 <Setting name="Logging Debug Level">4</Setting>
 <Setting name="Preserve timestamps">1</Setting>
+<Setting name="Greeting version">3.69.6</Setting>
 </Settings></FileZilla3>
 EOF
     fi
@@ -139,10 +139,6 @@ EOF
     # On a busy machine the window takes a while: wait until the login has begun, and then for its dialog.
     waitfor "logged 'Command:.*open '" 250
     sleep 3
-    if [ -n "$first" ]; then
-        click 773 610 # the welcome dialog's OK
-        sleep 3
-    fi
 }
 
 # The host key dialogs are as wide as the fingerprint in them, so these positions lie inside every width.

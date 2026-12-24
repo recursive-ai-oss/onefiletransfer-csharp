@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Linq;
 using RecursiveAI.OneFileTransfer.Auditing;
 using RecursiveAI.OneFileTransfer.Events;
 using RecursiveAI.OneFileTransfer.Stores;
@@ -455,13 +456,22 @@ public sealed partial class TransferSession : IAsyncDisposable
                     }
                 }
 
-                // Parents list before their children, so going backwards empties each before it is removed.
-                for (int i = entries.Count - 1; i >= 0; i--)
+                // Every directory inside, those that only the names of files imply included: a store that keeps directories of
+                // its own holds them until each is removed.
+                HashSet<VirtualPath> directories = [];
+                foreach (FileEntry entry in entries)
                 {
-                    if (entries[i].IsDirectory)
+                    for (VirtualPath inside = entry.IsDirectory ? entry.Path : entry.Path.Parent;
+                        inside != path && inside.IsWithin(path) && directories.Add(inside);
+                        inside = inside.Parent)
                     {
-                        await DeleteIfPresentAsync(entries[i].Path, cancellationToken).ConfigureAwait(false);
                     }
+                }
+
+                // A directory's path is shorter than those of the directories in it.
+                foreach (VirtualPath inside in directories.OrderByDescending(static d => d.Value.Length))
+                {
+                    await DeleteIfPresentAsync(inside, cancellationToken).ConfigureAwait(false);
                 }
 
                 await DeleteIfPresentAsync(path, cancellationToken).ConfigureAwait(false);

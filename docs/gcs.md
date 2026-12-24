@@ -48,7 +48,7 @@ An upload of up to one chunk (8 MiB by default) is one multipart request, with t
 - **Not overwriting:** the existence check is repeated just before the commit, and the upload was begun with `ifGenerationMatch=0`, which the service applies atomically.
 - **Pre-commit hook:** an unfinished upload cannot be read, so a large upload that a hook has to inspect goes to an object under `:staging/`, is read there, and is rewritten into place. Small uploads are inspected in memory.
 - **Resume:** a suspended upload keeps its whole 256 KiB blocks, for as long as the store object lives and the session lasts.
-- **Multipart pass-through:** each part is stored as an object under `:staging/<id>/`, held in memory while it is sent and at most 128 MiB by default. Completion joins them with `compose`, 32 at a time, and then deletes them. The result is a composite object: it has a CRC32C but no MD5. Pending uploads are remembered by the store object, not across restarts.
+- **Multipart pass-through:** each part is stored as an object under `:staging/<id>/`, held in memory while it is sent and at most 128 MiB by default. A part's tag is the MD5 of its content, as S3 clients expect. Completion joins them with `compose`, 32 at a time, and then deletes them. The result is a composite object: it has a CRC32C but no MD5. Pending uploads are remembered by the store object, not across restarts.
 
 Set an object lifecycle rule that deletes objects under `:staging/`, for what a killed process leaves behind. In storage classes with a minimum storage duration, the staged objects are charged for it.
 

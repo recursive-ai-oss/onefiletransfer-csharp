@@ -124,20 +124,20 @@ hash() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 connect() {
     local label=$1 user=$2 scheme=$3 port=$4 here=$work/runs/$1
     mkdir -p "$here/local"
-    # FileZilla's message log, kept as a record of the commands it sends and the replies it gets.
+    # FileZilla's message log, kept as a record of the commands it sends and the replies it gets. The greeting of the
+    # pinned version counts as seen, so that no welcome dialog covers the window.
     mkdir -p "$here/home/.config/filezilla"
     cat >"$here/home/.config/filezilla/filezilla.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <FileZilla3><Settings>
 <Setting name="Logging file" platform="unix">$here/messages.log</Setting>
 <Setting name="Preserve timestamps">1</Setting>
+<Setting name="Greeting version">3.69.6</Setting>
 </Settings></FileZilla3>
 EOF
     filezilla_in "$here" "$scheme://$user:$PASSWORD@localhost:$port" --local="$here/local" >"$here/filezilla.log" 2>&1 &
     client=$!
-    sleep 8 # a loaded machine shows the welcome dialog late
-    click 773 610 # the welcome dialog's OK
-    sleep 2
+    sleep 10 # a loaded machine shows the certificate dialog late
     shot "$label-1-certificate"
     click 895 788 # trust the certificate for this session
     sleep 3

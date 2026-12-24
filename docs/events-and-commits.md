@@ -67,7 +67,7 @@ await using var server = SftpServer.Listen(2222, "host_key", auth: users,
 await server.RunAsync();
 ```
 
-- `onUpload` gets the user, the path and the committed file open for reading; the stream is closed when the callback returns, and the client's reply waits for it (the reply to the rename, for a file uploaded under a [temporary name](#uploads-under-a-temporary-name)). A callback that needs nothing to await can be a plain lambda.
+- `onUpload` gets the user, the path and the committed file open for reading; the stream is closed when the callback returns, and the client's reply waits for it (the reply to the rename, for a file uploaded under a [temporary name](#uploads-under-a-temporary-name)). A callback that needs nothing to await can be a plain lambda. On cloud storage the stream cannot seek; its `Length` is what the service declared for the response, and `upload.Entry.Length` in the event form always has the size.
 - `preCommit` is the [pre-commit hook](#pre-commit-hook) with the same three arguments, over the staged content.
 - `onUpload` also accepts the event form, `(upload, cancellationToken) => ...` returning a `ValueTask`, which carries the file entry and the connection and opens nothing by itself. On cloud storage the open stream of the first form costs one read request for each upload.
 - Other events, limits and audit records are set on a `TransferHost`, passed to the server's `Start` method.

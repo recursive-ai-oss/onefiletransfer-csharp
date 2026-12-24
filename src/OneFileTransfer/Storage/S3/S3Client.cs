@@ -906,7 +906,10 @@ public sealed class S3Client
 
         public override bool CanWrite => false;
 
-        public override long Length => throw new NotSupportedException();
+        // What the service declared this response to hold, cut where reading stops. Some responses declare nothing.
+        public override long Length => response.Content.Headers.ContentLength is { } declared
+            ? Math.Min(declared, limit ?? declared)
+            : throw new NotSupportedException();
 
         public override long Position
         {
