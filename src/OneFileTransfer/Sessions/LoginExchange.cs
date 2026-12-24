@@ -84,6 +84,9 @@ public sealed class LoginExchange : IDisposable
         return await _host.OpenSessionAsync(user, _connection, mark).ConfigureAwait(false);
     }
 
+    // A key the protocol itself refuses, counted like one no user has.
+    internal void RefusePublicKey(string userName) => Refused(userName);
+
     /// <summary>
     /// The connection has ended. If keys were refused and nothing logged in, one failed login is counted and audited. Further
     /// calls do nothing.

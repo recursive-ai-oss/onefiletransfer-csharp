@@ -533,6 +533,8 @@ public sealed class SftpServer : IAsyncDisposable
     {
         private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+        private const byte UserPresent = 0x01;
+
         public ImmutableArray<string> Methods => ["publickey", "password"];
 
         public async ValueTask<SshAuthenticationResult> AuthenticateAsync(SshAuthenticationAttempt attempt, CancellationToken cancellationToken)
@@ -556,6 +558,14 @@ public sealed class SftpServer : IAsyncDisposable
                         var credential = new PublicKeyCredential(attempt.UserName, key.Algorithm, key.PublicKey.Blob);
                         if (key.IsSignatureVerified)
                         {
+                            // PROTOCOL.u2f: a security key signs that its user touched it. The SSH server refuses a signature
+                            // without that whatever is answered here, but only after the answer, so nobody is logged in first.
+                            if (key.SecurityKeyFlags is { } flags && (flags & UserPresent) == 0)
+                            {
+                                connection.Exchange!.RefusePublicKey(attempt.UserName);
+                                return SshAuthenticationResult.Reject;
+                            }
+
                             return await LoginAsync(connection, credential, cancellationToken).ConfigureAwait(false);
                         }
 

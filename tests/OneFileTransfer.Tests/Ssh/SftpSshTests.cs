@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -10,7 +11,9 @@ using RecursiveAI.OneFileTransfer.Limits;
 using RecursiveAI.OneFileTransfer.Sftp;
 using RecursiveAI.OneFileTransfer.Users;
 using RecursiveAI.OneSsh;
+using RecursiveAI.OneSsh.Algorithms;
 using RecursiveAI.OneSsh.Client;
+using RecursiveAI.OneSsh.Protocol;
 using RecursiveAI.OneSsh.Server;
 
 namespace OneFileTransfer.Tests;
@@ -679,5 +682,121 @@ public sealed class SftpSshTests
     public void AServerNeedsAHostAndAHostKey()
     {
         Assert.Throws<ArgumentException>(() => SftpServer.Start(new SftpServerSettings()));
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public async Task ASecurityKeyLogsInOnlyWhenItsUserTouchedIt(byte flags, bool accepted)
+    {
+        // A software key stands in for the authenticator and signs what PROTOCOL.u2f has one sign.
+        using ECDsa device = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        ECParameters point = device.ExportParameters(includePrivateParameters: false);
+        using var blob = new SshWriter();
+        blob.WriteString("sk-ecdsa-sha2-nistp256@openssh.com");
+        blob.WriteString("nistp256");
+        blob.WriteString((byte[])[4, .. point.Q.X!, .. point.Q.Y!]);
+        blob.WriteString("ssh:");
+        SshPublicKey publicKey = SshPublicKey.Parse(blob.ToArray());
+        var user = new StaticUser("alice", Storage.Memory())
+        {
+            AuthorizedKeys = ["sk-ecdsa-sha2-nistp256@openssh.com " + Convert.ToBase64String(publicKey.Blob.Span)],
+        };
+        await using var rig = new SshRig(authenticator: new StaticUserProvider([user]));
+
+        Assert.Equal(accepted, await SignInWithSecurityKeyAsync(rig, device, publicKey, flags));
+
+        if (accepted)
+        {
+            await SshRig.EventuallyAsync(() => rig.Events.Contains("login alice"), "the login");
+        }
+        else
+        {
+            await SshRig.EventuallyAsync(() => rig.Audit.Any(a => a.Action == AuditAction.Login), "the refusal");
+            AuditEvent refused = Assert.Single(rig.Audit, a => a.Action == AuditAction.Login);
+            Assert.NotEqual(AuditOutcome.Succeeded, refused.Outcome);
+            Assert.DoesNotContain("login alice", rig.Events);
+        }
+    }
+
+    // The SSH library's own client cannot sign with a security key, so its protocol engine is driven here.
+    private static async Task<bool> SignInWithSecurityKeyAsync(SshRig rig, ECDsa device, SshPublicKey publicKey, byte flags)
+    {
+        using var unused = (IDisposable)SshRig.NewKey();
+        using var engine = SshEngine.CreateClient(new SshClientEngineOptions
+        {
+            UserName = "alice",
+            Algorithms = SshAlgorithms.Default(SshRole.Client),
+            Credentials = [new SshPublicKeyCredential((ISigningKey)unused, publicKey)],
+        });
+        using var tcp = new TcpClient();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await tcp.ConnectAsync(IPAddress.Loopback, rig.Port, limit.Token);
+        NetworkStream stream = tcp.GetStream();
+        byte[] buffer = new byte[32 * 1024];
+        var clock = Stopwatch.StartNew();
+        engine.Start(clock.Elapsed);
+        while (true)
+        {
+            // Input that arrived while the engine waited for an answer is taken up again, as its driver does, and what that
+            // brings is handled before more is read.
+            if (!engine.IsInputPaused)
+            {
+                engine.Receive([], clock.Elapsed);
+            }
+
+            if (engine.TryReadEvent(out SshEvent? next))
+            {
+                switch (next)
+                {
+                    case HostKeyVerificationRequired:
+                        engine.AcceptHostKey();
+                        break;
+                    case SignatureRequired signature:
+                        engine.ProvideSignature(SecurityKeySignature(device, signature.Data.Span, flags));
+                        break;
+                    case Authenticated:
+                        return true;
+                    case ConnectionClosed:
+                        return false;
+                }
+
+                continue;
+            }
+
+            if (engine.Output.Length > 0)
+            {
+                int count = engine.Output.Length;
+                await stream.WriteAsync(engine.Output.ToArray(), limit.Token);
+                engine.ConsumeOutput(count);
+            }
+
+            int read = await stream.ReadAsync(buffer, limit.Token);
+            if (read == 0)
+            {
+                return false;
+            }
+
+            engine.Receive(buffer.AsSpan(0, read), clock.Elapsed);
+        }
+    }
+
+    private static byte[] SecurityKeySignature(ECDsa device, ReadOnlySpan<byte> data, byte flags)
+    {
+        // SHA-256 of the application, the flags, a counter of zero and SHA-256 of the data.
+        byte[] signed = new byte[32 + 1 + 4 + 32];
+        SHA256.HashData("ssh:"u8, signed);
+        signed[32] = flags;
+        SHA256.HashData(data, signed.AsSpan(37));
+        byte[] raw = device.SignData(signed, HashAlgorithmName.SHA256);
+        using var numbers = new SshWriter();
+        numbers.WriteMpint(raw.AsSpan(0, 32));
+        numbers.WriteMpint(raw.AsSpan(32));
+        using var signature = new SshWriter();
+        signature.WriteString("sk-ecdsa-sha2-nistp256@openssh.com");
+        signature.WriteString(numbers.ToArray());
+        signature.WriteByte(flags);
+        signature.WriteUInt32(0);
+        return signature.ToArray();
     }
 }
