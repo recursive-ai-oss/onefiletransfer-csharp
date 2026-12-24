@@ -570,7 +570,7 @@ public sealed partial class S3RequestHandler
             throw body.Failure;
         }
 
-        return optional && document.Length == 0 ? new S3Xml.XmlNode(root) : S3Xml.Read(document, root);
+        return optional && document.Length == 0 ? new S3Xml.XmlNode(root) : S3Xml.Read(document, root, _settings.MaxRequestDocumentElements);
     }
 
     private async Task DeleteObjectsAsync(S3Request request)

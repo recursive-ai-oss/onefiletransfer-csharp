@@ -31,6 +31,7 @@ public sealed partial class S3RequestHandler
         ArgumentNullException.ThrowIfNull(settings.Host);
         ArgumentOutOfRangeException.ThrowIfLessThan(settings.MaxClockSkew, TimeSpan.Zero, nameof(settings));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxRequestDocumentBytes, nameof(settings));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxRequestDocumentElements, nameof(settings));
         ArgumentException.ThrowIfNullOrEmpty(settings.Region, nameof(settings));
         ArgumentNullException.ThrowIfNull(settings.PathBase, nameof(settings));
         _pathBase = settings.PathBase.TrimEnd('/');

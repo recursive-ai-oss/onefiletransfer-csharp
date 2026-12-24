@@ -298,6 +298,8 @@ internal sealed partial class FtpServerConnection
         await ReplyAsync(250, "Listing", [ListingFormat.Machine(entry, path.Value, _facts, session.User.Permissions)], "End").ConfigureAwait(false);
     }
 
+    private const int MaxStatusEntries = 10_000;
+
     private async Task StatusAsync(TransferSession session, string argument)
     {
         if (argument.Length == 0)
@@ -311,6 +313,13 @@ internal sealed partial class FtpServerConnection
         List<string> lines = [];
         await foreach (FileEntry entry in session.EnumerateAsync(path, recursive: false, _abort).ConfigureAwait(false))
         {
+            // The reply is one piece in memory until the client has taken it, which LIST and MLSD are not.
+            if (lines.Count == MaxStatusEntries)
+            {
+                await ReplyAsync(552, "Too many entries for STAT; use MLSD or LIST.").ConfigureAwait(false);
+                return;
+            }
+
             lines.Add(ListingFormat.List(entry, entry.Name, now));
         }
 

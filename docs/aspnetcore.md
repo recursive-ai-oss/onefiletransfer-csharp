@@ -36,11 +36,11 @@ repeat values. Relative file and directory names start at the content root. Dura
 | `storage` | Targets by name; `default` is the one a user without `storage` gets |
 | `limits` | The properties of `TransferLimits` ([limits](limits.md)) |
 | `temporaryUploadSuffixes` | Endings of [temporary upload names](events-and-commits.md#uploads-under-a-temporary-name); replaces the default, `[]` turns it off |
-| `s3` | `region`, `baseHostName`, `maxClockSkew`, `maxRequestDocumentBytes`, `contentTagCacheEntries`, `sandboxObjects` |
-| `webDav` | `realm`, `allowBasicOverPlaintext`, `credentialCacheLifetime`, `allowInfiniteDepth`, `maxLockTimeout`, `maxLocksPerUser`, `maxLocks`, `maxPropertyBytesPerUser`, `maxPropertyBytes` |
+| `s3` | `region`, `baseHostName`, `maxClockSkew`, `maxRequestDocumentBytes`, `maxRequestDocumentElements`, `contentTagCacheEntries`, `sandboxObjects` |
+| `webDav` | `realm`, `allowBasicOverPlaintext`, `credentialCacheLifetime`, `allowInfiniteDepth`, `maxLockTimeout`, `maxLocksPerUser`, `maxLocks`, `maxLocksPerResource`, `maxLockOwnerCharacters`, `maxRequestedPropertyNameCharacters`, `maxPropertyBytesPerUser`, `maxPropertyBytes` |
 | `ftp` | `address`, `port`, `certificate`, `implicitTls`, `allowPlaintextLogin`, `allowClearDataConnections`, `allowAnonymous`, `allowActiveMode`, `passivePorts` (`50000-50100`), `publicAddress`, `dataConnectionTimeout`. Its presence starts the server |
 | `sftp` | `address`, `port` (22), `hostKeys` (a list of `{ "path", "passphrase" }`), `idleTimeout`, `maxVersion`, `maxDataBytes`, `maxOpenHandles`, `maxPendingRequests`, `maxPendingBytes`, `reorderWindowBytes`, `maxReorderBytes`, `resumeInterruptedUploads` ([sftp](sftp.md)). Its presence starts the server. |
-| `as2` | `identity` (`name`, `certificates`, `mailAddress`), `partners`, `inboundDirectory`, `overwriteExisting`, `receiptDeliveryAttempts`, `receiptRetryDelay`, `receiptDeliveryTimeout`, `maxPendingReceipts`, `spoolDirectory`, `stateDirectory` |
+| `as2` | `identity` (`name`, `certificates`, `mailAddress`), `partners`, `inboundDirectory`, `overwriteExisting`, `receiptDeliveryAttempts`, `receiptRetryDelay`, `receiptDeliveryTimeout`, `maxPendingReceipts`, `spoolDirectory`, `stateDirectory`, `maxMessageBytes`, `maxUnverifiedBytes`, `maxUnverifiedBytesPerAddress`, `maxReceiveTime` |
 
 A permissions list written `[]` gives no permissions. `null` or `{}` in its place is refused, so that a mistake cannot
 give a user everything.

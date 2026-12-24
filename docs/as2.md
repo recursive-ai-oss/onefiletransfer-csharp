@@ -100,7 +100,9 @@ Content over 1 MiB is held in temporary files, readable by the owner only and de
 
 | Limit | Default |
 |---|---|
-| incoming body | 4 GiB |
+| incoming body | 512 MiB |
+| all messages not yet verified, on disk and in memory / from one address | 2 GiB / 1.5 GiB |
+| time for a request to arrive | 1 h |
 | decrypted or decompressed content of one layer | 4 GiB |
 | decompression before a signature has verified | 100 times the message, or 16 MiB |
 | AES-GCM message | 256 MiB |
@@ -109,6 +111,8 @@ Content over 1 MiB is held in temporary files, readable by the owner only and de
 | headers of one entity | 64 KiB, 100 fields |
 
 ### Expansion before a signature has verified
+
+Anyone who knows the two AS2 names can send a message, so what messages hold before their signature has verified is bounded together: the body as received and its decoded, decrypted and decompressed copies (`As2Limits.MaxUnverifiedBytes`, and `MaxUnverifiedBytesPerAddress` for one address, an IPv6 /64 counting as one). A message that finds no room is answered `503` with `Retry-After` and is to be sent again; one that alone needs more than one address may hold gets `413`, or a failure receipt if it is found out while opening. Under CBC encryption, running out of room after decryption gets `decryption-failed` like any other failure there. A message that nothing vouches for, such as an unsigned one from a partner that may send those, counts until its request is over. Partners behind one proxy share one address's room. A signed and encrypted message needs about twice its size, so raise the three figures together for large files. A request that has not arrived whole after `MaxReceiveTime` is dropped. A signature that verifies frees the room at once.
 
 Encrypting to our certificate proves nothing about the sender, so until a signature has verified, decompression may produce at most 100 times the size of the message as received, or 16 MiB where that is more (`MaxUnverifiedExpansionRatio`, `UnverifiedExpansionAllowanceBytes`). Over that the message gets `decompression-failed` (`decryption-failed` if it was encrypted with CBC). This applies to compression around a signature and to unsigned messages. Content compressed inside a signature that verified is bounded by the size limit only.
 

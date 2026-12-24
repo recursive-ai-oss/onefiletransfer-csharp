@@ -56,8 +56,8 @@ internal static class S3Xml
         writer.WriteEndElement();
     }
 
-    // Reads a request document into a tree of name, text and children. No DTD, no external reference, bounded depth.
-    public static XmlNode Read(byte[] document, string expectedRoot)
+    // Reads a request document into a tree of name, text and children. No DTD, no external reference, bounded depth and count.
+    public static XmlNode Read(byte[] document, string expectedRoot, int maxElements)
     {
         var settings = new XmlReaderSettings
         {
@@ -72,11 +72,17 @@ internal static class S3Xml
             using var reader = XmlReader.Create(new MemoryStream(document, writable: false), settings);
             Stack<XmlNode> open = new();
             XmlNode? root = null;
+            int elements = 0;
             while (reader.Read())
             {
                 switch (reader.NodeType)
                 {
                     case XmlNodeType.Element:
+                        if (++elements > maxElements)
+                        {
+                            throw S3Error.MalformedXml();
+                        }
+
                         var node = new XmlNode(reader.LocalName);
                         if (open.TryPeek(out XmlNode? parent))
                         {

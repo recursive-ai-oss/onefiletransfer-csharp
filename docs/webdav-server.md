@@ -21,7 +21,7 @@ The callbacks and `RunAsync` are described in [events and commits](events-and-co
 | `DELETE` | Collections with everything below them |
 | `MKCOL` | A request body gets 415 |
 | `COPY`, `MOVE` | `Destination` on this server, `Overwrite`, `Depth` (0 or infinity for COPY) |
-| `PROPFIND` | allprop (with include), propname, named. Depth 0 and 1; infinity is refused with `propfind-finite-depth` unless `AllowInfiniteDepth` is set. Listings are streamed page by page |
+| `PROPFIND` | allprop (with include), propname, named. Depth 0 and 1; infinity is refused with `propfind-finite-depth` unless `AllowInfiniteDepth` is set. The listing is read whole before the reply starts; one over `MaxListEntries` (100 000) gets 507 ([what a reply can cost](#what-a-reply-can-cost)) |
 | `PROPPATCH` | All or nothing |
 | `LOCK`, `UNLOCK` | Exclusive and shared write locks, depth 0 and infinity, refresh, `Timeout` |
 
@@ -56,6 +56,19 @@ a concurrent change, can still leave the destination removed and nothing in its 
 can be filled by a user who holds a lock on it and sends its token, because some desktop clients create a file empty, lock it
 and then send the content. A client that fills an empty file without a lock is refused.
 
+## What a reply can cost
+
+A `PROPFIND` writes some things once for every resource it lists, so these are bounded:
+
+- the locks on a resource (16, `MaxLocksPerResource`) and each lock's owner (1024 characters, `MaxLockOwnerCharacters`).
+  The desktop and command-line clients tried take one exclusive lock with an owner under 100 characters;
+- the property names asked for, namespaces included (4096 characters together, `MaxRequestedPropertyNameCharacters`;
+  more gets 400). The longest request seen from those clients has 389;
+- the entries themselves (`MaxListEntries`). A longer folder gets 507, never a list that stops short.
+
+A folder of 100 000 entries under 16 shared locks with the longest owners still makes a reply of about 2 GB, for a user
+allowed to write and list there.
+
 ## Locks
 
 - A user who may write but neither read nor list is answered 201 to a `LOCK` on any name, taken or free, as to a `PUT`:
@@ -65,9 +78,11 @@ and then send the content. A client that fills an empty file without a lock is r
 - **A lock binds WebDAV clients of the same handler only.** Another protocol, the application, or a second server over the
   same files can change a locked file. A client that sends the entity tag in `If` notices.
 - A token works only for the user who took the lock. Another user with the token gets 423 on a change and 403 on `UNLOCK`.
-- A lock's `owner` element is at most 4096 characters.
+- A lock's `owner` element is at most `MaxLockOwnerCharacters` (1024) characters; longer gets 400.
 - A lock lasts at most `MaxLockTimeout` (1 hour), also when a client asks for longer or forever. `MaxLocksPerUser` (1000) and
   `MaxLocks` (10 000) bound them; beyond them `LOCK` gets 507.
+- At most `MaxLocksPerResource` (16) locks are in force on one resource, those inherited from collections included. Only
+  shared locks can stack. Beyond it `LOCK` gets 507.
 - While a change is being made (an upload in progress, say), another user cannot take a lock over it: 423.
 - `DELETE` or `MOVE` of a collection holding a member locked by someone else changes nothing and reports each in a 207.
 - **A lock on a name with no file** makes an empty resource that exists only in the server: it is listed, read as empty

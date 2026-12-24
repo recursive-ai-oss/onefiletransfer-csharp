@@ -42,6 +42,8 @@ Sources: RFC 959, 2228, 2389, 2428, 2577, 2640, 3659, 4217, 7151 and, for `MFMT`
 - `LIST` answers in the shape of `ls -l` with placeholder owner and mode and UTC times; leading options such as `-a` are ignored. Wildcards are not expanded.
 - `MLSD` and `MLST` give the facts `type`, `size`, `modify` and `perm`; `perm` follows the user's permissions.
 - A command sent during a transfer is run after it, except `ABOR` and `STAT`.
+- `STAT` with a path lists at most 10 000 entries and answers 552 for more: unlike `LIST` and `MLSD`, its reply is held
+  whole until the client has taken it.
 
 ## Replies on failure
 

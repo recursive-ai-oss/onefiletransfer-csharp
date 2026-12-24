@@ -176,6 +176,8 @@ public sealed class As2IncomingMessage : IDisposable
 
     internal bool IsSignedEntityWhole { get; set; }
 
+    internal bool IsDecrypted { get; set; }
+
     internal bool IsUnvouchedCbc => IsCbc && !IsSignatureVerified;
 
     /// <summary>Whether it arrived encrypted.</summary>
@@ -227,7 +229,7 @@ public static class As2MessageReader
         Stream body,
         As2Settings? settings = null,
         CancellationToken cancellationToken = default) =>
-        ReadAsync(identity, partners, headers, body, settings, null, cancellationToken);
+        ReadAsync(identity, partners, headers, body, settings, null, null, null, cancellationToken);
 
     // The server's own entry: beforeOpening runs once the message has arrived and before any of it is decrypted or verified,
     // so that a sender who is slow to send holds up nobody's turn.
@@ -238,6 +240,8 @@ public static class As2MessageReader
         Stream body,
         As2Settings? settings,
         Func<Task>? beforeOpening,
+        UnverifiedSpace.Share? share,
+        CancellationTokenSource? receiving,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(identity);
@@ -261,14 +265,24 @@ public static class As2MessageReader
             throw new AuthenticationFailedException("No trading relationship exists for these AS2 names.");
         }
 
-        var spools = new Spools(settings);
+        var spools = new Spools(settings, share);
         try
         {
             var message = new As2IncomingMessage(identity, partner, messageId, spools)
             {
                 ReceiptRequest = As2IncomingReceiptRequest.Read(headers, partner),
             };
-            SpoolStream received = await spools.CopyAsync(body, settings.Limits.MaxMessageBytes, cancellationToken).ConfigureAwait(false);
+            SpoolStream received;
+            try
+            {
+                received = await spools.CopyAsync(
+                    body, settings.Limits.MaxMessageBytes, receiving?.Token ?? cancellationToken).ConfigureAwait(false);
+            }
+            catch (LimitExceededException e) when (share is { IsFull: true })
+            {
+                throw new NoRoomException(e);
+            }
+
             if (beforeOpening is not null)
             {
                 await beforeOpening().ConfigureAwait(false);
@@ -277,6 +291,13 @@ public static class As2MessageReader
             try
             {
                 await OpenAsync(message, identity, new MimeEntity(headers, received, 0, 0, received.Length), received.Length, spools, cancellationToken).ConfigureAwait(false);
+            }
+            // No room is no verdict on the message. Once it has been decrypted under unvouched CBC, though, running out of room
+            // says that the padding was good, and is answered like anything else.
+            catch (Exception e) when (e is not OperationCanceledException
+                && share is { IsFull: true } && !(message.IsUnvouchedCbc && message.IsDecrypted))
+            {
+                throw new NoRoomException(e);
             }
             // Under unvouched CBC nothing may escape: a server's error response would tell bad padding from good as well as a receipt.
             catch (Exception e) when (e is not OperationCanceledException
@@ -348,7 +369,7 @@ public static class As2MessageReader
                 // The closing boundary of this entity is the last thing in the decrypted data, so no choice of padding leaves it
                 // whole by accident. A CMS wrapper in between states its own length, which whoever forged it chose.
                 message.IsSignedEntityWhole = !message.WasCompressed;
-                Verified(message, signature);
+                Verified(message, signature, spools);
             }
             else if (type is "application/pkcs7-mime" or "application/x-pkcs7-mime")
             {
@@ -371,6 +392,7 @@ public static class As2MessageReader
 
                         message.WasEncrypted = true;
                         await DecryptAsync(message, cms, content, identity, settings, cancellationToken).ConfigureAwait(false);
+                        message.IsDecrypted = true;
                         break;
                     case CmsOids.CompressedData:
                         Once(message.WasCompressed);
@@ -395,7 +417,7 @@ public static class As2MessageReader
                         content.Position = 0;
                         message.Mic = new MessageIntegrityCheck(digest, await As2Algorithms.HashAsync(digest, content, cancellationToken).ConfigureAwait(false));
                         CmsLayers.RequireWhole(cms);
-                        Verified(message, As2Signatures.Judge(report, partner, settings));
+                        Verified(message, As2Signatures.Judge(report, partner, settings), spools);
                         content.Position = 0;
                         message.SignatureDigests = await As2Signatures.CoveredDigestsAsync(
                             report.Signers.Select(static s => s.Signer), content, cancellationToken).ConfigureAwait(false);
@@ -440,11 +462,16 @@ public static class As2MessageReader
         message.Attachments = await AttachmentsAsync(entity, spools, cancellationToken).ConfigureAwait(false);
     }
 
-    private static void Verified(As2IncomingMessage message, Refusal? signature)
+    private static void Verified(As2IncomingMessage message, Refusal? signature, Spools spools)
     {
         // Nothing more of a message is read once its signature has been refused.
         // A digest the profile does not allow is only reported for a signature that did verify.
         message.IsSignatureVerified = signature is null || signature.Disposition == As2Disposition.InsufficientMessageSecurity;
+        if (message.IsSignatureVerified)
+        {
+            spools.Share?.Dispose();
+        }
+
         if (signature is not null)
         {
             throw signature;

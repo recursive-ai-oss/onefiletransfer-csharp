@@ -724,9 +724,16 @@ public sealed class TransferHost
     private async ValueTask<User?> AskAuthenticatorAsync(
         LoginThrottle.Attempt attempt, Credential credential, TransferConnection connection, CancellationToken cancellationToken)
     {
+        connection.Patience = LoginPatience(connection);
         try
         {
             return await _settings.Authenticator.AuthenticateAsync(credential, connection, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LimitExceededException e) when (e.ErrorCode == BusyErrorCode)
+        {
+            // No turn to check the password came free: not a failed login.
+            attempt.Release();
+            throw Busy(connection, credential.UserName, connection.IsGone?.Invoke() == true);
         }
         catch (FileTransferException e) when (e is PermissionDeniedException or AuthenticationFailedException)
         {

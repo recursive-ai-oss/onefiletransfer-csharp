@@ -133,6 +133,9 @@ public sealed class TransferConnection
     // Whether the peer has gone, where the server can tell without reading from it: a wait to log in ends then.
     internal Func<bool>? IsGone { get; init; }
 
+    // How long the provider may make a login wait for its turn; null for as long as the caller waits.
+    internal TimeSpan? Patience { get; set; }
+
     // When the time to log in began, as a timestamp of the host's clock, where it began before the login itself.
     internal long? Arrived { get; set; }
 }

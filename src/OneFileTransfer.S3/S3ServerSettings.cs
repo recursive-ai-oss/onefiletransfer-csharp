@@ -49,6 +49,12 @@ public sealed record S3ServerSettings
     public int MaxRequestDocumentBytes { get; init; } = 4 * 1024 * 1024;
 
     /// <summary>
+    /// The most elements an XML request document may have; 100,000. A list of 10,000 parts, each with its checksums, has
+    /// fewer. More gets <c>MalformedXML</c>: a small element costs many times its size in memory.
+    /// </summary>
+    public int MaxRequestDocumentElements { get; init; } = 100_000;
+
+    /// <summary>
     /// How many content tags are remembered; 65,536 by default. A storage target that does not itself report an object's MD5
     /// gets it reported for objects written through this server, while they are remembered.
     /// </summary>

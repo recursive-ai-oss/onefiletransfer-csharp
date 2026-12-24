@@ -372,6 +372,7 @@ internal sealed partial class ConfigurationReader
         string? region = settings.String("region");
         TimeSpan? skew = settings.Time("maxClockSkew");
         int? documents = settings.Int("maxRequestDocumentBytes");
+        int? elements = Positive(settings, "maxRequestDocumentElements");
         int? tags = settings.Int("contentTagCacheEntries");
         bool? sandbox = settings.Bool("sandboxObjects");
         settings.Done();
@@ -391,6 +392,7 @@ internal sealed partial class ConfigurationReader
             Region = region is { Length: > 0 } ? region : s.Region,
             MaxClockSkew = skew ?? s.MaxClockSkew,
             MaxRequestDocumentBytes = documents ?? s.MaxRequestDocumentBytes,
+            MaxRequestDocumentElements = elements ?? s.MaxRequestDocumentElements,
             ContentTagCacheEntries = tags ?? s.ContentTagCacheEntries,
             SandboxObjects = sandbox ?? s.SandboxObjects,
         };
@@ -410,6 +412,9 @@ internal sealed partial class ConfigurationReader
         TimeSpan? lockTimeout = settings.Time("maxLockTimeout", Durations.LongestPeriod);
         int? userLocks = settings.Int("maxLocksPerUser");
         int? locks = settings.Int("maxLocks");
+        int? resourceLocks = Positive(settings, "maxLocksPerResource");
+        int? owner = Positive(settings, "maxLockOwnerCharacters");
+        int? names = Positive(settings, "maxRequestedPropertyNameCharacters");
         long? userProperties = settings.Long("maxPropertyBytesPerUser");
         long? properties = settings.Long("maxPropertyBytes");
         settings.Done();
@@ -422,6 +427,9 @@ internal sealed partial class ConfigurationReader
             MaxLockTimeout = lockTimeout ?? s.MaxLockTimeout,
             MaxLocksPerUser = userLocks ?? s.MaxLocksPerUser,
             MaxLocks = locks ?? s.MaxLocks,
+            MaxLocksPerResource = resourceLocks ?? s.MaxLocksPerResource,
+            MaxLockOwnerCharacters = owner ?? s.MaxLockOwnerCharacters,
+            MaxRequestedPropertyNameCharacters = names ?? s.MaxRequestedPropertyNameCharacters,
             MaxPropertyBytesPerUser = userProperties ?? s.MaxPropertyBytesPerUser,
             MaxPropertyBytes = properties ?? s.MaxPropertyBytes,
         };
@@ -469,6 +477,21 @@ internal sealed partial class ConfigurationReader
         int? pending = Positive(settings, "maxPendingReceipts");
         string? spool = settings.String("spoolDirectory");
         string? state = settings.String("stateDirectory");
+        long? message = settings.Long("maxMessageBytes");
+        long? unverified = settings.Long("maxUnverifiedBytes");
+        long? fromOne = settings.Long("maxUnverifiedBytesPerAddress");
+        TimeSpan? receive = settings.Time("maxReceiveTime", Durations.LongestWait);
+        foreach ((string key, long? value) in new[]
+        {
+            ("maxMessageBytes", message), ("maxUnverifiedBytes", unverified), ("maxUnverifiedBytesPerAddress", fromOne),
+        })
+        {
+            if (value is <= 0)
+            {
+                throw settings.Problem(key, "expected a positive number");
+            }
+        }
+
         settings.Done();
         As2 = new As2Configuration(own, partners, state is { Length: > 0 } ? FullPath(state) : null, s => s with
         {
@@ -478,7 +501,17 @@ internal sealed partial class ConfigurationReader
             ReceiptRetryDelay = retry ?? s.ReceiptRetryDelay,
             ReceiptDeliveryTimeout = timeout ?? s.ReceiptDeliveryTimeout,
             MaxPendingReceipts = pending ?? s.MaxPendingReceipts,
-            Processing = spool is null ? s.Processing : s.Processing with { SpoolDirectory = FullPath(spool) },
+            Processing = s.Processing with
+            {
+                SpoolDirectory = spool is null ? s.Processing.SpoolDirectory : FullPath(spool),
+                Limits = s.Processing.Limits with
+                {
+                    MaxMessageBytes = message ?? s.Processing.Limits.MaxMessageBytes,
+                    MaxUnverifiedBytes = unverified ?? s.Processing.Limits.MaxUnverifiedBytes,
+                    MaxUnverifiedBytesPerAddress = fromOne ?? s.Processing.Limits.MaxUnverifiedBytesPerAddress,
+                    MaxReceiveTime = receive ?? s.Processing.Limits.MaxReceiveTime,
+                },
+            },
         });
     }
 

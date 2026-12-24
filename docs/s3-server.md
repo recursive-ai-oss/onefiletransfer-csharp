@@ -175,7 +175,8 @@ the upload; otherwise a server reports the time it first listed the upload. List
 
 The host's `TransferLimits` apply: connections, sessions per user (each request in progress is one), file size, parts, pending
 uploads, listing page size, request header size and login back-off. In addition, an XML request document may be at most
-`MaxRequestDocumentBytes` (4 MiB), user metadata 2 KiB, a DeleteObjects request 1,000 keys and a listing page 1,000 entries.
+`MaxRequestDocumentBytes` (4 MiB) and `MaxRequestDocumentElements` (100,000; a list of 10,000 parts with checksums has
+fewer), user metadata 2 KiB, a DeleteObjects request 1,000 keys and a listing page 1,000 entries.
 XML is read without DTDs or external references. Objects stream in both directions without being held in memory.
 
 ## Errors
