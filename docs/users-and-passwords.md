@@ -159,7 +159,7 @@ Option names are case-insensitive. Values are in double quotes, with `\"` for a 
 | `cert-authority`, `principals=` | **Refused**: OpenSSH certificate logins are not supported |
 | anything else | **Refused** |
 
-Compared with sshd 10.2, as observed, some lines are refused here that it accepts: a stray comma among the options; a negated host name in `from=`; and `verify-required` on a key that is not a security key. The same goes for a carriage return in a quoted option value, a NUL, a vertical tab or form feed directly after the key, and a byte order mark at the start of the file, which is skipped here. It refuses a bad value of `permitopen=` or `environment=`, which is ignored here.
+Compared with sshd 10.2, as observed, some lines are refused here that it accepts: a stray comma among the options; a negated host name in `from=`; and `verify-required` on a key that is not a security key. The same goes for a carriage return in a quoted option value, a NUL, and a vertical tab or form feed directly after the key. The other way round, sshd refuses a first line that starts with a byte order mark, which is skipped here, and a bad value of `permitopen=` or `environment=`, which is ignored here.
 
 This handling is for file transfer. A server that runs commands or forwards connections for the same keys has to enforce the options ignored above itself.
 
