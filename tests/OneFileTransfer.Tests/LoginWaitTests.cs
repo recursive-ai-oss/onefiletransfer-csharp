@@ -379,6 +379,28 @@ public sealed class LoginWaitTests
     }
 
     [Fact]
+    public async Task WithNoLimitOnTheTimeToLogInALoginStillWaits()
+    {
+        var provider = new SlowProvider(new StaticUserProvider([]));
+        var host = new TransferHost(new TransferHostSettings
+        {
+            Authenticator = provider,
+            Limits = OnePlace(Timeout.InfiniteTimeSpan),
+        });
+        var connection = new TransferConnection("test", new IPEndPoint(IPAddress.Loopback, 1), false);
+        Task<TransferSession> Login() => host.LoginAsync(new PasswordCredential("alice", "x"), connection).AsTask();
+
+        Task<TransferSession> first = Login();
+        Task<TransferSession> second = Login();
+
+        Assert.False(second.IsCompleted);
+        Assert.Equal(1, host.LoginsWaiting);
+        provider.Answer.SetResult();
+        await Assert.ThrowsAsync<AuthenticationFailedException>(() => first.WaitAsync(TimeSpan.FromSeconds(60)));
+        await Assert.ThrowsAsync<AuthenticationFailedException>(() => second.WaitAsync(TimeSpan.FromSeconds(60)));
+    }
+
+    [Fact]
     public async Task WaitersDoNotHoldUpOtherAddressesAndAreBounded()
     {
         var provider = new SlowProvider(new StaticUserProvider([]));

@@ -286,7 +286,6 @@ public sealed class TransferHost
         }
     }
 
-    // For a protocol whose peers are judged only after the fact: refuses one that is serving a wait, and nobody else.
     // ThrowIfBackingOff for a login answered from a cache: it waits while there is no room, as a login would, taking none.
     internal async ValueTask WaitUntilMayLoginAsync(TransferConnection connection, string userName, CancellationToken cancellationToken)
     {
@@ -334,6 +333,7 @@ public sealed class TransferHost
 
     internal int LoginsWaiting => _throttle.Waiting;
 
+    // For a protocol whose peers are judged only after the fact: refuses one that is serving a wait, and nobody else.
     internal void ThrowIfBlocked(TransferConnection connection, string userName)
     {
         if (_throttle.IsBlocked(connection.RemoteEndPoint, userName, out TimeSpan retryAfter))

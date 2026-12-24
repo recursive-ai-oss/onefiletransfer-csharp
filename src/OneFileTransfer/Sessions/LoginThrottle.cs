@@ -145,7 +145,7 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
             }
 
             // Bounded however the requests arrive: a server that hosts us may not limit connections as our own do.
-            if (patience <= TimeSpan.Zero || _waiting.Count >= limits.MaxConnections
+            if ((patience <= TimeSpan.Zero && patience != Timeout.InfiniteTimeSpan) || _waiting.Count >= limits.MaxConnections
                 || _waiting.Count(other => other.AddressKey == waiter.AddressKey) >= limits.MaxConnectionsPerAddress)
             {
                 return default;
