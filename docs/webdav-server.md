@@ -66,8 +66,9 @@ A `PROPFIND` writes some things once for every resource it lists, so these are b
   more gets 400). The longest request seen from those clients has 389;
 - the entries themselves (`MaxListEntries`). A longer folder gets 507, never a list that stops short.
 
-A folder of 100 000 entries under 16 shared locks with the longest owners still makes a reply of about 2 GB, for a user
-allowed to write and list there.
+- the locks written into one reply altogether, counted once for every entry they cover (256 Mi characters,
+  `MaxLockDiscoveryCharacters`; more gets 507 before the reply starts). One lock on a folder of 100 000 entries comes to
+  about 50 million. A request that names its properties and leaves `lockdiscovery` out is not held to this.
 
 ## Locks
 

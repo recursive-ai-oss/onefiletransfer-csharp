@@ -415,6 +415,7 @@ internal sealed partial class ConfigurationReader
         int? resourceLocks = Positive(settings, "maxLocksPerResource");
         int? owner = Positive(settings, "maxLockOwnerCharacters");
         int? names = Positive(settings, "maxRequestedPropertyNameCharacters");
+        long? discovery = settings.Long("maxLockDiscoveryCharacters");
         long? userProperties = settings.Long("maxPropertyBytesPerUser");
         long? properties = settings.Long("maxPropertyBytes");
         settings.Done();
@@ -430,6 +431,7 @@ internal sealed partial class ConfigurationReader
             MaxLocksPerResource = resourceLocks ?? s.MaxLocksPerResource,
             MaxLockOwnerCharacters = owner ?? s.MaxLockOwnerCharacters,
             MaxRequestedPropertyNameCharacters = names ?? s.MaxRequestedPropertyNameCharacters,
+            MaxLockDiscoveryCharacters = discovery ?? s.MaxLockDiscoveryCharacters,
             MaxPropertyBytesPerUser = userProperties ?? s.MaxPropertyBytesPerUser,
             MaxPropertyBytes = properties ?? s.MaxPropertyBytes,
         };

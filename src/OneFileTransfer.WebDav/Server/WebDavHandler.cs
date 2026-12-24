@@ -48,6 +48,7 @@ public sealed partial class WebDavHandler
         };
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxLocksPerResource);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxLockOwnerCharacters);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxLockDiscoveryCharacters);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxRequestedPropertyNameCharacters);
         _locks = new LockManager(settings.TimeProvider, settings.MaxLocksPerUser, settings.MaxLocksPerResource, settings.MaxLocks);
         ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxPropertyBytesPerUser);

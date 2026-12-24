@@ -26,7 +26,7 @@ All limits are on by default and set in one place, shared by the protocol server
 | Time to log in / idle time | 1 min / 5 min |
 | Memory target capacity, each entry counting 300 bytes and its name besides its content | 256 MiB |
 | Upload buffers of one cloud storage client, all users together (`MaxBufferedUploadBytes` of its settings) | 1 GiB |
-| WebDAV: locks on one resource / lock owner / property names of one request | 16 / 1024 characters / 4096 characters ([WebDAV](webdav-server.md#what-a-reply-can-cost)) |
+| WebDAV: locks on one resource / lock owner / property names of one request / locks written into one reply | 16 / 1024 characters / 4096 characters / 256 Mi characters ([WebDAV](webdav-server.md#what-a-reply-can-cost)) |
 | S3 request XML: size / elements | 4 MiB / 100 000 |
 | Password checks running at once | one per processor core |
 | AS2: incoming message / held unverified, all and per address / time to arrive | 512 MiB / 2 GiB and 1.5 GiB / 1 h ([AS2](as2.md)) |

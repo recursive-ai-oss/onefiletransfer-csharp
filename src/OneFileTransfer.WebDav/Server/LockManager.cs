@@ -154,6 +154,18 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxPerR
         return most + 1;
     }
 
+    /// <summary>Whether no lock is held on anything; one that has run out may still count.</summary>
+    public bool IsEmpty
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _locks.Count == 0;
+            }
+        }
+    }
+
     /// <summary>The locks in force on a resource.</summary>
     public List<DavLock> Covering(IFileStore store, VirtualPath path)
     {

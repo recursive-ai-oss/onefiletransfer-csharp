@@ -60,6 +60,13 @@ public record WebDavSettings
     public int MaxLockOwnerCharacters { get; init; } = 1024;
 
     /// <summary>
+    /// The most the locks written into one <c>PROPFIND</c> reply may come to, in characters, counted once for every resource
+    /// they cover; 256 Mi (268,435,456). More gets 507 before the reply starts. A request that does not ask for
+    /// <c>lockdiscovery</c> is not held to it.
+    /// </summary>
+    public long MaxLockDiscoveryCharacters { get; init; } = 256 * 1024 * 1024;
+
+    /// <summary>
     /// The most characters the property names of one <c>PROPFIND</c> may have together, namespaces included; 4096. More gets
     /// 400, because a listing writes the names out for every resource.
     /// </summary>

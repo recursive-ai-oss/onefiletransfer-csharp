@@ -107,6 +107,52 @@ public sealed class MergedLimitTests
         Assert.Equal("more", page.ContinuationToken);
     }
 
+    [Theory]
+    [InlineData(1, 207)]
+    [InlineData(16, 507)]
+    public async Task APropfindThatWouldWriteTooMuchAboutLocksIsRefusedBeforeItStarts(int locks, int status)
+    {
+        var store = new MemoryFileStore();
+        for (int i = 0; i < 200; i++)
+        {
+            await using IFileUpload upload = await store.BeginWriteAsync(VirtualPath.Parse("alice/d/f" + i), new FileWriteOptions());
+            await upload.CommitAsync();
+        }
+
+        var rig = new Rig();
+        rig.UseStorage(Storage.Custom(store));
+        await using var server = RecursiveAI.OneFileTransfer.WebDav.WebDavServer.Start(new()
+        {
+            Host = rig.Host,
+            EndPoint = new IPEndPoint(IPAddress.Loopback, 0),
+            AllowBasicOverPlaintext = true,
+            MaxLockDiscoveryCharacters = 1_000_000,
+        });
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.LocalEndPoint.Port}") };
+        http.DefaultRequestHeaders.Authorization = new("Basic", WebDavRig.Basic("alice"));
+        async Task<int> SendAsync(string method, string body, string depth)
+        {
+            using var request = new HttpRequestMessage(new HttpMethod(method), "/d") { Content = new StringContent(body) };
+            request.Headers.Add("Depth", depth);
+            using HttpResponseMessage reply = await http.SendAsync(request);
+            return (int)reply.StatusCode;
+        }
+
+        string owner = new('o', 900);
+        for (int i = 0; i < locks; i++)
+        {
+            Assert.Equal(200, await SendAsync(
+                "LOCK",
+                $"<D:lockinfo xmlns:D=\"DAV:\"><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>{owner}</D:owner></D:lockinfo>",
+                "infinity"));
+        }
+
+        Assert.Equal(status, await SendAsync("PROPFIND", "", "1"));
+
+        // Without the locks asked for there is nothing to multiply.
+        Assert.Equal(207, await SendAsync("PROPFIND", "<propfind xmlns=\"DAV:\"><prop><getetag/></prop></propfind>", "1"));
+    }
+
     [Fact]
     public async Task PartsThatOnlyClaimTheirLengthDoNotShutOtherUsersOut()
     {
