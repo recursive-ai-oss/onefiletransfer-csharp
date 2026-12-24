@@ -62,8 +62,11 @@ public sealed record TransferLimits
     /// <summary>The most entries one enumeration, recursive copy or recursive delete may cover; 100 000.</summary>
     public int MaxListEntries { get; init; } = 100_000;
 
-    /// <summary>Multipart uploads one user may have pending at once; 1000.</summary>
-    public int MaxPendingUploadsPerUser { get; init; } = 1000;
+    /// <summary>
+    /// Unfinished uploads one user may have pending at once, multipart and kept ones together; 100. Each may hold up to
+    /// <see cref="MaxFileBytes"/> of storage.
+    /// </summary>
+    public int MaxPendingUploadsPerUser { get; init; } = 100;
 
     /// <summary>The highest part number of a multipart upload; 10 000, as in S3.</summary>
     public int MaxPartsPerUpload { get; init; } = 10_000;
