@@ -71,6 +71,10 @@ There is no default host-key decision. Give the expected key (`SshHostKeyVerifie
 `Client.UserName` says otherwise. Disposing the client closes the connection. The SSH agent and `ssh_config` are not
 read.
 
+A server that goes silent does not hold a call for ever: when requests wait and the server has sent nothing and taken
+nothing for `SftpClientSettings.ReplyTimeout` (60 seconds; ten times that while a file is being closed), every call in
+progress fails and the client is unusable. Any byte that moves starts the time again, so a slow transfer is not cut.
+
 ## Over other streams
 
 - `SftpServerChannel.ServeAsync(session, input, output, settings, cancellationToken)` serves one channel for a

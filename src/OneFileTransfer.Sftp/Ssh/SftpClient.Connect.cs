@@ -54,7 +54,19 @@ public sealed partial class SftpClient
         SshSession? session = null;
         try
         {
-            session = await connection.OpenSubsystemAsync("sftp", cancellationToken).ConfigureAwait(false);
+            using (var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                silence.CancelAfter(settings.Client.ReplyTimeout);
+                try
+                {
+                    session = await connection.OpenSubsystemAsync("sftp", silence.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new TransferProtocolException("The server did not answer in time.");
+                }
+            }
+
             var output = new ConnectionStream(session.StandardInput, session, connection);
             SftpClientSettings client = settings.Client with { LeaveOpen = false, UserName = settings.Client.UserName ?? settings.UserName };
             return await ConnectAsync(session.StandardOutput, output, client, cancellationToken).ConfigureAwait(false);
