@@ -29,7 +29,7 @@ All limits are on by default and set in one place, shared by the protocol server
 | WebDAV: locks on one resource / lock owner / property names of one request / locks written into one reply | 16 / 1024 characters / 4096 characters / 256 Mi characters ([WebDAV](webdav-server.md#what-a-reply-can-cost)) |
 | S3 request XML: size / elements | 4 MiB / 100 000 |
 | Password checks running at once | one per processor core |
-| AS2: incoming message / held unverified, all and per address / time to arrive | 512 MiB / 2 GiB and 1.5 GiB / 1 h ([AS2](as2.md)) |
+| AS2: incoming message / held unverified, all and per address / time to arrive | 720 MiB / 2 GiB and 1.5 GiB / 1 h ([AS2](as2.md)) |
 
 A desktop client may open a new connection for most of its requests and leave the old ones open; the Windows WebDAV client
 does. So when an HTTP server reaches a connection limit, it closes the connection from the same address that has waited

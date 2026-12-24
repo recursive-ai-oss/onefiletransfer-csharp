@@ -371,10 +371,11 @@ public sealed record As2Partner
 public sealed record As2Limits
 {
     /// <summary>
-    /// The largest HTTP body of an incoming message; 512 MiB. A server also needs room for it and its decrypted copy among the
+    /// The largest HTTP body of an incoming message; 720 MiB, which a 512 MiB file fits in with a signature, encryption and
+    /// base64 transfer encoding. A server also needs room for it and its decrypted copy among the
     /// unverified messages (<see cref="MaxUnverifiedBytesPerAddress"/>), so raise the two together.
     /// </summary>
-    public long MaxMessageBytes { get; init; } = 512L * 1024 * 1024;
+    public long MaxMessageBytes { get; init; } = 720L * 1024 * 1024;
 
     /// <summary>
     /// What an AS2 server holds, in temporary files and memory, for all the messages whose signature has not verified yet,
