@@ -183,7 +183,8 @@ existing one. Opening an existing file for writing, truncating or not, needs Ove
 ### Interrupted uploads and resume
 
 If the input ends, the channel is cancelled or the connection is lost while a write handle is open, the upload is
-incomplete and no upload event is raised. When the input ends in an orderly way, requests already received are finished
+incomplete and no upload event is raised. A write to storage that this interrupts is part of the cut: what was taken
+before it is kept. When the input ends in an orderly way, requests already received are finished
 first, so a close that was sent counts. A connection lost while a close is still being carried out (the pre-commit hook,
 the commit) discards the upload.
 
@@ -193,6 +194,21 @@ suspended, `STAT` of that path, and `FSTAT` of a handle opened on it without tru
 a user who may write, even where an older file is still in place; that is what a client asks before resuming. Listings
 and downloads show only committed files. A client resumes by opening without truncation and writing from the reported
 length; closing then commits.
+
+What a client that resumes can rely on:
+
+- **The server may not have noticed the cut yet**, for as long as the idle time limit when the network gives no sign, or
+  while it is still handing data to the storage target. Until then `STAT` reports the committed file as it was (or no
+  file). Writing after its bytes, or from a position inside it, is refused with `SSH_FX_OP_UNSUPPORTED` while the same
+  user has an upload of that path open on any connection to the server, and the file stays as it was: ask again later, or
+  send the whole file. A matching size does not show that the upload is stored.
+- **The suspended length can be less than what was sent, down to 0.** A target keeps only what it can carry on from: S3
+  and Azure Blob whole parts and blocks (8 MiB by default), Cloud Storage multiples of 256 KiB, local disk and memory
+  everything taken. `STAT` then reports 0 although an older file is in place: resume from 0, which is sending the whole
+  file. Where the cut came before any of the data, nothing is suspended and `STAT` reports the older file.
+- **A newer upload wins.** An upload still open when the same user starts another of the same path is not suspended when
+  it is cut.
+- This knowledge is in one server's memory. Servers that share a storage target do not see each other's open uploads.
 
 So a listing and `STAT` differ for such a file, and have to. With the committed size from `STAT`, a client could not
 resume over an existing file. With the suspended length in listings, a client that stops reading at the listed size would

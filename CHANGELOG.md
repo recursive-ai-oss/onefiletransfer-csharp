@@ -19,6 +19,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- SFTP and FTP: a client that resumed a cut upload before the server had noticed the cut could add the rest of the new file to the old one. Appending and writing from a position are now refused while the same user has an upload of the file open, and an older upload is not kept once a newer one of the file has started.
+- SFTP: an upload whose write to storage was interrupted by the lost connection was discarded; it is now kept for resume.
 - SFTP: a security key signature made without a touch no longer leaves a successful login in the audit record, calls `OnLogin` or takes a session before the SSH server refuses it.
 - AS2: on Windows and macOS an RSA key from a PKCS#12 file loaded without `X509KeyStorageFlags.Exportable` got no evened decryption timing. `As2KeyPair.FromPkcs12File` and `FromPkcs12` load it so that it does, ASP.NET Core configuration uses them, and `As2KeyPair.HasEvenDecryptionTiming` tells whether it applies.
 - Failed logins are no longer all forgotten the moment the longest back-off ends. The time after which they are forgotten counts from the end of the back-off, so the next failure leads straight to another.

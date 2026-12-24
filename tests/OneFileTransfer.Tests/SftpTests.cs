@@ -112,13 +112,13 @@ internal sealed class RawSftp : IAsyncDisposable
 
     public Task Serving { get; }
 
-    public static async Task<RawSftp> StartAsync(Rig rig, uint version = 3, SftpServerSettings? settings = null, bool init = true)
+    public static async Task<RawSftp> StartAsync(Rig rig, uint version = 3, SftpServerSettings? settings = null, bool init = true, CancellationToken lost = default)
     {
         TransferSession session = await rig.LoginAsync();
         var up = new Pipe();
         var down = new Pipe();
         Stream output = down.Writer.AsStream();
-        Task serving = Serve(session, up.Reader.AsStream(), output, settings);
+        Task serving = Serve(session, up.Reader.AsStream(), output, settings, lost);
         var raw = new RawSftp(session, serving, up.Writer.AsStream(), down.Reader.AsStream());
         if (init)
         {
@@ -128,11 +128,11 @@ internal sealed class RawSftp : IAsyncDisposable
 
         return raw;
 
-        static async Task Serve(TransferSession session, Stream input, Stream output, SftpServerSettings? settings)
+        static async Task Serve(TransferSession session, Stream input, Stream output, SftpServerSettings? settings, CancellationToken lost)
         {
             try
             {
-                await SftpServerChannel.ServeAsync(session, input, output, settings);
+                await SftpServerChannel.ServeAsync(session, input, output, settings, lost);
             }
             finally
             {
@@ -206,7 +206,7 @@ internal sealed class RawSftp : IAsyncDisposable
         {
             await Serving;
         }
-        catch (TransferProtocolException)
+        catch (Exception e) when (e is TransferProtocolException or OperationCanceledException)
         {
         }
 

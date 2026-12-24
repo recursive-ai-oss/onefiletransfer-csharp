@@ -223,6 +223,7 @@ public sealed partial class TransferSession : IAsyncDisposable
             ReplacesEmpty = options.ReplaceEmpty,
         };
         await TrackAsync(upload).ConfigureAwait(false);
+        Begun(upload);
         Audit(AuditAction.Upload, AuditOutcome.Started, path);
         if (keep > 0)
         {
@@ -247,16 +248,61 @@ public sealed partial class TransferSession : IAsyncDisposable
     /// </summary>
     public bool KeepsSuspendedUploads => Store is IResumableFileStore { KeepsSuspendedUploads: true };
 
+    // An upload that starts is the user's latest word on the file: an older one still open may finish, but is no longer kept
+    // if it is cut, where it would stand in front of the newer one.
+    private void Begun(FileUpload upload)
+    {
+        VirtualPath storePath = StorePath(upload.Path);
+        lock (Ledger.SyncRoot)
+        {
+            foreach (FileUpload other in Ledger.Live)
+            {
+                if (other.Session.User.Name == User.Name && other.Session.StorePath(other.Path) == storePath)
+                {
+                    other.Superseded = true;
+                }
+            }
+
+            Ledger.Live.Add(upload);
+        }
+    }
+
+    // Whether this user has an upload of the path open, on any connection to this host.
+    internal bool IsBeingUploaded(VirtualPath path, FileUpload? except = null)
+    {
+        VirtualPath storePath = StorePath(path);
+        lock (Ledger.SyncRoot)
+        {
+            foreach (FileUpload other in Ledger.Live)
+            {
+                if (other != except && other.Session.User.Name == User.Name && other.Session.StorePath(other.Path) == storePath)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     /// <summary>
     /// Whether a peer may add to the file at a path (append to it, or write from a position inside it) without risking that
-    /// the data is the rest of a lost upload and gets joined to an older file. True when there is no file there or it is empty;
-    /// otherwise false if the storage target can lose suspended uploads (<see cref="KeepsSuspendedUploads"/>), or says it has
-    /// lost one over this file (<see cref="IResumableFileStore.HasLostUploadAsync"/>). Ask only when this user has no
-    /// suspended upload for the path. Needs <see cref="Permissions.Write"/>.
+    /// the data is the rest of a cut upload and gets joined to an older file. False while this user has an upload of the path
+    /// open or suspended: one that was cut may not have been noticed yet. Otherwise true when there is no file there or it is
+    /// empty, and false if the storage target can lose suspended uploads (<see cref="KeepsSuspendedUploads"/>), or says it has
+    /// lost one over this file (<see cref="IResumableFileStore.HasLostUploadAsync"/>). Needs
+    /// <see cref="Permissions.Write"/>.
     /// </summary>
     public async ValueTask<bool> CanAddToFileAsync(VirtualPath path, CancellationToken cancellationToken = default)
     {
         Demand(Permissions.Write, AuditAction.Upload, path);
+
+        // In this order: an upload leaves the open ones only after it is recorded as suspended or lost.
+        if (IsBeingUploaded(path) || await GetResumeLengthAsync(path, cancellationToken).ConfigureAwait(false) is not null)
+        {
+            return false;
+        }
+
         FileEntry? file = await FindAsync(path, AuditAction.Upload, path, cancellationToken).ConfigureAwait(false);
         if (file is not { IsDirectory: false, Length: > 0 })
         {
@@ -378,6 +424,7 @@ public sealed partial class TransferSession : IAsyncDisposable
             Replaces = existing is { IsDirectory: false },
         };
         await TrackAsync(upload).ConfigureAwait(false);
+        Begun(upload);
         Audit(AuditAction.Upload, AuditOutcome.Started, path, detail: "resumed");
         return upload;
     }
