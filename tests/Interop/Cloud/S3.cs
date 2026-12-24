@@ -1,7 +1,9 @@
+using System.Net;
+using System.Security.Cryptography;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 
-/// <summary>Amazon S3 and Cloudflare R2: one bucket, and a key that reaches it.</summary>
+/// <summary>Amazon S3 and Cloudflare R2: one bucket, given or made by the run, and a key that reaches it.</summary>
 internal sealed class S3Service : Service
 {
     private readonly string _bucket;
@@ -13,41 +15,48 @@ internal sealed class S3Service : Service
     private readonly string? _absentBucket;
     private readonly Uri? _endpoint;
 
+    private readonly bool _owns;
+    private readonly string _variables;
+
     private S3Service(
-        string variables, string region, Uri? endpoint, string? otherRegion, string? absentBucket)
+        string variables, string run, string region, Uri? endpoint, string? otherRegion, string? absentBucket)
     {
-        _bucket = Env.Required(variables + "BUCKET");
+        _variables = variables;
+        _owns = Env.Optional(variables + "BUCKET") is null;
+        _bucket = Env.Optional(variables + "BUCKET") ?? run;
         _accessKeyId = Env.Required(variables + "ACCESS_KEY_ID");
         _secretAccessKey = Env.Secret(variables + "SECRET_ACCESS_KEY");
         _sessionToken = Env.Optional(variables + "SESSION_TOKEN") is { } token ? Out.Hide(token) : null;
         _region = region;
         _endpoint = Net.Emulator ?? endpoint;
         _otherRegion = otherRegion;
-        _absentBucket = absentBucket;
+        // Asking after a bucket that is not there is asking outside the run's own, so a run that makes one does not.
+        _absentBucket = _owns ? null : absentBucket;
+        Net.Within(IsWithin);
     }
 
-    public static S3Service Aws()
+    public static S3Service Aws(string run)
     {
         string region = Env.Optional("OFT_GATE_AWS_REGION") ?? "us-east-1";
         var service = new S3Service(
-            "OFT_GATE_AWS_", region, null, Env.Optional("OFT_GATE_AWS_OTHER_REGION"), Env.Optional("OFT_GATE_AWS_ABSENT_BUCKET"));
+            "OFT_GATE_AWS_", run, region, null, Env.Optional("OFT_GATE_AWS_OTHER_REGION"), Env.Optional("OFT_GATE_AWS_ABSENT_BUCKET"));
 
         // The address the client itself works out: the bucket in the host name, or in the path when it has a dot.
-        IEnumerable<string?> buckets = [service._bucket, service._absentBucket];
+        IEnumerable<string?> buckets = [service._bucket.Length > 0 ? service._bucket : null, service._absentBucket];
         IEnumerable<string?> regions = [region, service._otherRegion];
         Net.Allow([.. regions.OfType<string>().SelectMany(r => buckets.OfType<string>()
             .SelectMany(b =>
             {
-                string domain = r.StartsWith("cn-", StringComparison.Ordinal) ? "amazonaws.com.cn" : "amazonaws.com";
+                string domain = Domain(r);
                 return new[] { $"s3.{r}.{domain}", $"{b}.s3.{r}.{domain}" };
             }))]);
         return service;
     }
 
-    public static S3Service R2()
+    public static S3Service R2(string run)
     {
         string account = Env.Required("OFT_GATE_R2_ACCOUNT_ID");
-        var service = new S3Service("OFT_GATE_R2_", "auto", new Uri($"https://{account}.r2.cloudflarestorage.com"), null, null);
+        var service = new S3Service("OFT_GATE_R2_", run, "auto", new Uri($"https://{account}.r2.cloudflarestorage.com"), null, null);
         Net.Allow($"{account}.r2.cloudflarestorage.com", $"{service._bucket}.{account}.r2.cloudflarestorage.com");
         return service;
     }
@@ -55,6 +64,77 @@ internal sealed class S3Service : Service
     public override string Noun => "bucket";
 
     public override string Name => _bucket;
+
+    public override bool Owns => _owns;
+
+    public override async Task CreateAsync()
+    {
+        // In us-east-1 the service answers 200 to making a bucket the account has already. The name is 64 random bits made for
+        // this run, and a new bucket is listed and found empty before anything is written into it.
+        string? body = _region is "us-east-1" or "auto"
+            ? null
+            : "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                + $"<LocationConstraint>{_region}</LocationConstraint></CreateBucketConfiguration>";
+        using HttpRequestMessage request = BucketRequest(HttpMethod.Put, body);
+        await SendCreateAsync(request, HttpStatusCode.OK, _variables + "BUCKET");
+    }
+
+    public override async Task RemoveAsync()
+    {
+        using HttpRequestMessage request = BucketRequest(HttpMethod.Delete, null);
+        await SendRemoveAsync(request);
+    }
+
+    // CreateBucket and DeleteBucket, which are the check's own: the library does not make or remove buckets. Signed as
+    // "Authenticating Requests (AWS Signature Version 4)" in the S3 API reference describes.
+    private HttpRequestMessage BucketRequest(HttpMethod method, string? body)
+    {
+        Uri url = _endpoint is null
+            ? new Uri($"https://{_bucket}.s3.{_region}.{Domain(_region)}/")
+            : new Uri(_endpoint, "/" + _bucket);
+        byte[] content = Encoding.UTF8.GetBytes(body ?? "");
+        string hash = Convert.ToHexStringLower(SHA256.HashData(content));
+        var scope = new CredentialScope(DateTimeOffset.UtcNow, _region);
+        List<KeyValuePair<string, string>> headers =
+            [new("x-amz-content-sha256", hash), new("x-amz-date", scope.AmzDate)];
+        if (_sessionToken is not null)
+        {
+            headers.Add(new("x-amz-security-token", _sessionToken));
+        }
+
+        var canonical = new CanonicalRequest(method.Method, url.AbsolutePath, [], [new("host", url.Authority), .. headers], hash);
+        var request = new HttpRequestMessage(method, url);
+        foreach ((string name, string value) in headers)
+        {
+            request.Headers.TryAddWithoutValidation(name, value);
+        }
+
+        request.Headers.TryAddWithoutValidation(
+            "Authorization", AwsSignatureV4.AuthorizationHeader(new AwsCredentials(_accessKeyId, _secretAccessKey, _sessionToken), scope, canonical));
+        if (body is not null)
+        {
+            request.Content = new ByteArrayContent(content);
+        }
+
+        return request;
+    }
+
+    private static string Domain(string region) => region.StartsWith("cn-", StringComparison.Ordinal) ? "amazonaws.com.cn" : "amazonaws.com";
+
+    // The bucket is the start of the host name or of the path, and also of the source of a copy.
+    private bool IsWithin(HttpRequestMessage request)
+    {
+        bool Ours(string bucket)
+        {
+            Uri url = request.RequestUri!;
+            bool addressed = url.Host.StartsWith(bucket + ".", StringComparison.Ordinal)
+                || url.AbsolutePath == "/" + bucket || url.AbsolutePath.StartsWith("/" + bucket + "/", StringComparison.Ordinal);
+            return addressed && (!request.Headers.TryGetValues("x-amz-copy-source", out IEnumerable<string>? sources)
+                || sources.All(s => s.TrimStart('/').StartsWith(bucket + "/", StringComparison.Ordinal)));
+        }
+
+        return (_bucket.Length > 0 && Ours(_bucket)) || (_absentBucket is not null && Ours(_absentBucket));
+    }
 
     private IAwsCredentialProvider Key => AwsCredentialProviders.Static(_accessKeyId, _secretAccessKey, _sessionToken);
 
@@ -176,7 +256,7 @@ internal sealed class S3Service : Service
         const string Absent = "missing bucket is a typed error";
         if (_absentBucket is null)
         {
-            report.Skip(Absent, "needs OFT_GATE_AWS_ABSENT_BUCKET (AWS)");
+            report.Skip(Absent, "needs a given bucket and OFT_GATE_AWS_ABSENT_BUCKET (AWS)");
         }
         else
         {

@@ -20,6 +20,7 @@ internal sealed class Net : DelegatingHandler
     private static long _requests;
     private static volatile bool _capped = true;
     private static string[] _hosts = [];
+    private static Func<HttpRequestMessage, bool> _within = _ => false;
 
     private Net()
         : base(new HttpMessageInvokerHandler(Sockets))
@@ -41,6 +42,9 @@ internal sealed class Net : DelegatingHandler
 
     /// <summary>The only hosts contacted: the storage host of this run, and the token host where a credential needs one.</summary>
     public static void Allow(params string[] hosts) => _hosts = hosts;
+
+    /// <summary>What a request to the storage service must be about: the run's own bucket or container, and no other.</summary>
+    public static void Within(Func<HttpRequestMessage, bool> within) => _within = within;
 
     public static void Configure(string? emulator, string? certificatePath)
     {
@@ -79,6 +83,11 @@ internal sealed class Net : DelegatingHandler
         else if (uri.Scheme != Uri.UriSchemeHttps || !_hosts.Contains(uri.Host))
         {
             throw new GateException($"Not an address this run may contact: {uri.Scheme}://{uri.Host}.");
+        }
+
+        if (!tokenHost && !_within(request))
+        {
+            throw new GateException($"Not about this run's bucket or container: {request.Method} {uri.Host}{uri.AbsolutePath}. It was not sent.");
         }
 
         Interlocked.Increment(ref _requests);

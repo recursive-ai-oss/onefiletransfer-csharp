@@ -1,5 +1,5 @@
 // gate <aws|r2|azure|gcs> run                against the real service, or an emulator when OFT_GATE_EMULATOR is set
-// gate <aws|r2|azure|gcs> cleanup [prefix]   removes what a killed run left under its prefix; without one, only lists
+// gate <aws|r2|azure|gcs> cleanup [prefix]   removes what a killed run left under its prefix, and the bucket it made
 // README.md says what each service needs. The shell scripts beside this file are the way to run it.
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -29,21 +29,31 @@ using PosixSignalRegistration sigint = PosixSignalRegistration.Create(PosixSigna
 using PosixSignalRegistration sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Interrupt);
 using PosixSignalRegistration sighup = PosixSignalRegistration.Create(PosixSignal.SIGHUP, Interrupt);
 
+// A run's name: the prefix of everything it writes and, when it makes its own bucket or container, that one's name too.
+string? named = command == "cleanup" && args.Length == 3 ? args[2].TrimEnd('/') : null;
+if (named is not null && !Gate.IsRunName(named))
+{
+    Out.Line("Not a run's prefix: oft-gate- and 16 hex digits, as the run printed it. Nothing was deleted.");
+    return 1;
+}
+
+string run = command == "run" ? "oft-gate-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)) : named ?? "";
+
 try
 {
     Net.Configure(Env.Optional("OFT_GATE_EMULATOR"), Env.Optional("OFT_GATE_EMULATOR_CERTIFICATE"));
     Service service = args[0] switch
     {
-        "aws" => S3Service.Aws(),
-        "r2" => S3Service.R2(),
-        "azure" => new AzureService(),
-        "gcs" => new GcsService(),
+        "aws" => S3Service.Aws(run),
+        "r2" => S3Service.R2(run),
+        "azure" => new AzureService(run),
+        "gcs" => new GcsService(run),
         _ => throw new GateException("The service is aws, r2, azure or gcs."),
     };
 
     return command == "run"
-        ? await Gate.RunAsync(service, hold, interrupted.Token)
-        : await Gate.CleanupAsync(service, args.Length == 3 ? args[2] : null);
+        ? await Gate.RunAsync(service, run, hold, interrupted.Token)
+        : await Gate.CleanupAsync(service, named);
 }
 catch (Exception exception)
 {
@@ -51,7 +61,7 @@ catch (Exception exception)
     return 1;
 }
 
-internal sealed class GateException(string message) : Exception(message);
+internal class GateException(string message) : Exception(message);
 
 internal static partial class Gate
 {
@@ -59,29 +69,63 @@ internal static partial class Gate
     [GeneratedRegex("^oft-gate-[0-9a-f]{16}$")]
     private static partial Regex RunPrefix();
 
+    public static bool IsRunName(string name) => RunPrefix().IsMatch(name);
+
     // Enough to say how much is in a bucket that was named by mistake, without reading all of it.
     private const int CountLimit = 1000;
 
-    public static async Task<int> RunAsync(Service service, bool hold, CancellationToken interrupted)
+    public static async Task<int> RunAsync(Service service, string prefix, bool hold, CancellationToken interrupted)
     {
         Announce();
-        (int objects, int uploads) = await CountAsync(service);
-        if (objects + uploads > 0)
+        if (!service.Owns)
         {
-            Out.Line($"Refusing to start: the {service.Noun} is not empty. It holds {Describe(objects, uploads)}. Nothing was written or deleted.");
-            return 1;
+            (int objects, int uploads) = await CountAsync(service);
+            if (objects + uploads > 0)
+            {
+                Out.Line($"Refusing to start: the {service.Noun} is not empty. It holds {Describe(objects, uploads)}. Nothing was written or deleted.");
+                return 1;
+            }
         }
 
-        string prefix = "oft-gate-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+        // Said before anything is made, so that a run killed at any later moment can be cleaned up.
         Out.Line($"Run prefix: {prefix}");
-        Out.Line($"This run writes into the {service.Noun} {service.Name}, under {prefix}/ only, and deletes only that. It creates nothing else.");
+        Out.Line(service.Owns
+            ? $"This run makes the {service.Noun} {service.Name}, writes into it, and removes it again. It touches no other {service.Noun}."
+            : $"This run writes into the {service.Noun} {service.Name}, under {prefix}/ only, and deletes only that. It creates no {service.Noun} and deletes none.");
         Out.Line($"It transfers at most {Net.Cap:N0} bytes (planned: about 150,000,000) and stores at most as much, while it runs. Prices: README.md.");
         Out.Line($"If it is killed: cleanup {prefix}");
+
+        if (service.Owns)
+        {
+            interrupted.ThrowIfCancellationRequested();
+            try
+            {
+                // Not cancelled by a signal: the answer says whether there is something to remove.
+                await service.CreateAsync();
+            }
+            catch (GateException exception)
+            {
+                Out.Line($"Stopped: {exception.Message}");
+                return 1;
+            }
+
+            Out.Line($"Made the {service.Noun} {service.Name}.");
+        }
 
         var report = new Report(interrupted);
         bool clean;
         try
         {
+            interrupted.ThrowIfCancellationRequested();
+            if (service.Owns)
+            {
+                (int objects, int uploads) = await CountAsync(service);
+                if (objects + uploads > 0)
+                {
+                    throw new GateException($"the new {service.Noun} is not empty: {Describe(objects, uploads)}");
+                }
+            }
+
             await service.CheckAsync(prefix, report, interrupted);
             if (hold)
             {
@@ -113,13 +157,14 @@ internal static partial class Gate
         Announce();
         if (prefix is not null)
         {
-            prefix = prefix.TrimEnd('/');
-            if (!RunPrefix().IsMatch(prefix))
-            {
-                throw new GateException("Not a run's prefix: oft-gate- and 16 hex digits, as the run printed it. Nothing was deleted.");
-            }
-
             return await RemoveAsync(service, prefix) ? 0 : 1;
+        }
+
+        if (service.Owns)
+        {
+            // Looking for it would mean listing the account's buckets, which are not this check's business.
+            Out.Line($"Give the name the run printed: cleanup <name>. The account's {service.Noun}s are not listed. Nothing was deleted.");
+            return 1;
         }
 
         // Only names that match the pattern are written out: the rest of the bucket is nobody's business here.
@@ -170,7 +215,8 @@ internal static partial class Gate
     private static string Describe(int objects, int uploads) =>
         $"{(objects + uploads >= CountLimit ? "at least " : "")}{objects} objects and {uploads} unfinished uploads";
 
-    // Deletes what lies under the run's prefix, then looks that the whole bucket is empty, as it was.
+    // Deletes what lies under the run's prefix, then looks that the whole bucket is empty, as it was. A bucket or container
+    // that the run made is removed then, and only then.
     private static async Task<bool> RemoveAsync(Service service, string prefix)
     {
         Net.EndCap();
@@ -217,10 +263,26 @@ internal static partial class Gate
             if (objects + uploads > 0)
             {
                 Out.Line($"Nothing of {prefix} is left, but the {service.Noun} is not empty: {Describe(objects, uploads)} outside this run's prefix, not touched.");
+                if (service.Owns)
+                {
+                    Out.Line($"LEFT BEHIND: the {service.Noun} {service.Name} is not removed, since it holds what this run did not write.");
+                }
+
                 return false;
             }
 
             Out.Line($"Checked: the {service.Noun} is empty again.");
+            if (service.Owns)
+            {
+                await service.RemoveAsync();
+                Out.Line($"Removed the {service.Noun} {service.Name}.");
+            }
+
+            return true;
+        }
+        catch (Exception exception) when (service.Owns && Service.IsMissing(exception))
+        {
+            Out.Line($"There is no {service.Noun} {service.Name}: nothing to delete.");
             return true;
         }
         catch (Exception exception)

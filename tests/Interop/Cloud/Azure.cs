@@ -1,11 +1,13 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Xml.Linq;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 
 /// <summary>
-/// Azure Blob Storage: one container and a shared access signature for it. An account key and an application's client
-/// credentials are used too when they are given, for the checks that need them.
+/// Azure Blob Storage: one container, given or made by the run, and a shared access signature: for the container, or for the
+/// account's containers and blobs when the run makes its own. An account key and an application's client credentials are used
+/// too when they are given, for the checks that need them.
 /// </summary>
 internal sealed class AzureService : Service
 {
@@ -15,12 +17,14 @@ internal sealed class AzureService : Service
     private readonly string _sas;
     private readonly string? _key;
     private readonly (string Tenant, string Id, string Secret)? _application;
+    private readonly bool _owns;
 
-    public AzureService()
+    public AzureService(string run)
     {
         // An emulator has its one development account.
         _account = Net.Emulator is null ? Env.Required("OFT_GATE_AZURE_ACCOUNT") : "devstoreaccount1";
-        _container = Env.Required("OFT_GATE_AZURE_CONTAINER");
+        _owns = Env.Optional("OFT_GATE_AZURE_CONTAINER") is null;
+        _container = Env.Optional("OFT_GATE_AZURE_CONTAINER") ?? run;
         _sas = Env.Secret("OFT_GATE_AZURE_SAS").TrimStart('?');
         Out.Hide(_sas);
         foreach (string part in _sas.Split('&').Where(p => p.StartsWith("sig=", StringComparison.Ordinal)))
@@ -34,6 +38,9 @@ internal sealed class AzureService : Service
             _application = (Env.Required("OFT_GATE_AZURE_TENANT_ID"), Env.Required("OFT_GATE_AZURE_CLIENT_ID"), Out.Hide(secret));
         }
 
+        // The container is the first part of the path, or with an emulator the second, after the account.
+        Net.Within(request => _container.Length > 0
+            && request.RequestUri!.AbsolutePath.Split('/').Skip(Net.Emulator is null ? 1 : 2).FirstOrDefault() == Uri.EscapeDataString(_container));
         _endpoint = Net.Emulator is { } emulator ? new Uri(emulator, _account) : new Uri($"https://{_account}.blob.core.windows.net");
         Net.Allow(_application is null ? [$"{_account}.blob.core.windows.net"] : [$"{_account}.blob.core.windows.net", "login.microsoftonline.com"]);
     }
@@ -41,6 +48,31 @@ internal sealed class AzureService : Service
     public override string Noun => "container";
 
     public override string Name => _container;
+
+    public override bool Owns => _owns;
+
+    // Create Container and Delete Container, which are the check's own: the library does not make or remove containers. With no
+    // x-ms-blob-public-access header a container is private. Both need an account SAS.
+    public override async Task CreateAsync()
+    {
+        using HttpRequestMessage request = ContainerRequest(HttpMethod.Put);
+        request.Content = new ByteArrayContent([]);
+        await SendCreateAsync(request, HttpStatusCode.Created, "OFT_GATE_AZURE_CONTAINER");
+    }
+
+    public override async Task RemoveAsync()
+    {
+        using HttpRequestMessage request = ContainerRequest(HttpMethod.Delete);
+        await SendRemoveAsync(request);
+    }
+
+    private HttpRequestMessage ContainerRequest(HttpMethod method)
+    {
+        var request = new HttpRequestMessage(
+            method, $"{_endpoint.AbsoluteUri.TrimEnd('/')}/{Uri.EscapeDataString(_container)}?restype=container&{_sas}");
+        request.Headers.Add("x-ms-version", "2021-12-02");
+        return request;
+    }
 
     private AzureBlobClientSettings Settings(IAzureCredentialProvider credentials, string prefix = "") => new()
     {
@@ -69,6 +101,11 @@ internal sealed class AzureService : Service
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Add("x-ms-version", "2021-12-02");
             using HttpResponseMessage response = await Net.Client.SendAsync(request);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                throw new MissingException(_container);
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 response.Headers.TryGetValues("x-ms-error-code", out var code);
