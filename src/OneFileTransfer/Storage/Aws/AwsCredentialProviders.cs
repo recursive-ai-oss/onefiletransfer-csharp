@@ -293,7 +293,8 @@ public static class AwsCredentialProviders
 
             return new CloudFailure(
                 new RemoteStorageException($"{operation} was refused (HTTP {(int)status}{(code is null ? "" : ", " + code)}).") { ErrorCode = code ?? "NoCredentials" },
-                CloudHttp.IsTransient(status));
+                // STS: an identity provider that could not be reached is a passing fault, answered with 400.
+                CloudHttp.IsTransient(status) || code == "IDPCommunicationError");
         }
 
         private static AwsCredentials Temporary(string? id, string? secret, string? sessionToken, string? expiration) =>

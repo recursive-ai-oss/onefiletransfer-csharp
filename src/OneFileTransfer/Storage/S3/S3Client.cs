@@ -513,6 +513,8 @@ public sealed class S3Client
 #pragma warning disable CA5351
         string md5 = content.Hash(HashAlgorithmName.MD5);
 #pragma warning restore CA5351
+        // S3 refuses an upload that gets a retention period from Object Lock unless it carries a checksum.
+        headers.Add(("Content-MD5", Convert.ToBase64String(Convert.FromHexString(md5))));
         return await SendAsync<string?>(
             "PutObject",
             HttpMethod.Put,
@@ -557,13 +559,17 @@ public sealed class S3Client
         ArgumentOutOfRangeException.ThrowIfLessThan(partNumber, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(partNumber, MaxParts);
         long length = content.Length;
+        // Object Lock, as for PutObject.
+#pragma warning disable CA5351
+        string md5 = Convert.ToBase64String(Convert.FromHexString(content.Hash(HashAlgorithmName.MD5)));
+#pragma warning restore CA5351
         return await SendAsync<UploadPart>(
             "UploadPart",
             HttpMethod.Put,
             bucket,
             RequireKey(key),
             [new("partNumber", CloudHttp.Number(partNumber)), new("uploadId", uploadId)],
-            [],
+            [("Content-MD5", md5)],
             content,
             RetryMode.Idempotent,
             async (response, credentials, _, token) =>
