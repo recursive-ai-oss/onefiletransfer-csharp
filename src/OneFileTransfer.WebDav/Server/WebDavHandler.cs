@@ -46,7 +46,10 @@ public sealed partial class WebDavHandler
             AllowBasicOverPlaintext = settings.AllowBasicOverPlaintext,
             CredentialCacheLifetime = settings.CredentialCacheLifetime,
         };
-        _locks = new LockManager(settings.TimeProvider, settings.MaxLocksPerUser, settings.MaxLocks);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxLocksPerResource);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxLockOwnerCharacters);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxRequestedPropertyNameCharacters);
+        _locks = new LockManager(settings.TimeProvider, settings.MaxLocksPerUser, settings.MaxLocksPerResource, settings.MaxLocks);
         ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxPropertyBytesPerUser);
         ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxPropertyBytes);
         _properties = new DeadProperties(settings.MaxPropertyBytesPerUser, settings.MaxPropertyBytes);

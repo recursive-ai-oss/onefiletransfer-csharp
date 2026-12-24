@@ -49,7 +49,7 @@ internal sealed class DavLock
 /// The locks, in memory. Changes in progress are recorded too, so that a lock cannot be granted over a change another user
 /// has already been let through to make.
 /// </summary>
-internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTotal)
+internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxPerResource, int maxTotal)
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<string, DavLock> _locks = new(StringComparer.Ordinal);
@@ -114,7 +114,7 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
                 }
             }
 
-            if (own >= maxPerUser || _locks.Count >= maxTotal)
+            if (own >= maxPerUser || _locks.Count >= maxTotal || MostLocksWith(added) > maxPerResource)
             {
                 throw new DavException(507);
             }
@@ -133,6 +133,25 @@ internal sealed class LockManager(TimeProvider time, int maxPerUser, int maxTota
 
             there.Add(added);
         }
+    }
+
+    // The most locks any resource the new one covers would then have. Below an infinite lock that is at a lock root,
+    // or has no more than the root of the new lock.
+    private int MostLocksWith(DavLock added)
+    {
+        int most = CoveringLocked(added.Store, added.Root).Count;
+        if (added.Infinite && _roots.TryGetValue(added.Store, out Dictionary<VirtualPath, List<DavLock>>? roots))
+        {
+            foreach (VirtualPath root in roots.Keys)
+            {
+                if (root != added.Root && root.IsWithin(added.Root))
+                {
+                    most = Math.Max(most, CoveringLocked(added.Store, root).Count);
+                }
+            }
+        }
+
+        return most + 1;
     }
 
     /// <summary>The locks in force on a resource.</summary>

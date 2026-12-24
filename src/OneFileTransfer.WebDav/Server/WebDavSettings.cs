@@ -48,6 +48,24 @@ public record WebDavSettings
     public int MaxLocks { get; init; } = 10_000;
 
     /// <summary>
+    /// Locks in force on one resource, its own and those inherited from the collections above it; 16. Only shared locks can
+    /// stack, and every one of them is written out for every resource a listing covers. Beyond it LOCK gets 507.
+    /// </summary>
+    public int MaxLocksPerResource { get; init; } = 16;
+
+    /// <summary>
+    /// The longest <c>owner</c> element of a lock, in characters as XML; 1024. Longer gets 400. It too is written out for
+    /// every resource the lock covers.
+    /// </summary>
+    public int MaxLockOwnerCharacters { get; init; } = 1024;
+
+    /// <summary>
+    /// The most characters the property names of one <c>PROPFIND</c> may have together, namespaces included; 4096. More gets
+    /// 400, because a listing writes the names out for every resource.
+    /// </summary>
+    public int MaxRequestedPropertyNameCharacters { get; init; } = 4096;
+
+    /// <summary>
     /// Memory one user's client-set properties may take, in bytes as counted by the server (text as UTF-16 plus a fixed cost
     /// per property and resource); 4 MiB. A <c>PROPPATCH</c> that does not fit gets 507, except that a user's oldest
     /// resources holding only the Windows client's file times and attributes are forgotten to make room.

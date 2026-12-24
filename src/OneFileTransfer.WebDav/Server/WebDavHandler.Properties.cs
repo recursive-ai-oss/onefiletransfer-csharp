@@ -35,7 +35,8 @@ public sealed partial class WebDavHandler
             null or "INFINITY" => int.MaxValue,
             _ => throw new DavException(400),
         };
-        PropFind query = PropFind.Read(await ReadXmlAsync(request).ConfigureAwait(false));
+        PropFind query = PropFind.Read(
+            await ReadXmlAsync(request).ConfigureAwait(false), _settings.MaxRequestedPropertyNameCharacters);
         if (depth == int.MaxValue && !_settings.AllowInfiniteDepth)
         {
             throw new DavException(403, new XElement(Dav.Ns + "propfind-finite-depth"));
@@ -48,64 +49,50 @@ public sealed partial class WebDavHandler
             query.Space = await request.Session.GetSpaceAsync(aborted).ConfigureAwait(false);
         }
 
-        // Everything that can refuse the request is asked for before the reply starts.
-        ListPage? first = null;
-        IAsyncEnumerator<FileEntry>? tree = null;
-        if (entry.IsDirectory && depth == 1)
+        // Everything that can refuse the request is asked for before the reply starts, the whole listing included: one over
+        // the limit gets a status and never a reply that stops short.
+        List<FileEntry> members = [];
+        if (entry.IsDirectory && depth > 0)
         {
-            first = await request.Session.ListAsync(request.Path, null, aborted).ConfigureAwait(false);
-        }
-        else if (entry.IsDirectory && depth > 1)
-        {
-            tree = request.Session.EnumerateAsync(request.Path, recursive: true, aborted).GetAsyncEnumerator(aborted);
-        }
-
-        await using (tree)
-        {
-            bool more = tree is not null && await tree.MoveNextAsync().ConfigureAwait(false);
-            using var writer = new DavWriter(exchange, 207, "multistatus");
-            WriteResource(writer, request, entry, query);
-
-            var placeholders = new Dictionary<VirtualPath, FileEntry>();
-            if (entry.IsDirectory && depth > 0)
+            try
             {
-                foreach (DavLock held in _locks.PlaceholdersIn(request.Store, StorePath(request, request.Path)))
+                await foreach (FileEntry child in request.Session.EnumerateAsync(request.Path, recursive: depth > 1, aborted).ConfigureAwait(false))
                 {
-                    VirtualPath path = held.Root.RelativeTo(request.Session.User.Root);
-                    placeholders[path] = new FileEntry(path, FileEntryKind.File, 0, null);
+                    members.Add(child);
                 }
             }
-
-            while (more)
+            catch (LimitExceededException)
             {
-                placeholders.Remove(tree!.Current.Path);
-                WriteResource(writer, request, tree.Current, query);
-                await writer.FlushIfLargeAsync().ConfigureAwait(false);
-                more = await tree.MoveNextAsync().ConfigureAwait(false);
+                throw new DavException(507);
             }
-
-            while (first is not null)
-            {
-                foreach (FileEntry child in first.Entries)
-                {
-                    placeholders.Remove(child.Path);
-                    WriteResource(writer, request, child, query);
-                    await writer.FlushIfLargeAsync().ConfigureAwait(false);
-                }
-
-                first = first.ContinuationToken is null
-                    ? null
-                    : await request.Session.ListAsync(
-                        request.Path, new ListRequest { ContinuationToken = first.ContinuationToken }, aborted).ConfigureAwait(false);
-            }
-
-            foreach (FileEntry child in placeholders.Values)
-            {
-                WriteResource(writer, request, child, query);
-            }
-
-            await writer.EndAsync().ConfigureAwait(false);
         }
+
+        using var writer = new DavWriter(exchange, 207, "multistatus");
+        WriteResource(writer, request, entry, query);
+
+        var placeholders = new Dictionary<VirtualPath, FileEntry>();
+        if (entry.IsDirectory && depth > 0)
+        {
+            foreach (DavLock held in _locks.PlaceholdersIn(request.Store, StorePath(request, request.Path)))
+            {
+                VirtualPath path = held.Root.RelativeTo(request.Session.User.Root);
+                placeholders[path] = new FileEntry(path, FileEntryKind.File, 0, null);
+            }
+        }
+
+        foreach (FileEntry child in members)
+        {
+            placeholders.Remove(child.Path);
+            WriteResource(writer, request, child, query);
+            await writer.FlushIfLargeAsync().ConfigureAwait(false);
+        }
+
+        foreach (FileEntry child in placeholders.Values)
+        {
+            WriteResource(writer, request, child, query);
+        }
+
+        await writer.EndAsync().ConfigureAwait(false);
     }
 
     private async ValueTask<XElement?> ReadXmlAsync(Request request) =>
@@ -323,7 +310,7 @@ public sealed partial class WebDavHandler
 
         public SpaceUsage? Space { get; set; }
 
-        public static PropFind Read(XElement? root)
+        public static PropFind Read(XElement? root, int maxNameCharacters)
         {
             if (root is null)
             {
@@ -348,7 +335,9 @@ public sealed partial class WebDavHandler
             }
 
             var names = list?.Elements().Select(e => e.Name).Distinct().ToList() ?? [];
-            if (names.Count > DeadProperties.MaxPropertiesPerResource * 2)
+            // Every name is written out again for every resource of the listing, with its namespace.
+            if (names.Count > DeadProperties.MaxPropertiesPerResource * 2
+                || names.Sum(n => (long)n.NamespaceName.Length + n.LocalName.Length) > maxNameCharacters)
             {
                 throw new DavException(400);
             }

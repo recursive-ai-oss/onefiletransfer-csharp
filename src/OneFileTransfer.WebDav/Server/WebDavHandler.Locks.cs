@@ -35,7 +35,7 @@ public sealed partial class WebDavHandler
             if (root.Name != Dav.Ns + "lockinfo"
                 || root.Element(Dav.Ns + "locktype")?.Element(Dav.Ns + "write") is null
                 || (scope?.Name != Dav.Ns + "exclusive" && scope?.Name != Dav.Ns + "shared")
-                || owner?.ToString(SaveOptions.DisableFormatting).Length > DeadProperties.MaxPropertyCharacters)
+                || owner?.ToString(SaveOptions.DisableFormatting).Length > _settings.MaxLockOwnerCharacters)
             {
                 throw new DavException(400);
             }
