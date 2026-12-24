@@ -67,6 +67,11 @@ public sealed partial class WebDavHandler
             }
         }
 
+        if (!query.NamesOnly && (query.All || query.Names.Contains(LockDiscovery)))
+        {
+            RefuseEndlessLocks(request, members.Prepend(entry));
+        }
+
         using var writer = new DavWriter(exchange, 207, "multistatus");
         WriteResource(writer, request, entry, query);
 
@@ -93,6 +98,33 @@ public sealed partial class WebDavHandler
         }
 
         await writer.EndAsync().ConfigureAwait(false);
+    }
+
+    // A lock is written out again for every resource it covers, so a few long ones on a large folder multiply into a reply of
+    // gigabytes. It is added up before the reply starts.
+    private void RefuseEndlessLocks(Request request, IEnumerable<FileEntry> resources)
+    {
+        // What a lock takes besides its owner and the path of its root.
+        const int Markup = 300;
+
+        if (_locks.IsEmpty)
+        {
+            return;
+        }
+
+        long characters = 0;
+        foreach (FileEntry resource in resources)
+        {
+            foreach (DavLock held in _locks.Covering(request.Store, StorePath(request, resource.Path)))
+            {
+                characters += Markup + (held.Owner?.Length ?? 0) + held.Root.Value.Length;
+            }
+
+            if (characters > _settings.MaxLockDiscoveryCharacters)
+            {
+                throw new DavException(507);
+            }
+        }
     }
 
     private async ValueTask<XElement?> ReadXmlAsync(Request request) =>

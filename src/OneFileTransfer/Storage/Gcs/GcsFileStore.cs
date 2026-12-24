@@ -113,10 +113,10 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
             throw new TransferProtocolException("The part number is out of range.");
         }
 
-        // The room is taken before the part is read: all of it at once, so that nothing is held while waiting for more.
+        // Room is taken as the part arrives. What is said about its length only bounds how far it may grow.
         long? declared = DeclaredLengths.Of(content);
-        using UploadBudget.Share share = await Client.UploadBudget.TakeAsync(
-            Math.Clamp(declared ?? Settings.MaxPartBytes, 0, Settings.MaxPartBytes), upload.Options.Owner, cancellationToken).ConfigureAwait(false);
+        using UploadBudget.Share share = Client.UploadBudget.Open(
+            Math.Clamp(declared ?? Settings.MaxPartBytes, 0, Settings.MaxPartBytes), upload.Options.Owner);
         var buffer = new SegmentBuffer { Share = share };
         byte[] chunk = new byte[64 * 1024];
         int read;
@@ -132,10 +132,11 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
                 throw new TransferProtocolException("The part is longer than it was said to be.");
             }
 
+            await share.GrowAsync(buffer.Length + read, cancellationToken).ConfigureAwait(false);
             buffer.Append(chunk.AsSpan(0, read));
         }
 
-        share.Shrink(buffer.Length);
+        share.Complete();
 
         // S3 clients take a part's tag to be the MD5 of its content and compare it.
         string md5 = buffer.Hash(HashAlgorithmName.MD5).ToLowerInvariant();
@@ -498,13 +499,10 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
                     await SendAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                if (_buffer.Share is null)
-                {
-                    _buffer.Share = await store.Client.UploadBudget.TakeAsync(_chunkSize, options.Owner, cancellationToken).ConfigureAwait(false);
-                    Require();
-                }
-
                 int count = (int)Math.Min(data.Length, _chunkSize - _buffer.Length);
+                _buffer.Share ??= store.Client.UploadBudget.Open(_chunkSize, options.Owner);
+                await _buffer.Share.GrowAsync(_buffer.Length + count, cancellationToken).ConfigureAwait(false);
+                Require();
                 _buffer.Append(data.Span[..count]);
                 data = data[count..];
                 Length += count;
@@ -513,6 +511,7 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
 
         public async ValueTask<Stream> OpenStagedAsync(CancellationToken cancellationToken = default)
         {
+            _buffer.Share?.Complete();
             if (!options.Inspectable)
             {
                 throw new InvalidOperationException("The upload was not begun as inspectable.");
@@ -536,6 +535,7 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
 
         public async ValueTask<FileEntry> CommitAsync(CancellationToken cancellationToken = default)
         {
+            _buffer.Share?.Complete();
             if (State != UploadState.Staged)
             {
                 Require();
@@ -672,6 +672,7 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
             await StartAsync(cancellationToken).ConfigureAwait(false);
             await ReapAsync(cancellationToken).ConfigureAwait(false);
             SegmentBuffer full = _buffer;
+            full.Share?.Complete();
             _buffer = new SegmentBuffer();
 
             // Counted before sending: the buffer is emptied as soon as the service has it.

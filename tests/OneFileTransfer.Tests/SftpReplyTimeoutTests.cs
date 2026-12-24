@@ -21,6 +21,20 @@ public class SftpReplyTimeoutTests
     }
 
     [Fact]
+    public async Task AServerThatStopsAnsweringIsGivenUpOnDuringAChangeToo()
+    {
+        await using ScriptedSftp server = await ScriptedSftp.StartAsync(
+            (_, _, _, _) => Task.FromResult(true),
+            new SftpClientSettings { ReplyTimeout = TimeSpan.FromMilliseconds(200) });
+
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAsync<TransferProtocolException>(() => server.Client.RenameAsync("a", "b").WaitAsync(Patience));
+
+        Assert.True(waited.Elapsed > TimeSpan.FromSeconds(1.8), "given up too early");
+        Assert.False(server.Client.IsConnected);
+    }
+
+    [Fact]
     public async Task RepliesThatKeepComingAreNotCutHoweverLongTheWholeTakes()
     {
         await using ScriptedSftp server = await ScriptedSftp.StartAsync(

@@ -26,10 +26,10 @@ All limits are on by default and set in one place, shared by the protocol server
 | Time to log in / idle time | 1 min / 5 min |
 | Memory target capacity, each entry counting 300 bytes and its name besides its content | 256 MiB |
 | Upload buffers of one cloud storage client, all users together (`MaxBufferedUploadBytes` of its settings) | 1 GiB |
-| WebDAV: locks on one resource / lock owner / property names of one request | 16 / 1024 characters / 4096 characters ([WebDAV](webdav-server.md#what-a-reply-can-cost)) |
+| WebDAV: locks on one resource / lock owner / property names of one request / locks written into one reply | 16 / 1024 characters / 4096 characters / 256 Mi characters ([WebDAV](webdav-server.md#what-a-reply-can-cost)) |
 | S3 request XML: size / elements | 4 MiB / 100 000 |
 | Password checks running at once | one per processor core |
-| AS2: incoming message / held unverified, all and per address / time to arrive | 512 MiB / 2 GiB and 1.5 GiB / 1 h ([AS2](as2.md)) |
+| AS2: incoming message / held unverified, all and per address / time to arrive | 720 MiB / 2 GiB and 1.5 GiB / 1 h ([AS2](as2.md)) |
 
 A desktop client may open a new connection for most of its requests and leave the old ones open; the Windows WebDAV client
 does. So when an HTTP server reaches a connection limit, it closes the connection from the same address that has waited
@@ -66,7 +66,7 @@ When no place comes free, or there is no room to wait, the client is told that t
 
 ## Upload buffers
 
-Uploads to S3, Azure Blob and Google Cloud Storage are sent in parts held in memory. All uploads through one client share one budget, `MaxBufferedUploadBytes` on the client's settings; a part being filled or sent counts at its full size, so with 8 MiB parts 128 are held at once. When there is no room, an upload waits its turn for up to the retry settings' `AttemptTimeout` (5 minutes) and then fails as busy. An upload that waits holds nothing that only its own progress could free; one that is open and between writes keeps the room of the part it is filling, and one user's uploads get at most half of the budget. A part of a multipart upload takes room for its declared length, or for `MaxPartBytes` when it declares none, before it is read. The Google client holds a second copy of what it sends in a single request.
+Uploads to S3, Azure Blob and Google Cloud Storage are sent in parts held in memory. All uploads through one client share one budget, `MaxBufferedUploadBytes` on the client's settings; room is taken 128 KiB at a time as the bytes arrive, so a length that is only announced, by a part of a multipart upload or by the expected size of a file, takes none. A part that is being filled or sent keeps what it holds, also while its upload stands still. One user's uploads get at most half of the budget. When there is no room, an upload waits its turn for up to the retry settings' `AttemptTimeout` (5 minutes) and then fails as busy. So that parts filling side by side cannot use up the budget with none of them whole, a part gets more only if afterwards there is still an order in which every part can be filled and sent; near the limit, some wait while others are finished. The Google client holds a second copy of what it sends in a single request.
 
 ## Sessions and pending uploads
 
@@ -74,7 +74,7 @@ Each HTTP request in progress is one session of its user, and so is each FTP or 
 
 An HTTP request does not wait for a session to come free: a session lasts as long as its request, so there is no telling how long the wait would be, and S3 tools send a request again after a 503. A tool that runs far more requests at once than a user may have can still use up its retries; lower its concurrency or raise the limit.
 
-A multipart upload begun when the user already has `MaxPendingUploadsPerUser` pending gets `503 SlowDown` too (`ErrorCode` `TooManyPendingUploads`). A place comes free when an upload is completed or aborted.
+A multipart upload begun when the user already has `MaxPendingUploadsPerUser` pending gets `503 SlowDown` too (`ErrorCode` `TooManyPendingUploads`). A place comes free when an upload is completed or aborted. One that a client abandons goes on counting until it is aborted, or the server restarts.
 
 ## HTTP response rate
 

@@ -90,6 +90,7 @@ public class ConfigurationTests
             ["f:webDav:maxLocksPerResource"] = "3",
             ["f:webDav:maxLockOwnerCharacters"] = "200",
             ["f:webDav:maxRequestedPropertyNameCharacters"] = "300",
+            ["f:webDav:maxLockDiscoveryCharacters"] = "5000",
             ["f:s3:maxRequestDocumentElements"] = "400",
             ["f:as2:identity:name"] = "Station",
             ["f:as2:identity:certificates:0:path"] = pem,
@@ -109,6 +110,7 @@ public class ConfigurationTests
         var host = new TransferHost(new TransferHostSettings { Authenticator = CallbackAuthenticator.Passwords((_, _) => null) });
         WebDavSettings webDav = read.WebDav(new WebDavSettings { Host = host });
         Assert.Equal((3, 200, 300), (webDav.MaxLocksPerResource, webDav.MaxLockOwnerCharacters, webDav.MaxRequestedPropertyNameCharacters));
+        Assert.Equal(5000, webDav.MaxLockDiscoveryCharacters);
         S3ServerSettings s3 = read.S3(new S3ServerSettings { Host = host, EndPoint = new IPEndPoint(IPAddress.Loopback, 0) });
         Assert.Equal(400, s3.MaxRequestDocumentElements);
         As2ServerSettings as2 = read.As2!.Apply(new As2ServerSettings

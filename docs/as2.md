@@ -100,7 +100,7 @@ Content over 1 MiB is held in temporary files, readable by the owner only and de
 
 | Limit | Default |
 |---|---|
-| incoming body | 512 MiB |
+| incoming body | 720 MiB |
 | all messages not yet verified, on disk and in memory / from one address | 2 GiB / 1.5 GiB |
 | time for a request to arrive | 1 h |
 | decrypted or decompressed content of one layer | 4 GiB |
@@ -109,6 +109,8 @@ Content over 1 MiB is held in temporary files, readable by the owner only and de
 | receipt | 1 MiB |
 | parts of a multipart body | 100 |
 | headers of one entity | 64 KiB, 100 fields |
+
+The body limit is for what HTTP carries, not for the file. A 512 MiB file fits, signed and encrypted, whether the sender sends it as binary, as this library does, or as base64 inside the encryption, which makes it about 701 MiB. A body that is base64 once more on top of that does not fit.
 
 ### Expansion before a signature has verified
 

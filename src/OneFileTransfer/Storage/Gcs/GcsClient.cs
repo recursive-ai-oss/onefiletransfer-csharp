@@ -202,7 +202,7 @@ public sealed class GcsClient
         var url = new StringBuilder($"{_root}/storage/v1/b/{RequireBucket(bucket)}/o?maxResults={CloudHttp.Number(Math.Min(maxResults, 1000))}");
 
         // Only what is read, so that custom metadata, up to 8 KiB an object, does not make a page too large.
-        url.Append("&fields=items(name,size,generation,updated),prefixes,nextPageToken");
+        url.Append("&fields=items(name,size,generation,updated,md5Hash),prefixes,nextPageToken");
         if (prefix.Length > 0)
         {
             url.Append("&prefix=").Append(Uri.EscapeDataString(prefix));

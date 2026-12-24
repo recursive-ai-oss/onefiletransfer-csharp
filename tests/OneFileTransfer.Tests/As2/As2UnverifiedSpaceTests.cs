@@ -19,7 +19,7 @@ public sealed class As2UnverifiedSpaceTests
     public void TheDefaultsBoundWhatIsNotVerified()
     {
         var limits = new As2Limits();
-        Assert.Equal(512 * MiB, limits.MaxMessageBytes);
+        Assert.Equal(720 * MiB, limits.MaxMessageBytes);
         Assert.Equal(2048 * MiB, limits.MaxUnverifiedBytes);
         Assert.Equal(1536 * MiB, limits.MaxUnverifiedBytesPerAddress);
         Assert.Equal(TimeSpan.FromHours(1), limits.MaxReceiveTime);

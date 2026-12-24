@@ -58,8 +58,10 @@ public sealed record SftpClientSettings
 
     /// <summary>
     /// How long the server may send nothing and take nothing while a request waits for it; 60 seconds. A transfer that moves,
-    /// however slowly, is not cut: any byte from the server, and any request it takes, starts the time again. Closing a file
-    /// may take ten times as long, since the server may still be storing it. When the time runs out the client is unusable and
+    /// however slowly, is not cut: any byte from the server, and any request it takes, starts the time again. While a request
+    /// that changes something waits (opening, writing, closing, renaming, removing, setting attributes, making or removing a
+    /// directory, any extension), the server has ten times as long, 10 minutes by default: its storage may be slow at that, and
+    /// the protocol has no way to ask whether it is still there. When the time runs out the client is unusable and
     /// every call in progress fails with a <see cref="TransferProtocolException"/>. Over SSH it also bounds opening the
     /// channel. <see cref="Timeout.InfiniteTimeSpan"/> waits without end.
     /// </summary>
