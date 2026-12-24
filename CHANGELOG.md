@@ -18,6 +18,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- Failed logins are no longer all forgotten the moment the longest back-off ends. The time after which they are forgotten counts from the end of the back-off, so the next failure leads straight to another.
 - A time too long for a timer, such as a `LoginTimeout` of more than 24 days, is refused with `ArgumentOutOfRangeException` when the limit or setting is made; it used to fail every login that used it and could leave a login place taken.
 - With the table of failed logins full, the first failure from a new address is counted; it could be dropped as room was made for the user name.
 - Ending a user's sessions now also stops a delete, including a recursive one, the creation of a directory and the other changes: nothing more is changed once `EndSessionsAsync` has returned.

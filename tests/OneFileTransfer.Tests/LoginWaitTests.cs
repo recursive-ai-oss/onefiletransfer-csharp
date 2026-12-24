@@ -488,4 +488,37 @@ public sealed class LoginWaitTests
         var longest = new TransferLimits { LoginTimeout = TimeSpan.FromDays(24), IdleTimeout = Timeout.InfiniteTimeSpan };
         Assert.Equal(TimeSpan.FromDays(24), longest.LoginTimeout);
     }
+
+    [Fact]
+    public void TheEndOfTheLongestBackOffIsNotAFreshStart()
+    {
+        var time = new ManualTime();
+        var limits = new TransferLimits();
+        var throttle = new LoginThrottle(limits, time);
+        var peer = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 1);
+        int Burst()
+        {
+            var attempts = new List<LoginThrottle.Attempt>();
+            while (attempts.Count < 100 && throttle.TryBegin(peer, "name" + attempts.Count, out _) is { } attempt)
+            {
+                attempts.Add(attempt);
+            }
+
+            attempts.ForEach(attempt => attempt.Fail());
+            return attempts.Count;
+        }
+
+        Assert.Equal(16, Burst());
+
+        time.Now += limits.MaxLoginBackoff + TimeSpan.FromSeconds(1);
+        Assert.Equal(1, Burst());
+        Assert.Null(throttle.TryBegin(peer, "next", out TimeSpan retryAfter));
+        Assert.Equal(limits.MaxLoginBackoff, retryAfter);
+
+        // Quiet for the whole memory time after the wait was over.
+        time.Now += limits.MaxLoginBackoff + limits.LoginFailureMemory;
+        Assert.Equal(1, Burst());
+        time.Now += limits.MaxLoginBackoff + limits.LoginFailureMemory + TimeSpan.FromSeconds(1);
+        Assert.Equal(16, Burst());
+    }
 }

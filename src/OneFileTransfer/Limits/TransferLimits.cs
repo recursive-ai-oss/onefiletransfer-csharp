@@ -44,7 +44,10 @@ public sealed record TransferLimits
     /// <summary>The longest wait imposed on a user name; 1 minute, so the real user is not locked out for long.</summary>
     public TimeSpan MaxUserLoginBackoff { get; init => field = Durations.Period(value); } = TimeSpan.FromMinutes(1);
 
-    /// <summary>Failures are forgotten after this long without another; 15 minutes. A successful login does not clear them.</summary>
+    /// <summary>
+    /// Failures are forgotten after this long without another, counted from the end of the back-off where the last one led to
+    /// a back-off; 15 minutes. A successful login does not clear them.
+    /// </summary>
     public TimeSpan LoginFailureMemory { get; init => field = Durations.Period(value); } = TimeSpan.FromMinutes(15);
 
     /// <summary>The longest user name, in characters; 256.</summary>

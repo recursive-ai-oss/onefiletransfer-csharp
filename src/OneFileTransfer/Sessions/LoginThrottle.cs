@@ -367,10 +367,15 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
 
     private State? Find(string key, DateTimeOffset now)
     {
-        if (_states.TryGetValue(key, out State? state)
-            && state.Failures > 0 && now >= state.BlockedUntil && now - state.LastFailure > limits.LoginFailureMemory)
+        if (_states.TryGetValue(key, out State? state) && state.Failures > 0 && now >= state.BlockedUntil)
         {
-            state.Failures = 0;
+            // The quiet that earns a fresh start begins when the wait is over: a wait as long as the memory would otherwise
+            // end with everything forgotten.
+            DateTimeOffset quietSince = state.BlockedUntil > state.LastFailure ? state.BlockedUntil : state.LastFailure;
+            if (now - quietSince > limits.LoginFailureMemory)
+            {
+                state.Failures = 0;
+            }
         }
 
         return state;
