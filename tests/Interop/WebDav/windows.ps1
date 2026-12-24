@@ -12,13 +12,16 @@
 # whose password is not ASCII. The share prints the thumbprint of its certificate, which is for localhost only, is not an
 # authority and lasts a day, and the script waits until that certificate is among the machine's trusted roots: an
 # administrator adds <work>\share's test-certificate.cer there before, and removes it after. The key stays in the share's
-# memory and is gone when it stops.
+# memory, apart from the copy Windows keeps in the user's key storage while the share runs, which the script checks is gone
+# afterwards. With -Hold the share and the mapped drive stay, to try Explorer by hand, until a file <work>\finish appears.
 param(
     [Parameter(Mandatory = $true)] [string] $Driver,
     [Parameter(Mandatory = $true)] [string] $Work,
     [int] $LargeMegabytes = 60,
     [switch] $Https,
-    [int] $TrustMinutes = 30
+    [int] $TrustMinutes = 30,
+    [switch] $Hold,
+    [int] $HoldMinutes = 30
 )
 $ErrorActionPreference = 'Stop'
 $script:failures = 0
@@ -44,7 +47,11 @@ $local = Join-Path $Work 'local'
 $data = Join-Path $Work 'data\alice'
 New-Item -ItemType Directory -Force $local, $data | Out-Null
 
-$mode = if ($Https) { '--minutes 60' } else { '--open' }
+$mode = if ($Https) { "--minutes $($TrustMinutes + $HoldMinutes + 15) --listeners 3" } else { '--open' }
+Remove-Item -LiteralPath (Join-Path $Work 'stop'), (Join-Path $Work 'finish'), (Join-Path $Work 'share.txt') -ErrorAction SilentlyContinue
+$keys = @("$env:APPDATA\Microsoft\Crypto\Keys", "$env:APPDATA\Microsoft\Crypto\RSA")
+function KeyFiles { @(Get-ChildItem -LiteralPath $keys -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object FullName) }
+$keysBefore = KeyFiles
 $server = Start-Process dotnet -ArgumentList "`"$Driver`" --desktop --work `"$Work`" $mode" -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $Work 'server.out') -RedirectStandardError (Join-Path $Work 'server.err')
 $drive = $null
@@ -144,13 +151,28 @@ try {
 
     if ($Https) {
         Check 'the client signed in as alice' { (Get-Content (Join-Path $Work 'requests.log')) -match 'Basic \(user alice,' }
-        & net.exe use $drive /delete /y 2>&1 | Out-Null
-        $mapped = & net.exe use $drive $unc (Value 'carol') /user:carol /persistent:no 2>&1
-        Check 'sign in with a password that is not ASCII' { $LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath "$drive\saved.txt") }
-        Write-Output "     $mapped"
-        Write-Output "     carol was sent as: $((Get-Content (Join-Path $Work 'requests.log') | Select-String -Pattern 'Basic \(user carol, [^)]*\)' -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique) -join ', ')"
-        Check 'no password was saved' { -not ((& cmdkey.exe /list) -match 'localhost') }
     }
+
+    # The same without a drive letter.
+    Check 'UNC: save and open' { [IO.File]::WriteAllText("$unc\unc.txt", 'first'); [IO.File]::ReadAllText("$unc\unc.txt") -ceq 'first' -and [IO.File]::ReadAllText((Join-Path $data 'unc.txt')) -ceq 'first' }
+    Check 'UNC: change a file in place' {
+        $stream = [IO.File]::Open("$unc\unc.txt", 'Open', 'ReadWrite')
+        try { $stream.Position = 0; $stream.WriteByte([byte][char]'F'); $stream.Position = $stream.Length; $stream.WriteByte([byte][char]'!') } finally { $stream.Close() }
+        [IO.File]::ReadAllText((Join-Path $data 'unc.txt')) -ceq 'First!'
+    }
+    Check 'UNC: copy' { Copy-Item -LiteralPath "$unc\unc.txt" -Destination "$unc\unc copy.txt"; [IO.File]::ReadAllText((Join-Path $data 'unc copy.txt')) -ceq 'First!' }
+    Check 'UNC: rename' { Rename-Item -LiteralPath "$unc\unc copy.txt" -NewName 'unc renamed.txt'; (Test-Path -LiteralPath (Join-Path $data 'unc renamed.txt')) -and -not (Test-Path -LiteralPath (Join-Path $data 'unc copy.txt')) }
+    Check 'UNC: delete' {
+        [IO.File]::Delete("$unc\unc renamed.txt"); [IO.File]::Delete("$unc\unc.txt")
+        -not (Test-Path -LiteralPath (Join-Path $data 'unc renamed.txt')) -and -not (Test-Path -LiteralPath (Join-Path $data 'unc.txt'))
+    }
+
+    # Under the client's default limit, so that a large file is also read back.
+    $medium = Join-Path $local 'medium.bin'
+    NewFile $medium 45000000
+    Check 'upload a file of 45 MB' { Copy-Item -LiteralPath $medium -Destination "$drive\medium.bin"; (Hash (Join-Path $data 'medium.bin')) -eq (Hash $medium) }
+    Copy-Item -LiteralPath $medium -Destination (Join-Path $data 'medium served.bin') -Force
+    Check 'download a file of 45 MB' { Copy-Item -LiteralPath "$drive\medium served.bin" -Destination (Join-Path $local 'medium back.bin'); (Hash (Join-Path $local 'medium back.bin')) -eq (Hash $medium) }
 
     # Beyond the client's default FileSizeLimitInBytes of 50,000,000.
     $large = Join-Path $local 'large.bin'
@@ -168,13 +190,45 @@ try {
             catch { Write-Host "     $($_.Exception.Message.Trim())"; -not (Test-Path -LiteralPath $back) }
         }
     }
+
+    if ($Https) {
+        # Each user gets a port of its own: the client remembers a sign-in by server. These come last, because a refused
+        # login makes the server slow the address down.
+        $ports = (Value 'ports') -split ' '
+        $next = 1
+        foreach ($user in 'dave', 'carol') {
+            $other = "\\localhost@SSL@$($ports[$next++])\DavWWWRoot"
+            $output = & { $ErrorActionPreference = 'Continue'; & net.exe use $other (Value $user) "/user:$user" /persistent:no 2>&1 }
+            $code = $LASTEXITCODE
+            Check "sign in as $user, whose password is not ASCII" { $code -eq 0 -and (Test-Path -LiteralPath "$other\saved.txt") }
+            $said = $output | ForEach-Object { "$_" } | Where-Object { $_ -and $_ -ne 'System.Management.Automation.RemoteException' }
+            Write-Output "     net use exit ${code}: $($said -join ' ')"
+            $sent = Get-Content (Join-Path $Work 'requests.log') | Select-String -Pattern "Basic \(user $user, [^)]*\)" -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique
+            Write-Output "     sent as: $($sent -join '; ')"
+            if ($code -eq 0) { & net.exe use $other /delete /y 2>&1 | Out-Null }
+        }
+        Check 'no password was saved' { -not ((& cmdkey.exe /list) -match 'localhost') }
+    }
+
+    if ($Hold) {
+        Write-Output "holding: drive $drive"
+        [IO.File]::WriteAllText((Join-Path $Work 'held.txt'), $drive)
+        $until = (Get-Date).AddMinutes($HoldMinutes)
+        while (-not (Test-Path (Join-Path $Work 'finish')) -and (Get-Date) -lt $until) { Start-Sleep -Seconds 2 }
+    }
 }
 finally {
     if ($drive) {
         & net.exe use $drive /delete /y 2>&1 | Out-Null
         Check "the drive $drive is removed" { -not (Test-Path "$drive\") }
     }
+    [IO.File]::WriteAllText((Join-Path $Work 'stop'), '')
+    Check 'the share stops' { $server.WaitForExit(30000) }
     if (-not $server.HasExited) { Stop-Process -Id $server.Id }
+    Remove-Item -LiteralPath (Join-Path $Work 'share.txt') -ErrorAction SilentlyContinue
+    if ($Https) {
+        Check 'no key of the share is left in the key storage' { @(KeyFiles | Where-Object { $keysBefore -notcontains $_ }).Count -eq 0 }
+    }
 }
 Write-Output "$($script:failures) checks failed"
 exit [Math]::Min($script:failures, 1)

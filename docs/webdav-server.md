@@ -32,7 +32,7 @@ The callbacks and `RunAsync` are described in [events and commits](events-and-co
 Basic over TLS, with the password check cached as described in [the HTTP server notes](http-server.md). A client
 certificate that the TLS settings accept is tried first when there is no `Authorization` field; one the provider does not
 know gets the password challenge. Plaintext needs `AllowBasicOverPlaintext`. A password that is not valid UTF-8 is read as
-Latin-1.
+Windows-1252.
 
 ## Paths
 
@@ -131,12 +131,17 @@ in proportion to its entries, and time in proportion to entries times pages.
 
 ### Windows (the WebClient service)
 
-Recorded with Windows 11 build 26300 over plain HTTP on loopback, with the server logging the client in. TLS and Basic
-authentication have not been tried with it. `tests/Interop/WebDav/windows.ps1` repeats the file operations, and
-`WebDavClientSequenceTests` replays the request sequences.
+Recorded with Windows 11 build 26300 on loopback: over HTTPS with Basic authentication, and over plain HTTP with the server
+logging the client in. `tests/Interop/WebDav/windows.ps1` repeats the file operations (`-Https` for TLS),
+`windows-explorer.md` beside it lists the steps in Explorer, and `WebDavClientSequenceTests` replays the request sequences.
+
+- **Set up:** the certificate must chain to a root the machine trusts. With that, `net use` signed in over TLS with a user
+  name and password without any change of setting. The address is `\\host@SSL@port\DavWWWRoot`.
 
 - Listing, upload, open, overwrite, rename, move, copy and delete worked for files and a directory, with spaces, letters
-  outside ASCII, `#`, `%` and `+` in names. In Explorer: listing, paste, rename and delete; Notepad saved in place.
+  outside ASCII, `#`, `%` and `+` in names, through a mapped drive; and saving, changing part of a file, copying, renaming
+  and deleting by the UNC path. In Explorer: listing, paste, rename, copy, copying a file of 45 MB to the local disk,
+  delete, making and renaming a folder; Notepad saved in place.
 - A new file is an empty `PUT`, `LOCK`, `PROPPATCH`, `HEAD`, `PUT`, `PROPPATCH`, `UNLOCK`, so `onUpload` runs twice.
   Saving over a file has no empty `PUT`. A copy within the share is a `GET` and a new upload, never `COPY`.
 - `LOCK` is sent without `Depth`, and `If` without a resource tag.
@@ -145,8 +150,10 @@ authentication have not been tried with it. `tests/Interop/WebDav/windows.ps1` r
 - The client opens a new connection for most requests and keeps the old ones open. The HTTP server closes the longest-idle
   one at its connection limit; see [limits](limits.md). A proxy or another host in front of `WebDavHandler` has to allow
   for this too.
-- Not yet tried: a folder of several thousand files (`FileAttributesLimitInBytes` bounds a listing), and signing in with
-  a password holding non-ASCII characters.
+- **Passwords that are not ASCII** are sent in the system's ANSI code page, not UTF-8. The server reads Windows-1252, so
+  they work from a system with a Western code page. From one with another code page, letters outside ASCII are read
+  wrongly and the sign-in is refused.
+- Not yet tried: a folder of several thousand files (`FileAttributesLimitInBytes` bounds a listing).
 
 ### LibreOffice
 
@@ -182,5 +189,4 @@ The Office tests replay sequences Office is publicly described as making: by URL
 `UNLOCK`) and Word on a mapped drive (temporary file and renames). They are reconstructions, not captures.
 
 - **Microsoft Office**: `tests/Interop/WebDav/office.ps1` drives Word and Excel.
-- **Windows over HTTPS**: `tests/Interop/WebDav/windows.ps1 -Https`.
 - **Finder** itself: connect with Cmd-K; copy files and folders in and out; save from TextEdit and Preview; eject.

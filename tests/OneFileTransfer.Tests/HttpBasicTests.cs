@@ -122,6 +122,21 @@ public sealed class HttpBasicTests : IDisposable
         }
     }
 
+    // The bytes the Windows WebDAV client sent for a password of \u00E4, \u00F6 and the euro sign, on a system whose ANSI code
+    // page is 1252.
+    [Fact]
+    public async Task APasswordSentInTheWindowsCodePageIsRead()
+    {
+        await using var site = new Site(this);
+        site.Write(("carol", "p\u00E4ssw\u00F6rd \u20AC"));
+        using var client = new HttpClient();
+        byte[] sent = [.. "carol:p"u8, 0xE4, .. "ssw"u8, 0xF6, .. "rd "u8, 0x80];
+        using var request = new HttpRequestMessage(HttpMethod.Get, site.Url);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(sent));
+        using HttpResponseMessage reply = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
+    }
+
     private sealed class Clock : TimeProvider
     {
         private long _ticks;
