@@ -14,13 +14,17 @@ namespace RecursiveAI.OneFileTransfer.WebDav.Interop;
 /// <summary>
 /// A share for a desktop client that is driven by hand, such as Windows Explorer, which records every request it gets.
 /// <code>
-/// dotnet run --project tests/Interop/WebDav -- --desktop --work &lt;directory&gt; [--port &lt;n&gt;] [--open] [--http] [--minutes &lt;n&gt;] [--lock-seconds &lt;n&gt;]
+/// dotnet run --project tests/Interop/WebDav -- --desktop --work &lt;directory&gt; [--port &lt;n&gt;] [--open] [--http] [--minutes &lt;n&gt;] [--lock-seconds &lt;n&gt;] [--listeners &lt;n&gt;]
 /// </code>
 /// It listens on loopback only. By default it serves HTTPS with Basic authentication, with a certificate for
 /// <c>localhost</c> that is not an authority, lasts a day and has a key that never leaves the process. It writes the public
 /// certificate, its SHA-1 thumbprint and the test users' passwords into the work directory. The users <c>alice</c>,
-/// <c>bob</c> and <c>carol</c> (whose password is not ASCII) share <c>&lt;work&gt;/data/alice</c>. It exits after
-/// <c>--minutes</c> (30) in case it is left running. <c>--lock-seconds</c> shortens the longest lock, to see a client
+/// <c>bob</c>, <c>carol</c> and <c>dave</c> share <c>&lt;work&gt;/data/alice</c>; the passwords of the last two are not ASCII,
+/// dave's within Latin-1 and carol's not. It exits after
+/// <c>--minutes</c> (30) in case it is left running, or as soon as a file
+/// <c>&lt;work&gt;/stop</c> appears; ending it either way, rather than killing it, also removes the key that Windows keeps in the
+/// user's key storage while it serves. <c>--listeners</c> serves the same share on that many ports, so that a client which
+/// remembers a sign-in by server can be tried with several users. <c>--lock-seconds</c> shortens the longest lock, to see a client
 /// refresh one. With <c>--open</c> it serves plain HTTP and logs
 /// every request that brings no credentials in as <c>alice</c> by itself, so that a client can be tried without trusting a certificate or being
 /// given a password: any program on the machine can then use the share, so it is for throwaway files only.
@@ -47,6 +51,7 @@ internal static class DesktopShare
             ["bob"] = RandomNumberGenerator.GetHexString(32),
             // Letters in Latin-1 and one that is not (the euro sign), to see which encoding a client uses.
             ["carol"] = "p\u00E4ssw\u00F6rd \u20AC " + RandomNumberGenerator.GetHexString(16),
+            ["dave"] = "p\u00E4ssw\u00F6rd " + RandomNumberGenerator.GetHexString(16),
         };
         Storage shared = InteropTarget.Create(Storage.Local(Path.Combine(data, "alice"), ""), "alice");
         Directory.CreateDirectory(Path.Combine(data, "alice"));
@@ -95,7 +100,7 @@ internal static class DesktopShare
         });
         string injected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("alice:" + password));
 
-        await using HttpServer server = HttpServer.Listen(new HttpServerSettings
+        var settings = new HttpServerSettings
         {
             Host = host,
             EndPoint = new IPEndPoint(IPAddress.Loopback, int.Parse(Option("--port", "0"), System.Globalization.CultureInfo.InvariantCulture)),
@@ -129,14 +134,42 @@ internal static class DesktopShare
                     log.WriteLine($"{line} -> {exchange.StatusCode} | {fields}" + (document is null ? "" : Environment.NewLine + "  body " + document));
                 }
             },
-        });
+        };
+
+        await using HttpServer server = HttpServer.Listen(settings);
+        var others = new List<HttpServer>();
+        for (int i = 1; i < int.Parse(Option("--listeners", "1"), System.Globalization.CultureInfo.InvariantCulture); i++)
+        {
+            settings = new HttpServerSettings
+            {
+                Host = host,
+                EndPoint = new IPEndPoint(IPAddress.Loopback, 0),
+                Tls = tls,
+                Protocol = "webdav",
+                OnError = settings.OnError,
+                Handler = settings.Handler,
+            };
+            others.Add(HttpServer.Listen(settings));
+        }
 
         await File.WriteAllTextAsync(
             Path.Combine(work, "share.txt"),
             $"port {server.LocalEndPoint.Port}\nuser alice\npassword {password}\nthumbprint {certificate.Thumbprint}\n"
-                + $"bob {passwords["bob"]}\ncarol {passwords["carol"]}\n");
+                + $"bob {passwords["bob"]}\ncarol {passwords["carol"]}\ndave {passwords["dave"]}\n"
+                + $"ports {string.Join(' ', others.Prepend(server).Select(listener => listener.LocalEndPoint.Port))}\n");
         Console.WriteLine($"serving {data} on port {server.LocalEndPoint.Port}{(open ? ", open" : "")}");
-        await Task.Delay(TimeSpan.FromMinutes(int.Parse(Option("--minutes", "30"), System.Globalization.CultureInfo.InvariantCulture)));
+        string stop = Path.Combine(work, "stop");
+        TimeSpan longest = TimeSpan.FromMinutes(int.Parse(Option("--minutes", "30"), System.Globalization.CultureInfo.InvariantCulture));
+        for (var running = System.Diagnostics.Stopwatch.StartNew(); running.Elapsed < longest && !File.Exists(stop);)
+        {
+            await Task.Delay(500);
+        }
+
+        foreach (HttpServer other in others)
+        {
+            await other.DisposeAsync();
+        }
+
         return 0;
     }
 
@@ -159,6 +192,11 @@ internal static class DesktopShare
         int colon = bytes.IndexOf((byte)':');
         string user = colon < 0 ? "?" : Encoding.UTF8.GetString(bytes[..colon]);
         string encoding = System.Text.Ascii.IsValid(bytes) ? "ASCII" : System.Text.Unicode.Utf8.IsValid(bytes) ? "UTF-8" : "not UTF-8";
+        if (encoding != "ASCII")
+        {
+            // Only the bytes outside ASCII, which are those of the letters spelled out above: they show the client's encoding.
+            encoding += ", non-ASCII bytes " + Convert.ToHexString(bytes.ToArray().Where(b => b >= 0x80).ToArray());
+        }
         return $"Basic (user {user}, {encoding})";
     }
 

@@ -135,6 +135,8 @@ public sealed class HttpBasicAuthentication
         exchange.ResponseHeaders["WWW-Authenticate"] = $"Basic realm=\"{Realm}\", charset=\"UTF-8\"";
     }
 
+    private static readonly Encoding Windows1252 = CodePagesEncodingProvider.Instance.GetEncoding(1252)!;
+
     internal static bool TryDecode(string field, out string userName, out string password)
     {
         userName = password = string.Empty;
@@ -152,9 +154,11 @@ public sealed class HttpBasicAuthentication
                 return false;
             }
 
-            // The challenge asks for UTF-8 (RFC 7617 §2.1), but not every client obeys: other bytes are read as Latin-1.
+            // The challenge asks for UTF-8 (RFC 7617 §2.1), but not every client obeys: the Windows WebDAV client sends the
+            // system's ANSI code page (observed). Other bytes are read as the Western one, Windows-1252, which is Latin-1 with
+            // the euro sign and other characters where Latin-1 has only controls.
             ReadOnlySpan<byte> decoded = bytes.AsSpan(0, length);
-            string text = Utf8.IsValid(decoded) ? Encoding.UTF8.GetString(decoded) : Encoding.Latin1.GetString(decoded);
+            string text = Utf8.IsValid(decoded) ? Encoding.UTF8.GetString(decoded) : Windows1252.GetString(decoded);
             int colon = text.IndexOf(':', StringComparison.Ordinal);
 
             // RFC 7617 §2: neither part may hold control characters.

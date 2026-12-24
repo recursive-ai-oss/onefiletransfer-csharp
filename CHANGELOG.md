@@ -19,6 +19,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Fixed
 
 - A request or login from a user who already has as many sessions as allowed is told to try again: S3 answered `400 EntityTooLarge`, and a WebDAV client-certificate login 413. They now get `503 SlowDown` and 503 with `Retry-After`, as does an S3 multipart upload over the number that may be pending.
+- WebDAV and AS2 sign-in: a password with characters such as the euro sign, sent by the Windows WebDAV client in its own code page (Windows-1252), is no longer refused.
 - A login from an address that already has as many in progress as it may (16 by default) waits for a place instead of being refused as a failed login; if none comes free in time, the client is told that the server is busy (S3 `SlowDown`, HTTP 503, FTP 421).
 - `authorized_keys`: a key on a line that is refused, for an option that cannot be honoured for instance, no longer signs in through another line of the file without that restriction.
 - AS2: a message whose signature has verified is no longer refused as a failed login because other messages from the same address were still being checked.
