@@ -37,9 +37,9 @@ public sealed record AzureBlobClientSettings
     public bool AllowInsecureHttp { get; init; }
 
     /// <summary>
-    /// The most memory that uploads through this client buffer together, over all users; 1 GiB. Each part being filled or sent
-    /// counts in full. When there is no room, an upload waits for it, for up to <see cref="CloudRetrySettings.AttemptTimeout"/>,
-    /// and then fails as busy. One user's uploads get at most half.
+    /// The most memory that uploads through this client buffer together, over all users; 1 GiB. Room is taken as the bytes of
+    /// a block arrive, so an announced length takes none. When there is no room, an upload waits for it, for up to
+    /// <see cref="CloudRetrySettings.AttemptTimeout"/>, and then fails as busy. One user's uploads get at most half.
     /// </summary>
     public long MaxBufferedUploadBytes { get; init; } = 1024 * 1024 * 1024;
 

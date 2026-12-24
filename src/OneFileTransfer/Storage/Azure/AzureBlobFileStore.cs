@@ -136,10 +136,10 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
             throw new TransferProtocolException("The part number is out of range.");
         }
 
-        // The room is taken before the part is read: all of it at once, so that nothing is held while waiting for more.
+        // Room is taken as the part arrives. What is said about its length only bounds how far it may grow.
         long? declared = DeclaredLengths.Of(content);
-        using UploadBudget.Share share = await Client.UploadBudget.TakeAsync(
-            Math.Clamp(declared ?? Settings.MaxPartBytes, 0, Settings.MaxPartBytes), upload.Options.Owner, cancellationToken).ConfigureAwait(false);
+        using UploadBudget.Share share = Client.UploadBudget.Open(
+            Math.Clamp(declared ?? Settings.MaxPartBytes, 0, Settings.MaxPartBytes), upload.Options.Owner);
         var buffer = new SegmentBuffer { Share = share };
         byte[] chunk = new byte[64 * 1024];
         int read;
@@ -155,10 +155,11 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
                 throw new TransferProtocolException("The part is longer than it was said to be.");
             }
 
+            await share.GrowAsync(buffer.Length + read, cancellationToken).ConfigureAwait(false);
             buffer.Append(chunk.AsSpan(0, read));
         }
 
-        share.Shrink(buffer.Length);
+        share.Complete();
 
         // The hash is in the block id and is the part's tag, so a completion gets exactly the content it names.
 #pragma warning disable CA5351
@@ -480,13 +481,10 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
                     await SendBlockAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                if (_buffer.Share is null)
-                {
-                    _buffer.Share = await store.Client.UploadBudget.TakeAsync(BlockSize, options.Owner, cancellationToken).ConfigureAwait(false);
-                    Require();
-                }
-
                 int count = (int)Math.Min(data.Length, BlockSize - _buffer.Length);
+                _buffer.Share ??= store.Client.UploadBudget.Open(BlockSize, options.Owner);
+                await _buffer.Share.GrowAsync(_buffer.Length + count, cancellationToken).ConfigureAwait(false);
+                Require();
                 _buffer.Append(data.Span[..count]);
                 data = data[count..];
                 Length += count;
@@ -495,6 +493,7 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
 
         public async ValueTask<Stream> OpenStagedAsync(CancellationToken cancellationToken = default)
         {
+            _buffer.Share?.Complete();
             if (!options.Inspectable)
             {
                 throw new InvalidOperationException("The upload was not begun as inspectable.");
@@ -519,6 +518,7 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
 
         public async ValueTask<FileEntry> CommitAsync(CancellationToken cancellationToken = default)
         {
+            _buffer.Share?.Complete();
             if (State != UploadState.Staged)
             {
                 Require();
@@ -647,6 +647,7 @@ public sealed class AzureBlobFileStore : ObjectFileStore, IResumableFileStore, I
             }
 
             SegmentBuffer full = _buffer;
+            full.Share?.Complete();
             _buffer = new SegmentBuffer();
             string id = AzureBlobClient.BlockId(_id, number, []);
             _sending.Enqueue((id, Send(full, _cancel.Token)));

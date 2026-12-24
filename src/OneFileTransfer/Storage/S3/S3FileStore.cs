@@ -111,10 +111,10 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
             throw new TransferProtocolException("The part number is out of range.");
         }
 
-        // The room is taken before the part is read: all of it at once, so that nothing is held while waiting for more.
+        // Room is taken as the part arrives. What is said about its length only bounds how far it may grow.
         long? declared = DeclaredLengths.Of(content);
-        using UploadBudget.Share share = await Client.UploadBudget.TakeAsync(
-            Math.Clamp(declared ?? Settings.MaxPartBytes, 0, Settings.MaxPartBytes), upload.Options.Owner, cancellationToken).ConfigureAwait(false);
+        using UploadBudget.Share share = Client.UploadBudget.Open(
+            Math.Clamp(declared ?? Settings.MaxPartBytes, 0, Settings.MaxPartBytes), upload.Options.Owner);
         var buffer = new SegmentBuffer { Share = share };
         byte[] chunk = new byte[64 * 1024];
         int read;
@@ -130,10 +130,11 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
                 throw new TransferProtocolException("The part is longer than it was said to be.");
             }
 
+            await share.GrowAsync(buffer.Length + read, cancellationToken).ConfigureAwait(false);
             buffer.Append(chunk.AsSpan(0, read));
         }
 
-        share.Shrink(buffer.Length);
+        share.Complete();
 
         UploadPart part = await Client.UploadPartAsync(Bucket, upload.Target, uploadId, partNumber, buffer, cancellationToken).ConfigureAwait(false);
         buffer.Release();
@@ -447,13 +448,10 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
                     await SendPartAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                if (_buffer.Share is null)
-                {
-                    _buffer.Share = await store.Client.UploadBudget.TakeAsync(PartSize, options.Owner, cancellationToken).ConfigureAwait(false);
-                    Require(UploadState.Writing);
-                }
-
                 int count = (int)Math.Min(data.Length, PartSize - _buffer.Length);
+                _buffer.Share ??= store.Client.UploadBudget.Open(PartSize, options.Owner);
+                await _buffer.Share.GrowAsync(_buffer.Length + count, cancellationToken).ConfigureAwait(false);
+                Require(UploadState.Writing);
                 _buffer.Append(data.Span[..count]);
                 data = data[count..];
                 Length += count;
@@ -462,6 +460,7 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
 
         public async ValueTask<Stream> OpenStagedAsync(CancellationToken cancellationToken = default)
         {
+            _buffer.Share?.Complete();
             if (!options.Inspectable)
             {
                 throw new InvalidOperationException("The upload was not begun as inspectable.");
@@ -486,6 +485,7 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
 
         public async ValueTask<FileEntry> CommitAsync(CancellationToken cancellationToken = default)
         {
+            _buffer.Share?.Complete();
             if (State != UploadState.Staged)
             {
                 Require(UploadState.Writing);
@@ -614,6 +614,7 @@ public sealed class S3FileStore : ObjectFileStore, IResumableFileStore, IMultipa
             }
 
             SegmentBuffer full = _buffer;
+            full.Share?.Complete();
             _buffer = new SegmentBuffer();
             _sent += full.Length;
             _sending.Enqueue(Send(number, full, _uploadId, _cancel.Token));
