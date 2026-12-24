@@ -113,7 +113,11 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
             throw new TransferProtocolException("The part number is out of range.");
         }
 
-        var buffer = new SegmentBuffer();
+        // The room is taken before the part is read: all of it at once, so that nothing is held while waiting for more.
+        long? declared = DeclaredLengths.Of(content);
+        using UploadBudget.Share share = await Client.UploadBudget.TakeAsync(
+            Math.Clamp(declared ?? Settings.MaxPartBytes, 0, Settings.MaxPartBytes), upload.Options.Owner, cancellationToken).ConfigureAwait(false);
+        var buffer = new SegmentBuffer { Share = share };
         byte[] chunk = new byte[64 * 1024];
         int read;
         while ((read = await content.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
@@ -123,8 +127,15 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
                 throw new LimitExceededException("The part is too large.");
             }
 
+            if (buffer.Length + read > declared)
+            {
+                throw new TransferProtocolException("The part is longer than it was said to be.");
+            }
+
             buffer.Append(chunk.AsSpan(0, read));
         }
+
+        share.Shrink(buffer.Length);
 
         GcsObjectInfo stored = await Client.PutAsync(
             Bucket, upload.Prefix + partNumber.ToString("D5", CultureInfo.InvariantCulture), buffer, new GcsPutOptions(), cancellationToken).ConfigureAwait(false);
@@ -470,6 +481,12 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
                     await SendAsync(cancellationToken).ConfigureAwait(false);
                 }
 
+                if (_buffer.Share is null)
+                {
+                    _buffer.Share = await store.Client.UploadBudget.TakeAsync(_chunkSize, options.Owner, cancellationToken).ConfigureAwait(false);
+                    Require();
+                }
+
                 int count = (int)Math.Min(data.Length, _chunkSize - _buffer.Length);
                 _buffer.Append(data.Span[..count]);
                 data = data[count..];
@@ -555,6 +572,7 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
                     }
                 }
 
+                head.Share = _buffer.Share;
                 _buffer = head;
                 await SendAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -616,6 +634,7 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
             }
 
             _session = null;
+            _buffer.Release();
             _cancel.Dispose();
         }
 
@@ -645,8 +664,15 @@ public sealed class GcsFileStore : ObjectFileStore, IResumableFileStore, IMultip
 
             async Task Send(SegmentBuffer chunk, Uri session, long start, CancellationToken token)
             {
-                await store.Client.SendChunkAsync(session, chunk, start, final: false, token).ConfigureAwait(false);
-                chunk.Release();
+                try
+                {
+                    await store.Client.SendChunkAsync(session, chunk, start, final: false, token).ConfigureAwait(false);
+                    chunk.Release();
+                }
+                finally
+                {
+                    chunk.ReturnShare();
+                }
             }
         }
 

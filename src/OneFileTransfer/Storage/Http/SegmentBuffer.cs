@@ -17,6 +17,9 @@ internal sealed class SegmentBuffer
 
     public long Length { get; private set; }
 
+    /// <summary>The share of the upload budget the content was taken under, if any.</summary>
+    public UploadBudget.Share? Share { get; set; }
+
     public void Append(ReadOnlySpan<byte> data)
     {
         while (!data.IsEmpty)
@@ -62,6 +65,14 @@ internal sealed class SegmentBuffer
 
         _segments.Clear();
         Length = 0;
+        ReturnShare();
+    }
+
+    /// <summary>Gives the share back and leaves the segments, which a failed request may still be reading, to the collector.</summary>
+    public void ReturnShare()
+    {
+        Share?.Dispose();
+        Share = null;
     }
 
     private ReadOnlyMemory<byte> Segment(int index) =>

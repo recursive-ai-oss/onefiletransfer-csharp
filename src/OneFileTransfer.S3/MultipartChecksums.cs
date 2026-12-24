@@ -374,8 +374,10 @@ internal sealed class PartHasher : IDisposable
 }
 
 // Shows a hasher everything a store reads from a part's body.
-internal sealed class HashingStream(Stream inner, PartHasher hasher) : Stream
+internal sealed class HashingStream(Stream inner, PartHasher hasher) : Stream, IDeclaredLength
 {
+    public long? DeclaredLength => DeclaredLengths.Of(inner);
+
     public override bool CanRead => true;
 
     public override bool CanSeek => false;

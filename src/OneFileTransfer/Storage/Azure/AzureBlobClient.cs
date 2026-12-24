@@ -112,7 +112,11 @@ public sealed class AzureBlobClient
         }
 
         _http = new CloudHttp(CloudHttp.Trusting(Settings.TrustedRoots, Settings.HttpHandler), Settings.Retry, Settings.TimeProvider);
+        ArgumentOutOfRangeException.ThrowIfLessThan(Settings.MaxBufferedUploadBytes, 1, nameof(settings));
+        UploadBudget = new UploadBudget(Settings.MaxBufferedUploadBytes, Settings.Retry.AttemptTimeout, Settings.TimeProvider);
     }
+
+    internal UploadBudget UploadBudget { get; }
 
     /// <summary>The settings.</summary>
     public AzureBlobClientSettings Settings { get; }
