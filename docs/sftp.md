@@ -145,6 +145,7 @@ replies may arrive in any order.
 | `MaxDataBytes`: data in one read or write | 256 KiB |
 | `MaxOpenHandles` | 64 |
 | `MaxPendingRequests`: no more are read until one finishes | 64 |
+| `MaxPendingBytes`: the memory those requests hold, data asked to be read included; no more are read while it is full | 4 MiB |
 | `ReorderWindowBytes`: how far ahead of the next byte a write may reach | 8 MiB |
 | `MaxReorderBytes`: all held writes of a channel | 16 MiB |
 | `IdleTimeout` | 5 minutes |

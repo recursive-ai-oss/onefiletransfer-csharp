@@ -24,6 +24,12 @@ public sealed partial record SftpServerSettings
     public int MaxPendingRequests { get; init; } = 64;
 
     /// <summary>
+    /// The memory of requests being worked on or waiting on one channel, counting what reads ask to be sent back; 4 MiB. No
+    /// more are read while it is full, so a channel goes over it by one packet at most.
+    /// </summary>
+    public int MaxPendingBytes { get; init; } = 4 * 1024 * 1024;
+
+    /// <summary>
     /// How far past the next expected byte a write may reach and still be held until the gap before it is filled; 8 MiB.
     /// Storage targets take a file from start to end, so a write further ahead fails the upload.
     /// </summary>
@@ -60,6 +66,7 @@ public sealed partial record SftpServerSettings
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxDataBytes, 16 * 1024 * 1024);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxOpenHandles, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxPendingRequests, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxPendingBytes, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(ReorderWindowBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(MaxReorderBytes);
         if (IdleTimeout != Timeout.InfiniteTimeSpan)
