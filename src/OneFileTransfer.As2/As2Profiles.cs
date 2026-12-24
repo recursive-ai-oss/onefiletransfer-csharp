@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneCrypto;
 using RecursiveAI.OneCrypto.Keys;
+using RecursiveAI.OneFileTransfer.Limits;
 
 namespace RecursiveAI.OneFileTransfer.As2;
 
@@ -369,8 +370,30 @@ public sealed record As2Partner
 /// <summary>Bounds on incoming and outgoing messages. All are on by default; sizes are bytes.</summary>
 public sealed record As2Limits
 {
-    /// <summary>The largest HTTP body of an incoming message; 4 GiB.</summary>
-    public long MaxMessageBytes { get; init; } = 4L * 1024 * 1024 * 1024;
+    /// <summary>
+    /// The largest HTTP body of an incoming message; 512 MiB. A server also needs room for it and its decrypted copy among the
+    /// unverified messages (<see cref="MaxUnverifiedBytesPerAddress"/>), so raise the two together.
+    /// </summary>
+    public long MaxMessageBytes { get; init; } = 512L * 1024 * 1024;
+
+    /// <summary>
+    /// What an AS2 server holds, in temporary files and memory, for all the messages whose signature has not verified yet,
+    /// decrypted and decompressed copies included; 2 GiB. A message that finds no room is answered 503 with Retry-After. One
+    /// that nothing ever vouches for, such as an unsigned one, counts until its request is over.
+    /// </summary>
+    public long MaxUnverifiedBytes { get; init; } = 2L * 1024 * 1024 * 1024;
+
+    /// <summary>
+    /// The most of <see cref="MaxUnverifiedBytes"/> one address may hold (an IPv6 /64 counts as one); 1.5 GiB. Partners behind
+    /// one proxy share it.
+    /// </summary>
+    public long MaxUnverifiedBytesPerAddress { get; init; } = 1536L * 1024 * 1024;
+
+    /// <summary>
+    /// How long an AS2 server waits for one request to arrive whole; 1 hour. It is then dropped, so that a sender who trickles
+    /// does not keep its room. <see cref="Timeout.InfiniteTimeSpan"/> turns this off.
+    /// </summary>
+    public TimeSpan MaxReceiveTime { get; init => field = Durations.Wait(value); } = TimeSpan.FromHours(1);
 
     /// <summary>The largest content any layer may decrypt or decompress to, which is what stops a compression bomb; 4 GiB.</summary>
     public long MaxContentBytes { get; init; } = 4L * 1024 * 1024 * 1024;

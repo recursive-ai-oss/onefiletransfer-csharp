@@ -25,6 +25,7 @@ All limits are on by default and set in one place, shared by the protocol server
 | Failed TLS handshakes recorded per minute, one per address | 20 |
 | Time to log in / idle time | 1 min / 5 min |
 | Memory target capacity | 256 MiB |
+| AS2: incoming message / held unverified, all and per address / time to arrive | 512 MiB / 2 GiB and 1.5 GiB / 1 h ([AS2](as2.md)) |
 
 A desktop client may open a new connection for most of its requests and leave the old ones open; the Windows WebDAV client
 does. So when an HTTP server reaches a connection limit, it closes the connection from the same address that has waited

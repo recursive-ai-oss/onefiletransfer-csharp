@@ -29,6 +29,7 @@ public sealed class As2Handler : IAsyncDisposable
     private readonly SemaphoreSlim _slots;
     private readonly CancellationTokenSource _stopping = new();
     private readonly HttpClient _client;
+    private readonly UnverifiedSpace _unverified;
 
     /// <summary>Creates a handler.</summary>
     /// <param name="settings">The settings; the listening address and TLS are not used.</param>
@@ -42,7 +43,11 @@ public sealed class As2Handler : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(settings.Store);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.ReceiptDeliveryAttempts);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.MaxPendingReceipts);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.Processing.Limits.MaxUnverifiedBytes);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(settings.Processing.Limits.MaxUnverifiedBytesPerAddress);
         _settings = settings;
+        _unverified = new UnverifiedSpace(
+            settings.Processing.Limits.MaxUnverifiedBytes, settings.Processing.Limits.MaxUnverifiedBytesPerAddress);
         foreach (As2Partner partner in settings.Partners)
         {
             if (!_partners.TryAdd(partner.Name, partner))
@@ -136,24 +141,39 @@ public sealed class As2Handler : IAsyncDisposable
             return;
         }
 
+        // The whole request has to arrive within this; what follows its arrival does not count.
+        using var receiving = CancellationTokenSource.CreateLinkedTokenSource(exchange.Aborted);
+        receiving.CancelAfter(_processing.Limits.MaxReceiveTime);
         try
         {
             byte[] prefix = new byte[SniffBytes];
-            int length = await exchange.RequestBody.ReadAtLeastAsync(prefix, prefix.Length, throwOnEndOfStream: false, exchange.Aborted).ConfigureAwait(false);
+            int length = await exchange.RequestBody.ReadAtLeastAsync(prefix, prefix.Length, throwOnEndOfStream: false, receiving.Token).ConfigureAwait(false);
             var body = new PrefixedStream(prefix.AsMemory(0, length), exchange.RequestBody);
             if (IsReceipt(headers, prefix.AsSpan(0, length)))
             {
-                await ReceiptAsync(exchange, connection, partner, headers, body).ConfigureAwait(false);
+                await ReceiptAsync(exchange, connection, partner, headers, body, receiving.Token).ConfigureAwait(false);
             }
             else
             {
-                await MessageAsync(exchange, connection, partner, headers, body).ConfigureAwait(false);
+                await MessageAsync(exchange, connection, partner, headers, body, receiving).ConfigureAwait(false);
             }
         }
         catch (AuthenticationFailedException e) when (e.RetryAfter is not null && !exchange.ResponseStarted)
         {
             // The wait began while this request waited its turn.
             ReplyBackingOff(exchange, e);
+        }
+        catch (NoRoomException) when (!exchange.ResponseStarted)
+        {
+            host.ReportRefusal(connection, userName, "no room for another unverified message", isAuthenticationFailure: false);
+            exchange.ResponseHeaders["Retry-After"] = "60";
+            Reply(exchange, 503);
+        }
+        catch (OperationCanceledException) when (receiving.IsCancellationRequested && !exchange.ResponseStarted)
+        {
+            // Where the server gave the connection up with the read, nothing of this answer is sent.
+            host.ReportRefusal(connection, userName, "the request took too long to arrive", isAuthenticationFailure: false);
+            Reply(exchange, 408);
         }
         catch (NoTurnException) when (!exchange.ResponseStarted)
         {
@@ -288,7 +308,8 @@ public sealed class As2Handler : IAsyncDisposable
     }
 
     private async Task MessageAsync(
-        HttpExchange exchange, TransferConnection connection, As2Partner partner, As2Headers headers, Stream body)
+        HttpExchange exchange, TransferConnection connection, As2Partner partner, As2Headers headers, Stream body,
+        CancellationTokenSource receiving)
     {
         TransferHost host = _settings.Host;
         string userName = partner.UserName ?? partner.Name;
@@ -303,7 +324,14 @@ public sealed class As2Handler : IAsyncDisposable
                 headers,
                 body,
                 _processing,
-                async () => turn = await TurnAsync(connection, userName, cancellationToken).ConfigureAwait(false),
+                async () =>
+                {
+                    // It is all here: what comes next takes this server's time, not the sender's.
+                    receiving.CancelAfter(Timeout.InfiniteTimeSpan);
+                    turn = await TurnAsync(connection, userName, cancellationToken).ConfigureAwait(false);
+                },
+                _unverified.Open(exchange.RemoteEndPoint),
+                receiving,
                 cancellationToken).ConfigureAwait(false);
         }
         catch
@@ -654,7 +682,8 @@ public sealed class As2Handler : IAsyncDisposable
     }
 
     private async Task ReceiptAsync(
-        HttpExchange exchange, TransferConnection connection, As2Partner partner, As2Headers headers, Stream body)
+        HttpExchange exchange, TransferConnection connection, As2Partner partner, As2Headers headers, Stream body,
+        CancellationToken receiving)
     {
         TransferHost host = _settings.Host;
         string userName = partner.UserName ?? partner.Name;
@@ -662,7 +691,7 @@ public sealed class As2Handler : IAsyncDisposable
         var content = new MemoryStream();
         byte[] buffer = new byte[16 * 1024];
         int read;
-        while ((read = await body.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        while ((read = await body.ReadAsync(buffer, receiving).ConfigureAwait(false)) > 0)
         {
             if (content.Length + read > _processing.Limits.MaxReceiptBytes)
             {

@@ -136,9 +136,10 @@ internal sealed class ConcatStream : ReadOnlyStream
 /// Temporary content: in memory up to a threshold, then in an owner-only file that is deleted when closed. Writing past the limit
 /// throws <see cref="LimitExceededException"/>, whichever library call is doing the writing.
 /// </summary>
-internal sealed class SpoolStream(As2Settings settings, long limit) : Stream
+internal sealed class SpoolStream(As2Settings settings, long limit, UnverifiedSpace.Share? share = null) : Stream
 {
     private Stream _inner = new MemoryStream();
+    private long _taken;
 
     public override bool CanRead => true;
 
@@ -186,6 +187,12 @@ internal sealed class SpoolStream(As2Settings settings, long limit) : Stream
             throw new LimitExceededException($"The content is larger than the limit of {limit} bytes.");
         }
 
+        if (share is not null && end > _taken)
+        {
+            share.Take(end - _taken);
+            _taken = end;
+        }
+
         if (_inner is MemoryStream memory && end > settings.SpoolThresholdBytes)
         {
             var options = new FileStreamOptions
@@ -220,6 +227,8 @@ internal sealed class SpoolStream(As2Settings settings, long limit) : Stream
         if (disposing)
         {
             _inner.Dispose();
+            share?.Give(_taken);
+            _taken = 0;
         }
 
         base.Dispose(disposing);
@@ -227,15 +236,18 @@ internal sealed class SpoolStream(As2Settings settings, long limit) : Stream
 }
 
 /// <summary>The temporary content of one message, released together.</summary>
-internal sealed class Spools(As2Settings settings) : IDisposable
+internal sealed class Spools(As2Settings settings, UnverifiedSpace.Share? share = null) : IDisposable
 {
     private readonly List<Stream> _spools = [];
 
     public As2Settings Settings => settings;
 
+    /// <summary>What counts against the room for unverified messages, until it is disposed.</summary>
+    public UnverifiedSpace.Share? Share => share;
+
     public SpoolStream New(long limit = long.MaxValue)
     {
-        var s = new SpoolStream(settings, limit);
+        var s = new SpoolStream(settings, limit, share);
         _spools.Add(s);
         return s;
     }
@@ -264,5 +276,6 @@ internal sealed class Spools(As2Settings settings) : IDisposable
         }
 
         _spools.Clear();
+        share?.Dispose();
     }
 }

@@ -469,6 +469,21 @@ internal sealed partial class ConfigurationReader
         int? pending = Positive(settings, "maxPendingReceipts");
         string? spool = settings.String("spoolDirectory");
         string? state = settings.String("stateDirectory");
+        long? message = settings.Long("maxMessageBytes");
+        long? unverified = settings.Long("maxUnverifiedBytes");
+        long? fromOne = settings.Long("maxUnverifiedBytesPerAddress");
+        TimeSpan? receive = settings.Time("maxReceiveTime", Durations.LongestWait);
+        foreach ((string key, long? value) in new[]
+        {
+            ("maxMessageBytes", message), ("maxUnverifiedBytes", unverified), ("maxUnverifiedBytesPerAddress", fromOne),
+        })
+        {
+            if (value is <= 0)
+            {
+                throw settings.Problem(key, "expected a positive number");
+            }
+        }
+
         settings.Done();
         As2 = new As2Configuration(own, partners, state is { Length: > 0 } ? FullPath(state) : null, s => s with
         {
@@ -478,7 +493,17 @@ internal sealed partial class ConfigurationReader
             ReceiptRetryDelay = retry ?? s.ReceiptRetryDelay,
             ReceiptDeliveryTimeout = timeout ?? s.ReceiptDeliveryTimeout,
             MaxPendingReceipts = pending ?? s.MaxPendingReceipts,
-            Processing = spool is null ? s.Processing : s.Processing with { SpoolDirectory = FullPath(spool) },
+            Processing = s.Processing with
+            {
+                SpoolDirectory = spool is null ? s.Processing.SpoolDirectory : FullPath(spool),
+                Limits = s.Processing.Limits with
+                {
+                    MaxMessageBytes = message ?? s.Processing.Limits.MaxMessageBytes,
+                    MaxUnverifiedBytes = unverified ?? s.Processing.Limits.MaxUnverifiedBytes,
+                    MaxUnverifiedBytesPerAddress = fromOne ?? s.Processing.Limits.MaxUnverifiedBytesPerAddress,
+                    MaxReceiveTime = receive ?? s.Processing.Limits.MaxReceiveTime,
+                },
+            },
         });
     }
 
