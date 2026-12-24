@@ -356,6 +356,71 @@ public class FtpServerTests
         Assert.Equal(["upload /cut"], server.Rig.EventsOf("upload"));
     }
 
+    // Many TLS records, cut by a close or by silence, the last of them only partly sent: every whole one is kept.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALongUploadCutInsideARecordKeepsEveryByteReceivedAndResumes(bool stall)
+    {
+        await using FtpRig server = FtpRig.WithLimits(new TransferLimits { IdleTimeout = TimeSpan.FromSeconds(2) });
+        byte[] content = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Range(0, 40_000).Select(i => $"{i:D9};")));
+        const int Sent = 300_000;
+        using (FtpProbe ftp = await server.LoginAsync())
+        {
+            (TcpClient socket, Stream stream) = await ftp.BeginTransferAsync("STOR long");
+            using (socket)
+            {
+                await stream.WriteAsync(content.AsMemory(0, Sent));
+
+                // Most of another record, which never arrives whole: enough that some of it is still waiting when the last whole
+                // record is read.
+                byte[] partial = new byte[16_000];
+                new byte[] { 0x17, 0x03, 0x03, 0x40, 0x00 }.CopyTo(partial, 0);
+                await socket.GetStream().WriteAsync(partial);
+                if (!stall)
+                {
+                    socket.Client.Shutdown(SocketShutdown.Send);
+                }
+
+                await ftp.ExpectAsync(null, 426);
+            }
+        }
+
+        using FtpProbe again = await server.LoginAsync();
+        Assert.Contains($"213 {Sent}", await again.ExpectAsync("SIZE long", 213), StringComparison.Ordinal);
+        await again.ExpectAsync($"REST {Sent}", 350);
+        await again.UploadAsync("STOR long", Encoding.ASCII.GetString(content, Sent, content.Length - Sent));
+        Assert.Equal(Encoding.ASCII.GetString(content), await server.Rig.ReadAsync("alice/long"));
+        Assert.Equal(["upload /long"], server.Rig.EventsOf("upload"));
+    }
+
+    // The limit falls inside what one write gathers.
+    [Theory]
+    [InlineData(100_000, 226)]
+    [InlineData(100_001, 552)]
+    public async Task AFileSizeLimitHitPartwayRefusesExactlyWhatIsOverIt(int length, int reply)
+    {
+        await using FtpRig server = FtpRig.WithLimits(new TransferLimits { MaxFileBytes = 100_000 });
+        using FtpProbe ftp = await server.LoginAsync();
+        (TcpClient socket, Stream stream) = await ftp.BeginTransferAsync("STOR big");
+        using (socket)
+        {
+            try
+            {
+                await stream.WriteAsync(new byte[length]);
+                await FtpProbe.EndAsync(socket, stream);
+            }
+            catch (Exception e) when (e is IOException or SocketException)
+            {
+                // The server resets the data connection.
+            }
+
+            await ftp.ExpectAsync(null, reply);
+        }
+
+        Assert.Equal(reply == 226, await server.Rig.ExistsAsync("alice/big"));
+    }
+
     [Fact]
     public async Task ARestartPointBeyondWhatIsThereIsRefusedAndTheKeptUploadSurvives()
     {

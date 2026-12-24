@@ -108,6 +108,7 @@ The library's typed errors, with the HTTP status as reply code.
 |---|---|
 | `ConnectTimeout`, `ReplyTimeout`, `DataTimeout` | 30 s, 60 s, 60 s |
 | `MaxListingEntries`, `MaxListingBytes` | 100 000, 32 MiB |
+| Elements, attributes and CDATA sections in one reply (fixed) | 1 500 000 |
 | `MaxFileBytes` | 16 GiB |
 | `MaxDirectoryDepth` | 32 |
 | `MaxConnections` | 4 |

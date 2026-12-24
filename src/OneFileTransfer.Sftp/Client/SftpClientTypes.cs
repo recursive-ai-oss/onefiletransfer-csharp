@@ -1,3 +1,4 @@
+using RecursiveAI.OneFileTransfer.Limits;
 using RecursiveAI.OneFileTransfer.Clients;
 
 namespace RecursiveAI.OneFileTransfer.Sftp;
@@ -54,6 +55,15 @@ public sealed record SftpClientSettings
 
     /// <summary>Told the progress of each file, on the thread doing the transfer.</summary>
     public IProgress<TransferProgress>? Progress { get; init; }
+
+    /// <summary>
+    /// How long the server may send nothing and take nothing while a request waits for it; 60 seconds. A transfer that moves,
+    /// however slowly, is not cut: any byte from the server, and any request it takes, starts the time again. Closing a file
+    /// may take ten times as long, since the server may still be storing it. When the time runs out the client is unusable and
+    /// every call in progress fails with a <see cref="TransferProtocolException"/>. Over SSH it also bounds opening the
+    /// channel. <see cref="Timeout.InfiniteTimeSpan"/> waits without end.
+    /// </summary>
+    public TimeSpan ReplyTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(60);
 
     /// <summary>Leave the streams open when the client is disposed (false).</summary>
     public bool LeaveOpen { get; init; }

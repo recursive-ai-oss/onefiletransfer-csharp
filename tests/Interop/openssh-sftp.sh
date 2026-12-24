@@ -86,7 +86,7 @@ done
 rm -rf "$work/root" "$work/cut.log"
 oft_local || store rm test ""
 printf '#!/bin/sh\nexec "%s" "%s" --local "%s" --log "%s"\n' "$dotnet" "$host" "$work/root" "$work/cut.log" > "$work/server.sh"
-(cd "$work/local" && printf 'put big.bin /cut.bin\n' | timeout -s KILL 2 sftp -l 2000 -F /dev/null -b - -D "$work/server.sh" > /dev/null 2>&1) || true
+(cd "$work/local" && printf 'put big.bin /cut.bin\n' | timeout --foreground -s KILL 2 sftp -l 2000 -F /dev/null -b - -D "$work/server.sh" > /dev/null 2>&1) || true
 sleep 2
 ! there cut.bin || fail "a cut upload was published"
 ! grep -q '^onUpload' "$work/cut.log" || fail "onUpload fired for a cut upload"

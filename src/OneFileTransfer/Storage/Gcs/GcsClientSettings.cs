@@ -22,6 +22,13 @@ public sealed record GcsClientSettings
     public bool AllowInsecureHttp { get; init; }
 
     /// <summary>
+    /// The most memory that uploads through this client buffer together, over all users; 1 GiB. Each part being filled or sent
+    /// counts in full. When there is no room, an upload waits for it, for up to <see cref="CloudRetrySettings.AttemptTimeout"/>,
+    /// and then fails as busy. One user's uploads get at most half. This client holds a second copy of what it sends in a single request.
+    /// </summary>
+    public long MaxBufferedUploadBytes { get; init; } = 1024 * 1024 * 1024;
+
+    /// <summary>
     /// The size of each chunk of a resumable upload, and the largest object sent in one request; 8 MiB, a multiple of 256 KiB
     /// up to 1 GiB. An upload holds about two chunks in memory.
     /// </summary>

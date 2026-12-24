@@ -41,15 +41,23 @@ if [ -z "${MENDELSON_INSIDE:-}" ]; then
     account_home=$(getent passwd "$(id -u)" | cut -d: -f6)
     dotnet=$(command -v dotnet)
     dotnet_root=$(dirname "$(readlink -f "$dotnet")")
+    # Whatever of this run lies below the home directory is mounted again, read-only, over the directory that replaces it.
+    # ffmpeg may be somewhere the fixed PATH inside does not reach, so it goes in by its full name.
+    ffmpeg=$(realpath "$(command -v ffmpeg)")
+    keep=(--ro-bind "$ffmpeg" "$ffmpeg")
+    for dir in "$(realpath "$MENDELSON_HOME")" "$(realpath "$JAVA_HOME")" "$(realpath "$XDOTOOL_ROOT")" \
+        "$(dirname "$(realpath "$MENDELSON_PEER_DLL")")"; do
+        keep+=(--ro-bind "$dir" "$dir")
+    done
     oft_bridge_out "$WORK"
     status=0
     env -i ${OFT_TARGET:+OFT_TARGET="$OFT_TARGET" OFT_TARGET_ENDPOINT="${OFT_TARGET_ENDPOINT:-}" OFT_TARGET_BUCKET="${OFT_TARGET_BUCKET:-}"} PATH=/usr/bin:/bin HOME="$account_home" LANG=C.UTF-8 XDG_RUNTIME_DIR="$WORK/xdg" DISPLAY=:99 \
-        MENDELSON_INSIDE=1 PART="$PART" MENDELSON_HOME="$(realpath "$MENDELSON_HOME")" JAVA_HOME="$(realpath "$JAVA_HOME")" \
+        MENDELSON_INSIDE=1 PART="$PART" FFMPEG="$ffmpeg" MENDELSON_HOME="$(realpath "$MENDELSON_HOME")" JAVA_HOME="$(realpath "$JAVA_HOME")" \
         XDOTOOL_ROOT="$(realpath "$XDOTOOL_ROOT")" MENDELSON_PEER_DLL="$(realpath "$MENDELSON_PEER_DLL")" WORK="$WORK" \
         DOTNET_ROOT="$dotnet_root" DOTNET_CLI_TELEMETRY_OPTOUT=1 \
         bwrap --die-with-parent --unshare-net --unshare-pid --dev-bind / / --proc /proc --tmpfs /tmp \
         --bind "$WORK/home" "$account_home" --ro-bind "$dotnet_root" "$dotnet_root" \
-        --ro-bind "$(realpath "$here/../../..")" "$(realpath "$here/../../..")" --bind "$WORK" "$WORK" \
+        --ro-bind "$(realpath "$here/../../..")" "$(realpath "$here/../../..")" "${keep[@]}" --bind "$WORK" "$WORK" \
         --ro-bind "$WORK/hosts" /etc/hosts "$here/mendelson.sh" || status=$?
     [ -z "${oft_bridge_pid:-}" ] || kill "$oft_bridge_pid" 2>/dev/null
     exit $status
@@ -67,7 +75,7 @@ xdo() { LD_LIBRARY_PATH="$XDOTOOL_ROOT/usr/lib/x86_64-linux-gnu" "$XDOTOOL_ROOT/
 click() { xdo mousemove "$1" "$2" click 1; sleep "${3:-3}"; }
 # field <x> <y> <text>: replaces what a text field holds.
 field() { click "$1" "$2"; xdo key ctrl+a; sleep 1; xdo type --delay 50 "$3"; sleep 3; }
-shot() { ffmpeg -nostdin -loglevel error -y -f x11grab -video_size 1600x1000 -i "$DISPLAY" -frames:v 1 "$WORK/$1.png"; }
+shot() { "$FFMPEG" -nostdin -loglevel error -y -f x11grab -video_size 1600x1000 -i "$DISPLAY" -frames:v 1 "$WORK/$1.png"; }
 waitfor() { # <seconds> <command...>
     local end=$((SECONDS + $1))
     shift
@@ -132,7 +140,7 @@ sleep 10
 # The partner window. Its two entries are the local station "mycompany" and the partner "mendelsontest"; the names stay,
 # as they name mendelson's directories, and the AS2 identities become "mendelson" and "ofx".
 # The partner window shows a green plus where the main window is grey; on a busy machine either takes a while to come and go.
-partner_window() { [ "$(ffmpeg -nostdin -loglevel error -f x11grab -video_size 1600x1000 -i "$DISPLAY" -frames:v 1 -vf crop=1:1:329:160 \
+partner_window() { [ "$("$FFMPEG" -nostdin -loglevel error -f x11grab -video_size 1600x1000 -i "$DISPLAY" -frames:v 1 -vf crop=1:1:329:160 \
     -f rawvideo -pix_fmt rgb24 - | od -An -tx1 | tr -d ' ')" = 006837 ]; }
 no_partner_window() { ! partner_window; }
 # A click made while the window is not ready yet is lost, so it is made again.

@@ -107,6 +107,9 @@ internal sealed class DataConnection : IAsyncDisposable
 
     public System.Security.Cryptography.X509Certificates.X509Certificate? RemoteCertificate => _tls?.RemoteCertificate;
 
+    // Whether more has arrived than has been taken from the connection, so that another read is unlikely to wait.
+    public bool HasWaitingData => _socket.Available > 0;
+
     public async ValueTask<int> ReadAsync(Memory<byte> buffer)
     {
         CancellationToken token = Arm();

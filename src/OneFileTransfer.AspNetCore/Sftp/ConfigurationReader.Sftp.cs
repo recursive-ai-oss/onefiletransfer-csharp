@@ -51,6 +51,7 @@ internal sealed partial class ConfigurationReader
         int? maxDataBytes = Number("maxDataBytes", 32 * 1024, 16 * 1024 * 1024);
         int? maxOpenHandles = Number("maxOpenHandles", 1, int.MaxValue);
         int? maxPendingRequests = Number("maxPendingRequests", 1, int.MaxValue);
+        int? maxPendingBytes = Number("maxPendingBytes", 1, int.MaxValue);
         int? reorderWindowBytes = Number("reorderWindowBytes", 0, int.MaxValue);
         int? maxReorderBytes = Number("maxReorderBytes", 0, int.MaxValue);
         bool? resume = settings.Bool("resumeInterruptedUploads");
@@ -84,6 +85,7 @@ internal sealed partial class ConfigurationReader
             MaxDataBytes = maxDataBytes ?? s.MaxDataBytes,
             MaxOpenHandles = maxOpenHandles ?? s.MaxOpenHandles,
             MaxPendingRequests = maxPendingRequests ?? s.MaxPendingRequests,
+            MaxPendingBytes = maxPendingBytes ?? s.MaxPendingBytes,
             ReorderWindowBytes = reorderWindowBytes ?? s.ReorderWindowBytes,
             MaxReorderBytes = maxReorderBytes ?? s.MaxReorderBytes,
             ResumeInterruptedUploads = resume ?? s.ResumeInterruptedUploads,

@@ -23,6 +23,9 @@ internal sealed partial class ServerChannel
         Handle? first = null;
         Handle? second = null;
         bool handleRequest = false;
+
+        // The whole array is held, which the pool may have made larger than the packet.
+        long cost = buffer.Length;
         try
         {
             var peek = new PacketReader(buffer.AsMemory(5, length - 5));
@@ -30,6 +33,11 @@ internal sealed partial class ServerChannel
             {
                 handleRequest = true;
                 first = Find(peek.Bytes());
+                if (type == PacketType.Read)
+                {
+                    peek.UInt64();
+                    cost += Math.Min(peek.UInt32(), (uint)_settings.MaxDataBytes);
+                }
             }
             else if (type == PacketType.Extended)
             {
@@ -71,7 +79,8 @@ internal sealed partial class ServerChannel
         }
 
         Interlocked.Increment(ref _pending);
-        Task run = RunRequestAsync(before, type, id, reader, buffer);
+        Hold(cost);
+        Task run = RunRequestAsync(before, type, id, reader, buffer, cost);
         if (!handleRequest)
         {
             return run;
@@ -91,7 +100,7 @@ internal sealed partial class ServerChannel
     }
 
     // Never fails: whatever happens to one request is its status reply, not the end of the channel.
-    private async Task RunRequestAsync(Task before, PacketType type, uint id, PacketReader reader, byte[] buffer)
+    private async Task RunRequestAsync(Task before, PacketType type, uint id, PacketReader reader, byte[] buffer, long cost)
     {
         await before.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
@@ -133,6 +142,7 @@ internal sealed partial class ServerChannel
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+            Hold(-cost);
             Volatile.Write(ref _activity, System.Diagnostics.Stopwatch.GetTimestamp());
             Interlocked.Decrement(ref _pending);
             _slots.Release();

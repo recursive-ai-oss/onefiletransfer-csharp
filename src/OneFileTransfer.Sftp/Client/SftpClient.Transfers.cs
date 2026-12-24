@@ -360,7 +360,7 @@ public sealed partial class SftpClient
             throw new TransferProtocolException("The source changed while it was being sent.");
         }
 
-        (await RequestAsync(id => Request(PacketType.Close, id).Bytes(handle), cancellationToken).ConfigureAwait(false)).EnsureOk();
+        (await CloseRequestAsync(handle, cancellationToken).ConfigureAwait(false)).EnsureOk();
         var result = new TransferResult(remotePath, position - offset, offset);
         return offset > 0 && position == offset
             ? await TransferSink.StartCheck.UnsentAsync(

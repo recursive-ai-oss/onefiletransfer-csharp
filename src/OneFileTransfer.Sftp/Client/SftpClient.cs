@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Diagnostics;
 
 namespace RecursiveAI.OneFileTransfer.Sftp;
 
@@ -31,9 +32,13 @@ public sealed partial class SftpClient : IAsyncDisposable
     private int _blockBytes;
     private int _disposed;
 
+    // When the server was last heard from or took a request, as a Stopwatch timestamp; and how many closes wait for it.
+    private long _progress = Stopwatch.GetTimestamp();
+    private int _closing;
+
     private SftpClient(Stream input, Stream output, SftpClientSettings settings)
     {
-        _input = input;
+        _input = new HeardStream(input, this);
         _output = output;
         _settings = settings;
         _blockBytes = Math.Min(settings.BlockBytes, 32 * 1024);
@@ -102,7 +107,7 @@ public sealed partial class SftpClient : IAsyncDisposable
             try
             {
                 await _output.DisposeAsync().ConfigureAwait(false);
-                await _input.DisposeAsync().ConfigureAwait(false);
+                await ((HeardStream)_input).Inner.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
             {
@@ -121,10 +126,24 @@ public sealed partial class SftpClient : IAsyncDisposable
         // Version 3 is offered and nothing higher: every server speaks it, and it is what most speak.
         var init = new PacketWriter(PacketType.Init);
         init.UInt32(3);
-        await _output.WriteAsync(init.Finish(), cancellationToken).ConfigureAwait(false);
-        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        byte[]? buffer;
+        int length;
+        using (var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            silence.CancelAfter(_settings.ReplyTimeout);
+            try
+            {
+                await _output.WriteAsync(init.Finish(), silence.Token).AsTask().WaitAsync(silence.Token).ConfigureAwait(false);
+                await _output.FlushAsync(silence.Token).WaitAsync(silence.Token).ConfigureAwait(false);
+                (buffer, length) = await PacketStream.ReadAsync(_input, new byte[4], _settings.MaxReplyBytes, silence.Token)
+                    .AsTask().WaitAsync(silence.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw Silent();
+            }
+        }
 
-        (byte[]? buffer, int length) = await PacketStream.ReadAsync(_input, new byte[4], _settings.MaxReplyBytes, cancellationToken).ConfigureAwait(false);
         if (buffer is null)
         {
             throw new TransferProtocolException("The server closed the connection without answering.");
@@ -150,6 +169,11 @@ public sealed partial class SftpClient : IAsyncDisposable
         }
 
         _receiving = ReceiveAsync();
+        if (_settings.ReplyTimeout != Timeout.InfiniteTimeSpan)
+        {
+            _ = WatchAsync();
+        }
+
         if (_extensions.GetValueOrDefault(Extensions.Limits) == "1")
         {
             Reply reply = await RequestAsync(id => Extended(id, Extensions.Limits), cancellationToken).ConfigureAwait(false);
@@ -165,6 +189,45 @@ public sealed partial class SftpClient : IAsyncDisposable
 
         // A data reply must fit in what is accepted.
         _blockBytes = Math.Min(_blockBytes, _settings.MaxReplyBytes - 1024);
+    }
+
+    private static TransferProtocolException Silent() => new("The server did not answer in time.");
+
+    private void Progressed() => Volatile.Write(ref _progress, Stopwatch.GetTimestamp());
+
+    // Ends the client when requests wait and nothing has moved for too long.
+    private async Task WatchAsync()
+    {
+        CancellationToken ended = _lifetime.Token;
+        TimeSpan step = TimeSpan.FromMilliseconds(Math.Clamp(_settings.ReplyTimeout.TotalMilliseconds / 4, 10, 5_000));
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(step, ended).ConfigureAwait(false);
+                TimeSpan allowed;
+                lock (_lock)
+                {
+                    if (_pending.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    allowed = _settings.ReplyTimeout * (Volatile.Read(ref _closing) > 0 ? 10 : 1);
+                }
+
+                if (Stopwatch.GetElapsedTime(Volatile.Read(ref _progress)) > allowed)
+                {
+                    // Also ends the read, and the wait for a write the server does not take.
+                    Fail(Silent());
+                    await _lifetime.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private async Task ReceiveAsync()
@@ -246,20 +309,36 @@ public sealed partial class SftpClient : IAsyncDisposable
                 }
 
                 id = _nextId++;
+
+                // Time spent with nothing to wait for does not count.
+                if (_pending.Count == 0)
+                {
+                    Progressed();
+                }
+
                 _pending.Add(id, source);
             }
 
             PacketWriter packet = request(id);
             try
             {
-                await _output.WriteAsync(packet.Finish(), _lifetime.Token).ConfigureAwait(false);
-                await _output.FlushAsync(_lifetime.Token).ConfigureAwait(false);
+                // Waited for apart, since not every stream ends a write when asked to.
+                await _output.WriteAsync(packet.Finish(), _lifetime.Token).AsTask().WaitAsync(_lifetime.Token).ConfigureAwait(false);
+                await _output.FlushAsync(_lifetime.Token).WaitAsync(_lifetime.Token).ConfigureAwait(false);
+                Progressed();
             }
             catch (Exception e)
             {
-                var lost = new TransferProtocolException("The connection was lost.", e);
-                Fail(lost);
-                throw lost;
+                Fail(new TransferProtocolException("The connection was lost.", e));
+
+                // The first reason: the server's silence, if that is what ended the write.
+                Exception reason;
+                lock (_lock)
+                {
+                    reason = _broken!;
+                }
+
+                throw new TransferProtocolException(reason.Message, e);
             }
 
             return source.Task;
@@ -267,6 +346,20 @@ public sealed partial class SftpClient : IAsyncDisposable
         finally
         {
             _writing.Release();
+        }
+    }
+
+    // For CLOSE, which may take long: the server may still be storing the file.
+    private async ValueTask<Reply> CloseRequestAsync(ReadOnlyMemory<byte> handle, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _closing);
+        try
+        {
+            return await RequestAsync(id => Request(PacketType.Close, id).Bytes(handle.Span), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _closing);
         }
     }
 
@@ -282,6 +375,45 @@ public sealed partial class SftpClient : IAsyncDisposable
     private PacketWriter Reused(PacketType type, uint id) => _block.Reset(type).UInt32(id);
 
     private static PacketWriter Extended(uint id, string name) => Request(PacketType.Extended, id).String(name);
+
+    // What the server sends, noting that it did.
+    private sealed class HeardStream(Stream inner, SftpClient client) : Stream
+    {
+        public Stream Inner => inner;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            client.Progressed();
+            return read;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void Flush()
+        {
+        }
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     private readonly record struct Reply(PacketType Type, ReadOnlyMemory<byte> Body, byte[] Rented)
     {

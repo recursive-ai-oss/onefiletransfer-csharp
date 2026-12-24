@@ -67,6 +67,10 @@ internal sealed partial class ServerChannel : IDisposable
     private readonly CancellationTokenSource _stopReading;
     private int _version;
     private int _pending;
+
+    // What the pending requests hold, and who to tell when some of it is free; both under _lock.
+    private long _pendingBytes;
+    private TaskCompletionSource? _room;
     private long _activity = Stopwatch.GetTimestamp();
 
     // When an upload was last closed, as a Stopwatch timestamp; 0 before the first.
@@ -110,6 +114,7 @@ internal sealed partial class ServerChannel : IDisposable
             {
                 await _slots.WaitAsync(_stopReading.Token).ConfigureAwait(false);
                 holdingSlot = true;
+                await RoomAsync(_stopReading.Token).ConfigureAwait(false);
                 (byte[]? buffer, int length) = await PacketStream.ReadAsync(input, header, _settings.MaxPacketBytes, _stopReading.Token).ConfigureAwait(false);
                 if (buffer is null)
                 {
@@ -164,6 +169,39 @@ internal sealed partial class ServerChannel : IDisposable
         if (_idle)
         {
             throw new TransferProtocolException("The channel was idle too long.");
+        }
+    }
+
+    // Waits until the pending requests hold less than they may.
+    private async ValueTask RoomAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task freed;
+            lock (_lock)
+            {
+                if (_pendingBytes < _settings.MaxPendingBytes)
+                {
+                    return;
+                }
+
+                freed = (_room ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+
+            await freed.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void Hold(long bytes)
+    {
+        lock (_lock)
+        {
+            _pendingBytes += bytes;
+            if (bytes < 0)
+            {
+                _room?.TrySetResult();
+                _room = null;
+            }
         }
     }
 

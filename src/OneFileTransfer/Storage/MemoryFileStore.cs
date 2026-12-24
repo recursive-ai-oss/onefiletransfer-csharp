@@ -4,7 +4,9 @@ namespace RecursiveAI.OneFileTransfer.Stores;
 
 /// <summary>
 /// A store held in memory: the reference implementation of the storage contract, and a test double. Content is kept in chunks
-/// and lost when the object goes. Files, unfinished uploads and parts together are bounded by the capacity.
+/// and lost when the object goes. Files, unfinished uploads and parts together are bounded by the capacity, against which
+/// each entry (a file, a directory kept while empty, a suspended or multipart upload) also counts 300 bytes and two for every
+/// character of its name, and each part 300 bytes, so that empty files are not free.
 /// </summary>
 public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMultipartFileStore
 {
@@ -15,6 +17,9 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     public const long DefaultCapacityBytes = 256L * 1024 * 1024;
 
     private const int ChunkBytes = 64 * 1024;
+
+    // About what an entry costs besides its content and name.
+    private const int EntryBytes = 300;
 
     private readonly Lock _lock = new();
     private readonly SortedSet<string> _keys = new(KeyOrder);
@@ -27,6 +32,9 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     private readonly long _capacity;
     private readonly TimeProvider _time;
     private long _used;
+
+    // What the entries themselves count against the capacity.
+    private long _entries;
 
     /// <summary>Creates an empty store.</summary>
     /// <param name="capacityBytes">The most content it holds; writing more throws <see cref="QuotaExceededException"/>.</param>
@@ -88,7 +96,12 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     {
         lock (_lock)
         {
-            _lost[KeyOf(path)] = _time.GetUtcNow();
+            // Without a file there is nothing a lost upload could be taken for: a later one is written after it.
+            string key = KeyOf(path);
+            if (_objects.ContainsKey(key))
+            {
+                _lost[key] = _time.GetUtcNow();
+            }
         }
 
         return default;
@@ -108,8 +121,10 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     {
         lock (_lock)
         {
-            if (_suspended.Remove((KeyOf(path), owner), out Upload? upload))
+            string key = KeyOf(path);
+            if (_suspended.Remove((key, owner), out Upload? upload))
             {
+                _entries -= Cost(key);
                 upload.State = UploadState.Writing;
                 return new(upload);
             }
@@ -139,7 +154,9 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
         string id = RandomNumberGenerator.GetHexString(32, lowercase: true);
         lock (_lock)
         {
-            _multipart.Add(id, new Multipart(KeyOf(path), options));
+            string key = KeyOf(path);
+            Charge(Cost(key));
+            _multipart.Add(id, new Multipart(key, options));
         }
 
         return id;
@@ -172,6 +189,10 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
                 if (upload.Parts.TryGetValue(partNumber, out Blob? old))
                 {
                     _used -= old.Length;
+                }
+                else
+                {
+                    Charge(EntryBytes);
                 }
 
                 upload.Parts[partNumber] = blob;
@@ -362,6 +383,8 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
             if (_objects.Remove(key, out Blob? blob))
             {
                 _keys.Remove(key);
+                _lost.Remove(key);
+                _entries -= Cost(key);
                 _used -= blob.Length;
             }
         }
@@ -382,11 +405,13 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
 
             // Chunks are immutable and shared, but each copy counts towards the capacity.
             long replaced = _objects.TryGetValue(destinationKey, out Blob? old) ? old.Length : 0;
-            if (source.Length - replaced > _capacity - _used)
+            long entry = old is null ? Cost(destinationKey) : 0;
+            if (source.Length - replaced + entry > _capacity - _used - _entries)
             {
                 throw new QuotaExceededException("The memory store is full.");
             }
 
+            _entries += entry;
             _used += source.Length - replaced;
             _objects[destinationKey] = source with { LastModified = _time.GetUtcNow() };
             _keys.Add(destinationKey);
@@ -413,9 +438,11 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     {
         if (_multipart.Remove(uploadId, out Multipart? upload))
         {
+            _entries -= Cost(upload.Key);
             foreach (Blob part in upload.Parts.Values)
             {
                 _used -= part.Length;
+                _entries -= EntryBytes;
             }
         }
     }
@@ -423,12 +450,25 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
     // Callers hold the lock.
     private void Grow(long bytes)
     {
-        if (bytes > 0 && bytes > _capacity - _used)
+        if (bytes > 0 && bytes > _capacity - _used - _entries)
         {
             throw new QuotaExceededException("The memory store is full.");
         }
 
         _used += bytes;
+    }
+
+    private static long Cost(string key) => EntryBytes + (2L * key.Length);
+
+    // Callers hold the lock.
+    private void Charge(long bytes)
+    {
+        if (bytes > _capacity - _used - _entries)
+        {
+            throw new QuotaExceededException("The memory store is full.");
+        }
+
+        _entries += bytes;
     }
 
     // The new content's bytes are already counted; only what it replaces is released. Callers hold the lock.
@@ -437,6 +477,10 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
         if (_objects.TryGetValue(key, out Blob? old))
         {
             _used -= old.Length;
+        }
+        else
+        {
+            Charge(Cost(key));
         }
 
         _objects[key] = blob;
@@ -448,6 +492,7 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
         if (_suspended.Remove(suspended, out Upload? upload))
         {
             _used -= upload.Length;
+            _entries -= Cost(suspended.Key);
             upload.State = UploadState.Done;
         }
     }
@@ -574,6 +619,7 @@ public sealed class MemoryFileStore : ObjectFileStore, IResumableFileStore, IMul
             {
                 Require(UploadState.Writing);
                 store.Discard((key, owner));
+                store.Charge(Cost(key));
                 State = UploadState.Suspended;
                 store._suspended[(key, owner)] = this;
             }

@@ -24,7 +24,8 @@ All limits are on by default and set in one place, shared by the protocol server
 | HTTP response, slowest rate / grace period | 240 bytes per second / 30 s |
 | Failed TLS handshakes recorded per minute, one per address | 20 |
 | Time to log in / idle time | 1 min / 5 min |
-| Memory target capacity | 256 MiB |
+| Memory target capacity, each entry counting 300 bytes and its name besides its content | 256 MiB |
+| Upload buffers of one cloud storage client, all users together (`MaxBufferedUploadBytes` of its settings) | 1 GiB |
 
 A desktop client may open a new connection for most of its requests and leave the old ones open; the Windows WebDAV client
 does. So when an HTTP server reaches a connection limit, it closes the connection from the same address that has waited
@@ -42,6 +43,10 @@ After the free failures, each further one doubles the wait. While waiting, attem
 Only so many logins from one address are in progress at once (fewer once it has failures, as above). One more, with no back-off in force, **waits for a place** and is not a failure: an office behind one address, or a tool that sends many requests at once, is slowed by a slow user store and not turned away. Waiters are let in as places come free, in the order they came; a failure that starts a back-off refuses them like anyone else. The wait lasts up to the time to log in, less what the connection has already used of it and a little for the answer, and ends when the server sees the client close the connection (over ASP.NET Core, when the request is aborted) or stops. A login answered from the HTTP servers' credential cache waits the same way. Waiting is bounded by the connection limits: no more wait from one address than `MaxConnectionsPerAddress`, nor altogether than `MaxConnections`.
 
 When no place comes free, or there is no room to wait, the client is told that the server is busy: S3 `503 SlowDown`, the other HTTP logins 503 with `Retry-After` (AS2 as well), FTP `421`. SSH has no such answer, so over SFTP the login is refused. The audit record is a denied login with a detail beginning `server busy`, nothing counts towards back-off, and code of your own gets a `LimitExceededException` whose `ErrorCode` is `ServerBusy`.
+
+## Upload buffers
+
+Uploads to S3, Azure Blob and Google Cloud Storage are sent in parts held in memory. All uploads through one client share one budget, `MaxBufferedUploadBytes` on the client's settings; a part being filled or sent counts at its full size, so with 8 MiB parts 128 are held at once. When there is no room, an upload waits its turn for up to the retry settings' `AttemptTimeout` (5 minutes) and then fails as busy. An upload that waits holds nothing that only its own progress could free; one that is open and between writes keeps the room of the part it is filling, and one user's uploads get at most half of the budget. A part of a multipart upload takes room for its declared length, or for `MaxPartBytes` when it declares none, before it is read. The Google client holds a second copy of what it sends in a single request.
 
 ## Sessions and pending uploads
 

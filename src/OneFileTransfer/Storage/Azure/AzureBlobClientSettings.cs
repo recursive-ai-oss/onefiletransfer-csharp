@@ -37,6 +37,13 @@ public sealed record AzureBlobClientSettings
     public bool AllowInsecureHttp { get; init; }
 
     /// <summary>
+    /// The most memory that uploads through this client buffer together, over all users; 1 GiB. Each part being filled or sent
+    /// counts in full. When there is no room, an upload waits for it, for up to <see cref="CloudRetrySettings.AttemptTimeout"/>,
+    /// and then fails as busy. One user's uploads get at most half.
+    /// </summary>
+    public long MaxBufferedUploadBytes { get; init; } = 1024 * 1024 * 1024;
+
+    /// <summary>
     /// The size of each block of a large blob, and the largest blob sent in one request; 8 MiB, from 64 KiB to 1 GiB. A larger
     /// value is used when the expected length needs it to fit in 50 000 blocks. An upload holds about
     /// <see cref="UploadConcurrency"/> + 1 blocks in memory.

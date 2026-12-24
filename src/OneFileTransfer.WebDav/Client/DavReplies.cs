@@ -21,7 +21,9 @@ internal sealed record DavResource(
 internal static class DavReplies
 {
     private const int MaxDepth = 32;
-    private const int MaxNodes = 4_000_000;
+    // Elements, attributes and CDATA sections, which is what the tree is made of. A listing of 100 000 entries with two
+    // propstats each needs about 1.3 million.
+    private const int MaxNodes = 1_500_000;
 
     public static readonly XNamespace D = "DAV:";
 
@@ -30,7 +32,15 @@ internal static class DavReplies
     /// <summary>Parses a document with no DTD, no external reference and bounded nesting.</summary>
     public static XElement Parse(MemoryStream document)
     {
-        var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+
+            // Neither is read, and each would be kept in the tree.
+            IgnoreComments = true,
+            IgnoreProcessingInstructions = true,
+        };
         try
         {
             // Checked before a tree is built, which is what the depth limit is there to prevent.
@@ -40,7 +50,11 @@ internal static class DavReplies
                 int nodes = 0;
                 while (check.Read())
                 {
-                    nodes += 1 + check.AttributeCount;
+                    if (check.NodeType is XmlNodeType.Element or XmlNodeType.CDATA)
+                    {
+                        nodes += 1 + check.AttributeCount;
+                    }
+
                     if (check.Depth > MaxDepth || nodes > MaxNodes)
                     {
                         throw new LimitExceededException("The server's reply is nested too deeply or holds too much.");

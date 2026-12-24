@@ -59,9 +59,18 @@ public sealed record S3ClientSettings
     public bool ConditionalWrites { get; init; } = true;
 
     /// <summary>
+    /// The most memory that uploads through this client buffer together, over all users; 1 GiB. Each part being filled or sent
+    /// counts in full. When there is no room, an upload waits for it, for up to <see cref="CloudRetrySettings.AttemptTimeout"/>,
+    /// and then fails as busy. One user's uploads get at most half.
+    /// </summary>
+    public long MaxBufferedUploadBytes { get; init; } = 1024 * 1024 * 1024;
+
+    /// <summary>
     /// The size of each part of a multipart upload, and the largest object sent in one request; 8 MiB, from 5 MiB to 1 GiB. A
-    /// larger value is used when the expected length needs it to fit in 10 000 parts. An upload holds about
-    /// <see cref="UploadConcurrency"/> + 1 parts in memory.
+    /// larger value is used when the expected length needs it to fit in 10 000 parts: up to 64 MiB from the start, and beyond
+    /// that growing as data arrives, doubling every 64 parts, up to 512 MiB. Parts of one upload are then unequal, which only
+    /// happens to files over 625 GiB; for a service that requires equal parts, set this to the largest file divided by 10 000.
+    /// An upload holds about <see cref="UploadConcurrency"/> + 1 parts in memory.
     /// </summary>
     public int PartSize { get; init; } = 8 * 1024 * 1024;
 

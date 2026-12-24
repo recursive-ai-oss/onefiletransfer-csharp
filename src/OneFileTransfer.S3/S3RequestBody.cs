@@ -13,7 +13,7 @@ namespace RecursiveAI.OneFileTransfer.S3;
 // The one rule that matters: the read that would return the last byte of the object first checks everything - chunk signatures,
 // trailers, hashes and checksums - and throws instead of returning it. Whoever receives the whole object has received a
 // verified one, so nothing that fails a check can be committed.
-internal sealed class S3RequestBody : Stream
+internal sealed class S3RequestBody : Stream, IDeclaredLength
 {
     private const string StreamingPrefix = "STREAMING-";
     private const int BufferSize = 64 * 1024;
@@ -124,6 +124,8 @@ internal sealed class S3RequestBody : Stream
 
     // The object's length, without any chunk framing.
     public override long Length { get; }
+
+    long? IDeclaredLength.DeclaredLength => Length;
 
     // Why reading failed, to be preferred over whatever a storage target made of the exception.
     public FileTransferException? Failure { get; private set; }
