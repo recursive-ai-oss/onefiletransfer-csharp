@@ -5,7 +5,8 @@ namespace RecursiveAI.OneFileTransfer.Stores;
 /// <summary>
 /// The memory all uploads through one client may buffer. An upload takes the share of a part before it puts the first byte in
 /// it, and gives it back when the part has been sent or the upload ends. So whoever waits holds nothing that only its own next
-/// write could free: parts on their way are sent whether or not their writer goes on. One user's uploads get at most half, so
+/// write could free: parts on their way are sent whether or not their writer goes on. An upload between writes keeps the share
+/// of the part it is filling until it goes on or ends. One user's uploads get at most half, so
 /// that a user whose uploads stand still does not stop everyone else. A wait that still lasts too long ends as busy.
 /// </summary>
 internal sealed class UploadBudget(long capacity, TimeSpan patience, TimeProvider time)

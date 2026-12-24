@@ -6,7 +6,7 @@ namespace OneFileTransfer.Tests;
 public class MemoryStoreEntryTests
 {
     [Fact]
-    public async Task Empty_files_count_against_the_capacity_and_deleting_them_frees_it()
+    public async Task EmptyFilesCountAgainstTheCapacityAndDeletingThemFreesIt()
     {
         var store = new MemoryFileStore(64 * 1024);
 
@@ -33,7 +33,7 @@ public class MemoryStoreEntryTests
         Assert.Equal(0, store.UsedBytes);
         for (int i = 0; i < 64 * 1024 / 708; i++)
         {
-            await store.DeleteAsync(VirtualPath.Parse($"{new string('n', 200)}{i:D4}"));
+            await store.DeleteFileAsync(VirtualPath.Parse($"{new string('n', 200)}{i:D4}"));
         }
 
         Assert.Equal(64 * 1024 / 708, await FillAsync());

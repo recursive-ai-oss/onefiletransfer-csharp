@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 
@@ -13,7 +14,7 @@ public class CloudXmlDepthTests
 
     // Runs in a process of its own: what it guards against is a stack overflow, which would end the whole test run.
     [Fact]
-    public async Task A_deeply_nested_listing_is_refused_and_the_process_lives()
+    public async Task ADeeplyNestedListingIsRefusedAndTheProcessLives()
     {
         if (Environment.GetEnvironmentVariable(Child) is null)
         {
@@ -23,8 +24,8 @@ public class CloudXmlDepthTests
                 start.ArgumentList.Add(typeof(CloudXmlDepthTests).Assembly.Location);
             }
 
-            start.ArgumentList.Add("--filter-method");
-            start.ArgumentList.Add($"{typeof(CloudXmlDepthTests).FullName}.{nameof(A_deeply_nested_listing_is_refused_and_the_process_lives)}");
+            start.ArgumentList.Add("-method");
+            start.ArgumentList.Add($"{typeof(CloudXmlDepthTests).FullName}.{nameof(ADeeplyNestedListingIsRefusedAndTheProcessLives)}");
             start.Environment[Child] = "1";
             using Process process = Process.Start(start)!;
             Task<string> output = process.StandardOutput.ReadToEndAsync();

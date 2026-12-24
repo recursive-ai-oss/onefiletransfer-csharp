@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 
@@ -11,7 +12,7 @@ public class UploadBudgetTests
     private static UploadBudget Budget(long capacity, TimeSpan? patience = null) => new(capacity, patience ?? TimeSpan.FromMinutes(1), TimeProvider.System);
 
     [Fact]
-    public async Task One_user_gets_at_most_half_and_others_are_not_held_up_by_it()
+    public async Task OneUserGetsAtMostHalfAndOthersAreNotHeldUpByIt()
     {
         UploadBudget budget = Budget(100);
         using UploadBudget.Share first = await budget.TakeAsync(50, "a", default);
@@ -25,7 +26,7 @@ public class UploadBudgetTests
     }
 
     [Fact]
-    public async Task A_wait_ends_as_busy_and_a_cancelled_one_leaves_the_line()
+    public async Task AWaitEndsAsBusyAndACancelledOneLeavesTheLine()
     {
         UploadBudget budget = Budget(100, TimeSpan.FromMilliseconds(200));
         using UploadBudget.Share all = await budget.TakeAsync(1000, null, default);
@@ -42,7 +43,7 @@ public class UploadBudgetTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Uploads_against_a_stalled_service_stop_at_the_budget_and_give_it_back(bool serviceFails)
+    public async Task UploadsAgainstAStalledServiceStopAtTheBudgetAndGiveItBack(bool serviceFails)
     {
         var release = new TaskCompletionSource();
         var client = new S3Client(new S3ClientSettings

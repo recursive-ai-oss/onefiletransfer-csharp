@@ -6,7 +6,7 @@ namespace OneFileTransfer.Tests;
 public class SftpPendingBytesTests
 {
     [Fact]
-    public async Task A_client_that_takes_no_replies_is_read_from_only_so_far()
+    public async Task AClientThatTakesNoRepliesIsReadFromOnlySoFar()
     {
         var rig = new Rig();
         await using var session = await rig.LoginAsync();

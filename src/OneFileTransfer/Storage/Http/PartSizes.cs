@@ -19,9 +19,18 @@ internal static class PartSizes
         // What makes a file of the expected length fit. All parts but the last are equal whenever this is at most FromClaim,
         // which some services require.
         long expected = expectedLength ?? 0;
-        long needed = (expected / maxParts) + (expected % maxParts > 0 ? 1 : 0);
+        long first = Math.Max(configured, FromClaim);
+        long needed = Fitting(expected, maxParts);
+        if (needed > first)
+        {
+            // The smaller parts at the start hold less, which the others make up for.
+            needed = Fitting(expected, maxParts - (4 * PartsPerDoubling));
+        }
+
         long target = Math.Clamp(needed, configured, Math.Max(configured, Largest));
-        long first = Math.Min(target, Math.Max(configured, FromClaim));
+        first = Math.Min(target, first);
         return (int)Math.Min(target, first << Math.Min((number - 1) / PartsPerDoubling, 10));
     }
+
+    private static long Fitting(long length, int parts) => (length / parts) + (length % parts > 0 ? 1 : 0);
 }

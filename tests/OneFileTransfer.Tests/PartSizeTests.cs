@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 
@@ -9,7 +10,7 @@ public class PartSizeTests
     private const int MiB = 1024 * 1024;
 
     [Fact]
-    public void A_claimed_length_alone_raises_the_parts_only_so_far_and_the_largest_files_still_fit()
+    public void AClaimedLengthAloneRaisesThePartsOnlySoFarAndTheLargestFilesStillFit()
     {
         const long Claimed = 4L << 40;
         Assert.Equal(8 * MiB, PartSizes.Of(1, 8 * MiB, 100 * MiB, 10_000));
@@ -19,7 +20,7 @@ public class PartSizeTests
     }
 
     [Fact]
-    public async Task An_upload_declaring_a_huge_length_sends_parts_as_data_arrives()
+    public async Task AnUploadDeclaringAHugeLengthSendsPartsAsDataArrives()
     {
         long largest = 0;
         var handler = new FakeHandler((request, _) =>

@@ -46,7 +46,7 @@ When no place comes free, or there is no room to wait, the client is told that t
 
 ## Upload buffers
 
-Uploads to S3, Azure Blob and Google Cloud Storage are sent in parts held in memory. All uploads through one client share one budget, `MaxBufferedUploadBytes` on the client's settings; a part being filled or sent counts at its full size, so with 8 MiB parts 128 are held at once. When there is no room, an upload waits its turn for up to the retry settings' `AttemptTimeout` (5 minutes) and then fails as busy. An upload that waits holds nothing that only its own progress could free, and one user's uploads get at most half of the budget. A part of a multipart upload takes room for its declared length, or for `MaxPartBytes` when it declares none, before it is read. The Google client holds a second copy of what it sends in a single request.
+Uploads to S3, Azure Blob and Google Cloud Storage are sent in parts held in memory. All uploads through one client share one budget, `MaxBufferedUploadBytes` on the client's settings; a part being filled or sent counts at its full size, so with 8 MiB parts 128 are held at once. When there is no room, an upload waits its turn for up to the retry settings' `AttemptTimeout` (5 minutes) and then fails as busy. An upload that waits holds nothing that only its own progress could free; one that is open and between writes keeps the room of the part it is filling, and one user's uploads get at most half of the budget. A part of a multipart upload takes room for its declared length, or for `MaxPartBytes` when it declares none, before it is read. The Google client holds a second copy of what it sends in a single request.
 
 ## Sessions and pending uploads
 

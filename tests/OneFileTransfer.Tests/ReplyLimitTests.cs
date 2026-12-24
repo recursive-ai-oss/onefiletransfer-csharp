@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Stores;
 using RecursiveAI.OneFileTransfer.WebDav.Client;
@@ -10,7 +11,7 @@ public class ReplyLimitTests
     private const int MiB = 1024 * 1024;
 
     [Fact]
-    public async Task Azure_and_Google_replies_over_8_MiB_are_refused()
+    public async Task AzureAndGoogleRepliesOver8MiBAreRefused()
     {
         string padding = new(' ', 9 * MiB);
         var azure = new AzureBlobClient(new AzureBlobClientSettings
@@ -30,7 +31,7 @@ public class ReplyLimitTests
     }
 
     [Fact]
-    public void A_WebDAV_reply_of_too_many_elements_is_refused_and_a_full_listing_is_not()
+    public void AWebDAVReplyOfTooManyElementsIsRefusedAndAFullListingIsNot()
     {
         static MemoryStream Document(string one, int count) =>
             new(Encoding.UTF8.GetBytes("<D:multistatus xmlns:D=\"DAV:\">" + string.Concat(Enumerable.Repeat(one, count)) + "</D:multistatus>"));
