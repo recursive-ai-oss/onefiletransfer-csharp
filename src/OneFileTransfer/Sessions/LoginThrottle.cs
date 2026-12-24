@@ -64,7 +64,7 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
             }
 
             // Looked up only now, so that refused addresses cannot fill the table with user names.
-            State? user = userKey is null ? null : Get(userKey, now);
+            State? user = userKey is null ? null : Get(userKey, now, keep: address);
             if (user is not null && !MayTry(user, limits.MaxLoginFailuresPerUser, int.MaxValue, now, out retryAfter))
             {
                 if (address is { Failures: 0, InFlight: 0 })
@@ -221,7 +221,7 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         }
 
         address = waiter.Claim == Claim.Nothing || waiter.AddressKey is null ? null : Get(waiter.AddressKey, now);
-        user = waiter.Claim == Claim.AddressAndName && waiter.UserKey is not null ? Get(waiter.UserKey, now) : null;
+        user = waiter.Claim == Claim.AddressAndName && waiter.UserKey is not null ? Get(waiter.UserKey, now, keep: address) : null;
         if (address is not null)
         {
             address.InFlight++;
@@ -257,7 +257,7 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         {
             DateTimeOffset now = time.GetUtcNow();
             State? address = remote is null ? null : Get("a:" + AddressKey(remote.Address), now);
-            State user = Get(UserKey(userName), now);
+            State user = Get(UserKey(userName), now, keep: address);
             if (address is not null)
             {
                 address.InFlight++;
@@ -345,7 +345,8 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
         return state;
     }
 
-    private State Get(string key, DateTimeOffset now)
+    // keep: the address's entry of the same attempt, which may be new and so look like the best one to drop.
+    private State Get(string key, DateTimeOffset now, State? keep = null)
     {
         if (Find(key, now) is { } state)
         {
@@ -354,19 +355,19 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
 
         if (_states.Count >= MaxEntries)
         {
-            Evict();
+            Evict(keep);
         }
 
         return _states[key] = new State(key);
     }
 
     // Drops a tenth of the table, oldest failures first, so a flood of new keys does not scan it every time.
-    private void Evict()
+    private void Evict(State? keep)
     {
         List<State> idle = [];
         foreach (State state in _states.Values)
         {
-            if (state.InFlight == 0)
+            if (state.InFlight == 0 && state != keep)
             {
                 idle.Add(state);
             }

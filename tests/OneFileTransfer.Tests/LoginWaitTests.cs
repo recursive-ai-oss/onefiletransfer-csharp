@@ -431,4 +431,19 @@ public sealed class LoginWaitTests
 
         Assert.Equal(0, host.LoginsWaiting);
     }
+
+    [Fact]
+    public void AFailureCountsWhenTheTableIsFull()
+    {
+        var throttle = new LoginThrottle(new TransferLimits { MaxLoginFailuresPerAddress = 1 }, new ManualTime());
+        for (int i = 0; throttle.Count < LoginThrottle.MaxEntries - 1; i++)
+        {
+            throttle.Fail(null, "filler" + i);
+        }
+
+        var peer = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 1);
+        throttle.TryBegin(peer, "victim", out _)!.Fail();
+
+        Assert.Null(throttle.TryBegin(peer, "another", out _));
+    }
 }

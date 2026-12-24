@@ -18,6 +18,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
+- With the table of failed logins full, the first failure from a new address is counted; it could be dropped as room was made for the user name.
 - Ending a user's sessions now also stops a delete, including a recursive one, the creation of a directory and the other changes: nothing more is changed once `EndSessionsAsync` has returned.
 - A request or login from a user who already has as many sessions as allowed is told to try again: S3 answered `400 EntityTooLarge`, and a WebDAV client-certificate login 413. They now get `503 SlowDown` and 503 with `Retry-After`, as does an S3 multipart upload over the number that may be pending.
 - WebDAV and AS2 sign-in: a password with characters such as the euro sign, sent by the Windows WebDAV client in its own code page (Windows-1252), is no longer refused.
