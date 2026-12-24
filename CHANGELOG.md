@@ -7,7 +7,6 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Changed
 
 - FTPS uploads are faster: what has already arrived is written to storage in one piece, not once for each TLS record.
-
 - SFTP is part of every build and of the ASP.NET Core package, and is built on OneSsh 1.0.0.
 - AS2: moved to OneCrypto 1.1.1. As its notes on PKCS #1 v1.5 decryption recommend, an RSA private key that can be exported is loaded by OneCrypto from its bytes.
 - FTP: after `SIZE` reported a kept partial upload, a download that follows a transfer or a listing gets the committed file instead of 450.
