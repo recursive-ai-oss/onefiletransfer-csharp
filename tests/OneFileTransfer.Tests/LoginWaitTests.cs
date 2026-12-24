@@ -446,4 +446,46 @@ public sealed class LoginWaitTests
 
         Assert.Null(throttle.TryBegin(peer, "another", out _));
     }
+
+    [Fact]
+    public async Task AVeryLongPatienceIsWaitedOut()
+    {
+        var throttle = new LoginThrottle(new TransferLimits { MaxConcurrentLoginsPerAddress = 1 }, TimeProvider.System);
+        var peer = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 1);
+        LoginThrottle.Attempt first = throttle.TryBegin(peer, "a", out _)!;
+        Task<LoginThrottle.Admission> waiting = throttle
+            .AdmitAsync(peer, "b", LoginThrottle.Claim.AddressAndName, TimeSpan.FromDays(60), null, default).AsTask();
+        first.Release();
+
+        LoginThrottle.Admission admission = await waiting.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.NotNull(admission.Attempt);
+        Assert.Equal(0, throttle.Waiting);
+    }
+
+    [Fact]
+    public async Task AWaitThatThrowsLeavesNoWaiterBehind()
+    {
+        var throttle = new LoginThrottle(new TransferLimits { MaxConcurrentLoginsPerAddress = 1 }, TimeProvider.System);
+        var peer = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 1);
+        using LoginThrottle.Attempt first = throttle.TryBegin(peer, "a", out _)!;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await throttle.AdmitAsync(
+            peer, "b", LoginThrottle.Claim.AddressAndName, TimeSpan.FromMinutes(5), () => throw new InvalidOperationException(), default));
+
+        Assert.Equal(0, throttle.Waiting);
+    }
+
+    [Fact]
+    public void ATimeTooLongForATimerIsRefusedWhenItIsSet()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>("LoginTimeout", () => new TransferLimits { LoginTimeout = TimeSpan.FromDays(60) });
+        Assert.Throws<ArgumentOutOfRangeException>("IdleTimeout", () => new TransferLimits { IdleTimeout = TimeSpan.MaxValue });
+        Assert.Throws<ArgumentOutOfRangeException>(
+            "LoginFailureMemory", () => new TransferLimits { LoginFailureMemory = TimeSpan.MaxValue });
+        Assert.Throws<ArgumentOutOfRangeException>(
+            "DataConnectionTimeout",
+            () => new FtpServerSettings { Host = null!, DataConnectionTimeout = TimeSpan.FromDays(60) });
+        var longest = new TransferLimits { LoginTimeout = TimeSpan.FromDays(24), IdleTimeout = Timeout.InfiniteTimeSpan };
+        Assert.Equal(TimeSpan.FromDays(24), longest.LoginTimeout);
+    }
 }

@@ -1,4 +1,5 @@
 using System.Net;
+using RecursiveAI.OneFileTransfer.Limits;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Tls;
 
@@ -38,7 +39,7 @@ public record WebDavSettings
     public bool AllowInfiniteDepth { get; init; }
 
     /// <summary>The longest a lock lasts without a refresh; 1 hour. Longer and infinite requests are shortened to it.</summary>
-    public TimeSpan MaxLockTimeout { get; init; } = TimeSpan.FromHours(1);
+    public TimeSpan MaxLockTimeout { get; init => field = Durations.Period(value); } = TimeSpan.FromHours(1);
 
     /// <summary>Locks one user may hold at once; 1000. Beyond it LOCK gets 507.</summary>
     public int MaxLocksPerUser { get; init; } = 1000;

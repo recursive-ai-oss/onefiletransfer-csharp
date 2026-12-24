@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using RecursiveAI.OneFileTransfer.Limits;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Tls;
 
@@ -68,10 +69,10 @@ public sealed record As2ServerSettings
     public int ReceiptDeliveryAttempts { get; init; } = 3;
 
     /// <summary>The wait before the second attempt, doubling after that; 2 seconds.</summary>
-    public TimeSpan ReceiptRetryDelay { get; init; } = TimeSpan.FromSeconds(2);
+    public TimeSpan ReceiptRetryDelay { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(2);
 
     /// <summary>The time one attempt may take; 1 minute.</summary>
-    public TimeSpan ReceiptDeliveryTimeout { get; init; } = TimeSpan.FromMinutes(1);
+    public TimeSpan ReceiptDeliveryTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// The most delayed receipts being posted in the background; 64. Past that a request waits for its own to be delivered.

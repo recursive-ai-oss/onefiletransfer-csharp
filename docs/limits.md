@@ -31,6 +31,8 @@ does. So when an HTTP server reaches a connection limit, it closes the connectio
 longest for its next request, and takes the new one. A connection in the middle of a request, or one that has not made its
 first, is not closed; if no other can be, the new one is refused.
 
+A time to wait (the login, idle, header and grace limits, and the timeouts of server and client settings) is at most 24 days or `Timeout.InfiniteTimeSpan`; a back-off, the memory of failures, and the longest WebDAV lock are at most 365 days. Longer is refused with `ArgumentOutOfRangeException` where it is set.
+
 ## Login back-off
 
 After the free failures, each further one doubles the wait. While waiting, attempts are refused without the credential being checked. Once an address has a failure, attempts still in progress count against the free ones, so parallel connections gain no extra guesses. A successful login does not clear the count. Over SFTP, the public keys a connection offers in vain count together as one failure, and not at all if it then logs in. An IPv6 /64 counts as one address. Spellings of a user name that differ only in letter case or in Unicode composition count as one name, since a user store may read them as one user. The per-name figure slows guessing spread over many addresses; its wait is kept short because anyone can trigger it.

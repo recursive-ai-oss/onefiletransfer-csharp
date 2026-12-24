@@ -1,4 +1,5 @@
 using System.Net;
+using RecursiveAI.OneFileTransfer.Limits;
 using RecursiveAI.OneFileTransfer.Sessions;
 using RecursiveAI.OneFileTransfer.Tls;
 
@@ -73,5 +74,5 @@ public sealed record FtpServerSettings
     /// How long to wait for a data connection to be established, including its TLS handshake; 30 seconds. A connection that
     /// then stays silent is dropped after the idle timeout.
     /// </summary>
-    public TimeSpan DataConnectionTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan DataConnectionTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(30);
 }

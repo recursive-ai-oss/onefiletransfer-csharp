@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer.Clients;
+using RecursiveAI.OneFileTransfer.Limits;
 
 namespace RecursiveAI.OneFileTransfer.WebDav;
 
@@ -68,13 +69,13 @@ public sealed record WebDavClientSettings
     public HttpMessageHandler? HttpHandler { get; init; }
 
     /// <summary>Time to make a TCP connection and finish a TLS handshake; 30 seconds.</summary>
-    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan ConnectTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(30);
 
     /// <summary>Time for the server to answer a request, after its body has been sent; 60 seconds.</summary>
-    public TimeSpan ReplyTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan ReplyTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(60);
 
     /// <summary>The longest a transfer or a reply body may move nothing; 60 seconds.</summary>
-    public TimeSpan DataTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan DataTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(60);
 
     /// <summary>The most entries one listing, or one recursive transfer, may hold; 100 000.</summary>
     public int MaxListingEntries { get; init; } = 100_000;

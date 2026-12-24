@@ -25,6 +25,8 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
     // How long a wait goes between two looks at whether the peer is still there.
     private static readonly TimeSpan GoneCheckInterval = TimeSpan.FromMilliseconds(500);
 
+    private static readonly TimeSpan LongestSlice = TimeSpan.FromDays(1);
+
     internal int Waiting
     {
         get
@@ -154,6 +156,33 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
             node = _waiting.AddLast(waiter);
         }
 
+        // However the wait ends, a thrown exception included, the waiter does not stay in the line with a place to come.
+        try
+        {
+            return await WaitInLineAsync(waiter, node, patience, isGone, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_lock)
+            {
+                if (node.List is not null)
+                {
+                    _waiting.Remove(node);
+                }
+            }
+
+            if (waiter.Task.IsCompletedSuccessfully)
+            {
+                (await waiter.Task.ConfigureAwait(false)).Attempt?.Release();
+            }
+
+            throw;
+        }
+    }
+
+    private async Task<Admission> WaitInLineAsync(
+        Waiter waiter, LinkedListNode<Waiter> node, TimeSpan patience, Func<bool>? isGone, CancellationToken cancellationToken)
+    {
         long started = time.GetTimestamp();
         bool gone = false;
         while (!waiter.Task.IsCompleted && !cancellationToken.IsCancellationRequested)
@@ -164,7 +193,9 @@ internal sealed class LoginThrottle(TransferLimits limits, TimeProvider time)
                 break;
             }
 
-            TimeSpan slice = isGone is not null && left > GoneCheckInterval ? GoneCheckInterval : left;
+            // Cut short also where nothing is to be looked at: one timer cannot run for more than some weeks.
+            TimeSpan longest = isGone is null ? LongestSlice : GoneCheckInterval;
+            TimeSpan slice = left > longest ? longest : left;
             using var woken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             await Task.WhenAny(waiter.Task, Task.Delay(slice, woken.Token)).ConfigureAwait(false);
             await woken.CancelAsync().ConfigureAwait(false);

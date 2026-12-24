@@ -2,6 +2,7 @@ using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using RecursiveAI.OneFileTransfer.Clients;
+using RecursiveAI.OneFileTransfer.Limits;
 
 namespace RecursiveAI.OneFileTransfer.Ftp;
 
@@ -96,13 +97,13 @@ public sealed record FtpClientSettings
     public bool ListHiddenFiles { get; init; } = true;
 
     /// <summary>Time to make a TCP connection and finish a TLS handshake; 30 seconds.</summary>
-    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan ConnectTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(30);
 
     /// <summary>Time for the server to give a complete reply; 60 seconds.</summary>
-    public TimeSpan ReplyTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan ReplyTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(60);
 
     /// <summary>The longest a data connection may move nothing; 60 seconds.</summary>
-    public TimeSpan DataTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan DataTimeout { get; init => field = Durations.Wait(value); } = TimeSpan.FromSeconds(60);
 
     /// <summary>The largest reply, over all its lines, in bytes; 64 KiB.</summary>
     public int MaxReplyBytes { get; init; } = 64 * 1024;
