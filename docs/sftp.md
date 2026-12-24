@@ -72,8 +72,14 @@ There is no default host-key decision. Give the expected key (`SshHostKeyVerifie
 read.
 
 A server that goes silent does not hold a call for ever: when requests wait and the server has sent nothing and taken
-nothing for `SftpClientSettings.ReplyTimeout` (60 seconds; ten times that while a file is being closed), every call in
-progress fails and the client is unusable. Any byte that moves starts the time again, so a slow transfer is not cut.
+nothing for `SftpClientSettings.ReplyTimeout` (60 seconds), every call in progress fails and the client is unusable. Any
+byte that moves starts the time again, so a slow transfer is not cut.
+
+While a request that changes something waits, the limit is ten times as long (10 minutes by default): opening, writing,
+closing, renaming, removing, setting attributes, making or removing a directory, and every extension request. A server over
+object storage does these by copying or deleting objects, which for a large file or folder takes long, and SFTP has no way
+to ask a busy server whether it is still there. A server that has gone silent during one of these is given up on after that
+longer time.
 
 ## Over other streams
 

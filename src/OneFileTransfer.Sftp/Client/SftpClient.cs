@@ -32,9 +32,11 @@ public sealed partial class SftpClient : IAsyncDisposable
     private int _blockBytes;
     private int _disposed;
 
-    // When the server was last heard from or took a request, as a Stopwatch timestamp; and how many closes wait for it.
+    // Requests that wait for the server to do something to its storage; under _lock.
+    private readonly HashSet<uint> _changing = [];
+
+    // When the server was last heard from or took a request, as a Stopwatch timestamp.
     private long _progress = Stopwatch.GetTimestamp();
-    private int _closing;
 
     private SftpClient(Stream input, Stream output, SftpClientSettings settings)
     {
@@ -213,7 +215,7 @@ public sealed partial class SftpClient : IAsyncDisposable
                         continue;
                     }
 
-                    allowed = _settings.ReplyTimeout * (Volatile.Read(ref _closing) > 0 ? 10 : 1);
+                    allowed = _settings.ReplyTimeout * (_changing.Count > 0 ? 10 : 1);
                 }
 
                 if (Stopwatch.GetElapsedTime(Volatile.Read(ref _progress)) > allowed)
@@ -255,6 +257,7 @@ public sealed partial class SftpClient : IAsyncDisposable
                 TaskCompletionSource<Reply>? waiting;
                 lock (_lock)
                 {
+                    _changing.Remove(id);
                     if (!_pending.Remove(id, out waiting))
                     {
                         throw new TransferProtocolException("A reply answers no request.");
@@ -279,6 +282,7 @@ public sealed partial class SftpClient : IAsyncDisposable
             _broken ??= reason;
             waiting = [.. _pending.Values];
             _pending.Clear();
+            _changing.Clear();
         }
 
         foreach (TaskCompletionSource<Reply> request in waiting)
@@ -319,11 +323,19 @@ public sealed partial class SftpClient : IAsyncDisposable
                 _pending.Add(id, source);
             }
 
-            PacketWriter packet = request(id);
+            ReadOnlyMemory<byte> packet = request(id).Finish();
+            if (Changes((PacketType)packet.Span[4]))
+            {
+                lock (_lock)
+                {
+                    _changing.Add(id);
+                }
+            }
+
             try
             {
                 // Waited for apart, since not every stream ends a write when asked to.
-                await _output.WriteAsync(packet.Finish(), _lifetime.Token).AsTask().WaitAsync(_lifetime.Token).ConfigureAwait(false);
+                await _output.WriteAsync(packet, _lifetime.Token).AsTask().WaitAsync(_lifetime.Token).ConfigureAwait(false);
                 await _output.FlushAsync(_lifetime.Token).WaitAsync(_lifetime.Token).ConfigureAwait(false);
                 Progressed();
             }
@@ -349,19 +361,12 @@ public sealed partial class SftpClient : IAsyncDisposable
         }
     }
 
-    // For CLOSE, which may take long: the server may still be storing the file.
-    private async ValueTask<Reply> CloseRequestAsync(ReadOnlyMemory<byte> handle, CancellationToken cancellationToken)
-    {
-        Interlocked.Increment(ref _closing);
-        try
-        {
-            return await RequestAsync(id => Request(PacketType.Close, id).Bytes(handle.Span), cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _closing);
-        }
-    }
+    // What may take long, since the server's storage has to do the work: writing and closing a file, and renaming, removing and
+    // the like, which over an object store copy or delete every object concerned. The protocol has no way to ask a server that
+    // is busy with one of these whether it is still there.
+    private static bool Changes(PacketType type) => type is PacketType.Open or PacketType.Close or PacketType.Write
+        or PacketType.SetStat or PacketType.FSetStat or PacketType.Remove or PacketType.MkDir or PacketType.RmDir
+        or PacketType.Rename or PacketType.SymLink or PacketType.Extended;
 
     private async ValueTask<Reply> RequestAsync(Func<uint, PacketWriter> request, CancellationToken cancellationToken)
     {
