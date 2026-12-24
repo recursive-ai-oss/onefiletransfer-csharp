@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using RecursiveAI.OneFileTransfer;
 using RecursiveAI.OneFileTransfer.Sessions;
@@ -97,6 +98,55 @@ public sealed class AuthorizedKeysTests : IDisposable
         Assert.True(await AcceptsAsync(line + " a comment with spaces", line));
         Assert.False(await AcceptsAsync(line == SshKeys.Rsa ? SshKeys.Ed25519 : SshKeys.Rsa, line));
         Assert.Empty(_problems);
+    }
+
+    [Theory]
+    // In a comment, in an option value and directly after the key data.
+    [InlineData("restrict {0} comment\r{1}")]
+    [InlineData("from=\"192.0.2.10 \r{1} \" {0}")]
+    [InlineData("from=\"192.0.2.10\" {0}\r{1}")]
+    public async Task AKeyHiddenBehindACarriageReturnDoesNotSignIn(string format)
+    {
+        string line = string.Format(CultureInfo.InvariantCulture, format, SshKeys.Ed25519, SshKeys.Ecdsa256);
+
+        Assert.False(await AcceptsAsync(line, SshKeys.Ecdsa256));
+    }
+
+    [Fact]
+    public async Task FilesWithCrLfEndingsWork()
+    {
+        string content = $"# comment\r\n\r\n{SshKeys.Ed25519}\r\nrestrict {SshKeys.Ecdsa256} comment\r\n{SshKeys.Ecdsa384}\r\r";
+
+        Assert.True(await AcceptsAsync(content, SshKeys.Ed25519));
+        Assert.True(await AcceptsAsync(content, SshKeys.Ecdsa256));
+        Assert.True(await AcceptsAsync(content, SshKeys.Ecdsa384));
+        Assert.Empty(_problems);
+    }
+
+    [Fact]
+    public async Task ACarriageReturnInTheCommentLeavesTheLineAsItIs()
+    {
+        string line = $"from=\"192.0.2.10\" {SshKeys.Ed25519} one\rtwo";
+
+        Assert.True(await AcceptsAsync(line));
+        Assert.False(await AcceptsAsync(line, address: "198.51.100.1"));
+        Assert.Empty(_problems);
+    }
+
+    [Theory]
+    [InlineData("\r{0}")]
+    [InlineData("restrict\r{0}")]
+    [InlineData("restrict \r{0}")]
+    [InlineData("no-pty,\rrestrict {0}")]
+    [InlineData("environment=\"A=\rB\" {0}")]
+    [InlineData("{0}\rcomment")]
+    [InlineData("{0} comment\0")]
+    [InlineData("{0}\0")]
+    [InlineData("{0}\v")]
+    public async Task ALineThatIsNotReadAsSshdWouldReadItIsNotUsed(string format)
+    {
+        Assert.False(await AcceptsAsync(string.Format(CultureInfo.InvariantCulture, format, SshKeys.Ed25519)));
+        Assert.Single(_problems);
     }
 
     [Theory]

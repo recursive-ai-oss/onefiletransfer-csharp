@@ -136,7 +136,11 @@ The protocol verifies that the peer holds the private key before it asks; a prov
 [options] keytype base64-key [comment]
 ```
 
-Key types: `ssh-ed25519`, `ssh-rsa` (1024 bits or more), `ecdsa-sha2-nistp256`/`384`/`521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`/`nistp384`, `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`. A line may be 256 KiB. `AuthorizedKeysUserProvider.Fingerprint` gives the fingerprint `ssh-keygen -l` prints.
+Key types: `ssh-ed25519`, `ssh-rsa` (1024 bits or more), `ecdsa-sha2-nistp256`/`384`/`521`, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`/`nistp384`, `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`. A line may be 256 KiB.
+
+As in sshd, **a line ends at LF only**, and only space and tab separate fields. CRLF files work. A carriage return in the middle of a line does not end it: in the comment it is part of the comment, so text after it is not a key of its own, and in the options the line is refused. A line with a NUL is refused.
+
+`AuthorizedKeysUserProvider.Fingerprint` gives the fingerprint `ssh-keygen -l` prints.
 
 ### Options
 
@@ -155,7 +159,7 @@ Option names are case-insensitive. Values are in double quotes, with `\"` for a 
 | `cert-authority`, `principals=` | **Refused**: OpenSSH certificate logins are not supported |
 | anything else | **Refused** |
 
-Compared with sshd 10.2, as observed, some lines are refused here that it accepts: a stray comma among the options; a negated host name in `from=`; and `verify-required` on a key that is not a security key. It refuses a bad value of `permitopen=` or `environment=`, which is ignored here.
+Compared with sshd 10.2, as observed, some lines are refused here that it accepts: a stray comma among the options; a negated host name in `from=`; and `verify-required` on a key that is not a security key. The same goes for a carriage return in a quoted option value, a NUL, a vertical tab or form feed directly after the key, and a byte order mark at the start of the file, which is skipped here. It refuses a bad value of `permitopen=` or `environment=`, which is ignored here.
 
 This handling is for file transfer. A server that runs commands or forwards connections for the same keys has to enforce the options ignored above itself.
 

@@ -92,13 +92,29 @@ internal sealed class AuthorizedKey
             return false;
         }
 
+        // sshd reads a line up to its first NUL; nothing that writes these files puts one there, so the line is not used.
+        if (line.Contains('\0', StringComparison.Ordinal))
+        {
+            reason = "the line contains a NUL character";
+            return false;
+        }
+
+        // Only space and tab separate fields. A CR is dropped at the end, where CRLF files have it; anywhere else before the
+        // comment it is part of the field it is in (black-box observation of OpenSSH 10.2 sshd).
         var result = new AuthorizedKey();
-        ReadOnlySpan<char> rest = line.AsSpan().Trim(" \t\r");
+        ReadOnlySpan<char> rest = line.AsSpan().TrimStart(" \t").TrimEnd(" \t\r");
         if (!KeyTypes.Contains(FirstWord(rest).ToString()))
         {
             reason = result.ReadOptions(rest, out int length);
             if (reason is not null)
             {
+                return false;
+            }
+
+            // sshd refuses a CR between options and accepts some inside a quoted value; all are refused here.
+            if (rest[..length].Contains('\r'))
+            {
+                reason = "the options contain a carriage return";
                 return false;
             }
 

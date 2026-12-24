@@ -144,16 +144,21 @@ public sealed class AuthorizedKeysUserProvider : IUserAuthenticator
 
         DateTimeOffset now = TimeProvider.GetUtcNow();
         bool listed = false;
-        using var lines = new StringReader(Encoding.UTF8.GetString(content).TrimStart('\uFEFF'));
-        for (int number = 1; lines.ReadLine() is { } line; number++)
+        ReadOnlySpan<char> all = Encoding.UTF8.GetString(content).AsSpan().TrimStart('\uFEFF');
+        int number = 0;
+
+        // As in sshd, a line ends at LF and nowhere else: a lone CR in a comment must not start a line of its own.
+        foreach (Range range in all.Split('\n'))
         {
-            ReadOnlySpan<char> text = line.AsSpan().TrimStart(" \t");
-            if (text.IsEmpty || text[0] == '#')
+            number++;
+            ReadOnlySpan<char> line = all[range];
+            ReadOnlySpan<char> text = line.TrimStart(" \t");
+            if (text.TrimEnd(" \t\r").IsEmpty || text[0] == '#')
             {
                 continue;
             }
 
-            if (!AuthorizedKey.TryParse(line, out AuthorizedKey? entry, out string? reason))
+            if (!AuthorizedKey.TryParse(line.ToString(), out AuthorizedKey? entry, out string? reason))
             {
                 Report(path, number, reason);
             }
