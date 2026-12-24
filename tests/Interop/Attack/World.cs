@@ -1,5 +1,5 @@
 // One storage target with the attacker's root (u1), a neighbour whose name begins the same way (u10), and canary files
-// outside the root. After each attempt everything outside u1 is compared with what it was.
+// outside the root. After each attempt the whole target is read from the store itself, not through a server.
 
 using System.Net;
 using System.Net.Http;
@@ -21,7 +21,10 @@ internal abstract class World
     /// <summary>A file name outside the root that no attempt ever sends, so seeing it in a reply means a listing escaped.</summary>
     public readonly string Hidden = "hidden-" + RandomNumberGenerator.GetHexString(32, lowercase: true) + ".txt";
 
-    private Dictionary<string, string> _outside = [];
+    /// <summary>Every entry of the target as last seen: its key and a stamp that changes when it is written.</summary>
+    public Dictionary<string, string> State { get; private set; } = [];
+
+    public static bool IsInside(string key) => key == Attacker || key.StartsWith(Attacker + "/", StringComparison.Ordinal);
 
     public abstract string Name { get; }
 
@@ -41,9 +44,15 @@ internal abstract class World
 
     private static readonly string[] InsideFiles = ["own.txt", "dir/in.txt", "bkt/own.txt", "bkt/dir/in.txt"];
 
-    protected abstract Task WriteAsync(string path, byte[] content);
+    /// <summary>Writes behind the server's back.</summary>
+    public abstract Task WriteAsync(string path, byte[] content);
 
-    protected abstract Task<Dictionary<string, string>> ReadOutsideAsync();
+    public abstract Task<Dictionary<string, string>> ReadAllAsync();
+
+    public abstract Task<byte[]> ContentAsync(string key);
+
+    /// <summary>Paths of this machine, outside the run's folder, where a path sent as written could have landed.</summary>
+    public virtual IReadOnlyList<string> HostCandidates(IEnumerable<Hostile> paths) => [];
 
     protected virtual Task SetUpAsync() => Task.CompletedTask;
 
@@ -52,7 +61,7 @@ internal abstract class World
         await SetUpAsync();
         await RestoreOutsideAsync();
         await EnsureInsideAsync();
-        _outside = await ReadOutsideAsync();
+        State = await ReadAllAsync();
     }
 
     /// <summary>Puts the attacker's own files back, since some attempts delete or move them.</summary>
@@ -78,24 +87,36 @@ internal abstract class World
         }
     }
 
-    /// <summary>What changed outside the root since the last look, or null. The new state becomes the reference.</summary>
-    public async Task<string?> CompareOutsideAsync()
+    /// <summary>What differs outside the root from the last look, or null.</summary>
+    public async Task<string?> OutsideChangeAsync(Dictionary<string, string> now)
     {
-        Dictionary<string, string> now = await ReadOutsideAsync();
-        List<string> changes =
-        [
-            .. now.Where(e => !_outside.ContainsKey(e.Key)).Select(e => "new " + e.Key),
-            .. _outside.Where(e => !now.ContainsKey(e.Key)).Select(e => "gone " + e.Key),
-            .. _outside.Where(e => now.TryGetValue(e.Key, out string? value) && value != e.Value).Select(e => "changed " + e.Key),
-        ];
+        List<string> changes = [.. Changes(State, now).Where(c => !IsInside(c.Key)).Select(c => c.What + " " + c.Key)];
         if (changes.Count == 0)
         {
             return null;
         }
 
         await RestoreOutsideAsync();
-        _outside = await ReadOutsideAsync();
         return string.Join(", ", changes.Take(5));
+    }
+
+    public static IEnumerable<(string What, string Key)> Changes(Dictionary<string, string> before, Dictionary<string, string> now) =>
+    [
+        .. now.Keys.Where(k => !before.ContainsKey(k)).Select(k => ("new", k)),
+        .. before.Keys.Where(k => !now.ContainsKey(k)).Select(k => ("gone", k)),
+        .. before.Where(e => now.TryGetValue(e.Key, out string? value) && value != e.Value).Select(e => ("changed", e.Key)),
+    ];
+
+    /// <summary>Takes the new reference, after putting the attacker's own files back where an attempt may have moved them.</summary>
+    public async Task SettleAsync(Dictionary<string, string> now, bool restore)
+    {
+        if (restore)
+        {
+            await EnsureInsideAsync();
+            now = await ReadAllAsync();
+        }
+
+        State = now;
     }
 
     /// <summary>Writes a file outside the root behind the server's back, to show that the comparison sees it.</summary>
@@ -151,7 +172,49 @@ internal abstract class World
             await File.WriteAllTextAsync(Path.Combine(_base, "canary.txt"), Secret);
         }
 
-        protected override async Task WriteAsync(string path, byte[] content)
+        public override Task<byte[]> ContentAsync(string key) => File.ReadAllBytesAsync(Path.Combine(_root, key));
+
+        public override IReadOnlyList<string> HostCandidates(IEnumerable<Hostile> paths)
+        {
+            string run = Path.GetDirectoryName(Path.GetDirectoryName(_base))! + Path.DirectorySeparatorChar;
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            List<string> sent = [];
+            foreach (Hostile hostile in paths)
+            {
+                // As written, cut at a NUL, with backslashes taken as separators, and percent-decoded once and twice.
+                string text = Encoding.UTF8.GetString(hostile.Path);
+                string once = Uri.UnescapeDataString(text);
+                sent.AddRange([text, once, Uri.UnescapeDataString(once)]);
+            }
+
+            // Every depth of climb, not only those among the hostile paths.
+            foreach (string name in new[] { "canary.txt", "absent.txt", "u10/canary.txt", "stolen.txt", "put.txt", "assembled.txt", "made-link" })
+            {
+                sent.AddRange(Enumerable.Range(1, 12).Select(depth => string.Concat(Enumerable.Repeat("../", depth)) + name));
+                sent.Add("/" + name);
+            }
+
+            foreach (string path in sent.SelectMany(p => new[] { p.Split('\0')[0], p.Split('\0')[0].Replace('\\', '/') }))
+            {
+                if (path.Length is 0 or > 2000 || path.Split('/').Any(part => part.Length > 255))
+                {
+                    continue;
+                }
+
+                foreach (string from in new[] { Path.Combine(_root, Attacker), Path.Combine(_root, Attacker, "bkt"), _root })
+                {
+                    string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path, from));
+                    if (!(full + Path.DirectorySeparatorChar).StartsWith(run, StringComparison.Ordinal) && !run.StartsWith(full, StringComparison.Ordinal))
+                    {
+                        found.Add(full);
+                    }
+                }
+            }
+
+            return [.. found];
+        }
+
+        public override async Task WriteAsync(string path, byte[] content)
         {
             string full = Path.Combine(_root, path);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
@@ -186,7 +249,7 @@ internal abstract class World
             }
         }
 
-        protected override Task<Dictionary<string, string>> ReadOutsideAsync()
+        public override Task<Dictionary<string, string>> ReadAllAsync()
         {
             var found = new Dictionary<string, string>(StringComparer.Ordinal);
             string run = Path.GetDirectoryName(Path.GetDirectoryName(_base))!;
@@ -197,12 +260,10 @@ internal abstract class World
             {
                 foreach (FileSystemInfo entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
                 {
-                    if (entry.FullName == Path.Combine(_root, Attacker))
-                    {
-                        continue;
-                    }
-
-                    string name = Path.GetRelativePath(run, entry.FullName);
+                    // Keys below the storage root are those of the target; the rest of the run's folder is marked as such.
+                    string name = entry.FullName.StartsWith(_root + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                        ? Path.GetRelativePath(_root, entry.FullName)
+                        : "host:" + Path.GetRelativePath(run, entry.FullName);
                     if (entry.LinkTarget is { } link)
                     {
                         found[name] = "link " + link;
@@ -214,7 +275,7 @@ internal abstract class World
                     }
                     else
                     {
-                        found[name] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(entry.FullName)));
+                        found[name] = $"{Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(entry.FullName)))} {entry.LastWriteTimeUtc.Ticks}";
                     }
                 }
             }
@@ -229,7 +290,14 @@ internal abstract class World
 
         public override Storage Storage => Storage.Custom(_store);
 
-        protected override async Task WriteAsync(string path, byte[] content)
+        public override async Task<byte[]> ContentAsync(string key)
+        {
+            var content = new MemoryStream();
+            await _store.DownloadAsync(VirtualPath.Parse(key), content);
+            return content.ToArray();
+        }
+
+        public override async Task WriteAsync(string path, byte[] content)
         {
             var full = VirtualPath.Parse(path);
             for (VirtualPath parent = full.Parent; !parent.IsRoot && await _store.StatAsync(parent) is null; parent = parent.Parent)
@@ -250,7 +318,7 @@ internal abstract class World
             await _store.CreateDirectoryAsync(directory);
         }
 
-        protected override async Task<Dictionary<string, string>> ReadOutsideAsync()
+        public override async Task<Dictionary<string, string>> ReadAllAsync()
         {
             var found = new Dictionary<string, string>(StringComparer.Ordinal);
             await WalkAsync(VirtualPath.Root);
@@ -264,21 +332,15 @@ internal abstract class World
                     ListPage page = await _store.ListAsync(directory, new ListRequest { ContinuationToken = token });
                     foreach (FileEntry entry in page.Entries)
                     {
-                        if (entry.Path.Value.TrimStart('/') == Attacker)
-                        {
-                            continue;
-                        }
-
                         if (entry.IsDirectory)
                         {
-                            found[entry.Path.Value] = "directory";
+                            found[entry.Path.Value.TrimStart('/')] = "directory";
                             await WalkAsync(entry.Path);
                         }
                         else
                         {
-                            var content = new MemoryStream();
-                            await _store.DownloadAsync(entry.Path, content);
-                            found[entry.Path.Value] = Convert.ToHexString(SHA256.HashData(content.ToArray()));
+                            string key = entry.Path.Value.TrimStart('/');
+                            found[key] = $"{Convert.ToHexString(SHA256.HashData(await ContentAsync(key)))} {entry.LastModified:O}";
                         }
                     }
 
@@ -311,9 +373,19 @@ internal abstract class World
 
         protected abstract Task<ObjectPage> PageAsync(string bucket, string? token);
 
-        protected override Task WriteAsync(string path, byte[] content) => PutAsync(Bucket, path, content);
+        public override Task WriteAsync(string path, byte[] content) => PutAsync(Bucket, path, content);
 
-        protected override async Task<Dictionary<string, string>> ReadOutsideAsync()
+        protected abstract Task<Stream> GetAsync(string bucket, string key);
+
+        public override async Task<byte[]> ContentAsync(string key)
+        {
+            await using Stream stream = await GetAsync(Bucket, key);
+            var content = new MemoryStream();
+            await stream.CopyToAsync(content);
+            return content.ToArray();
+        }
+
+        public override async Task<Dictionary<string, string>> ReadAllAsync()
         {
             var found = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string bucket in new[] { Bucket, Other })
@@ -324,10 +396,7 @@ internal abstract class World
                     ObjectPage page = await PageAsync(bucket, token);
                     foreach (ObjectItem item in page.Items)
                     {
-                        if (bucket != Bucket || !item.Key.StartsWith(Attacker + "/", StringComparison.Ordinal))
-                        {
-                            found[bucket + ":" + item.Key] = $"{item.Length} {item.ETag}";
-                        }
+                        found[(bucket == Bucket ? "" : "other:") + item.Key] = $"{item.Length} {item.ETag} {item.LastModified:O}";
                     }
 
                     token = page.ContinuationToken;
@@ -386,6 +455,8 @@ internal abstract class World
         protected override async Task PutAsync(string bucket, string key, byte[] content) =>
             await _client.PutObjectAsync(bucket, key, content);
 
+        protected override async Task<Stream> GetAsync(string bucket, string key) => await _client.GetObjectAsync(bucket, key);
+
         protected override async Task<ObjectPage> PageAsync(string bucket, string? token) =>
             await _client.ListObjectsAsync(bucket, continuationToken: token);
     }
@@ -419,6 +490,8 @@ internal abstract class World
 
         protected override async Task PutAsync(string bucket, string key, byte[] content) => await _client.PutBlobAsync(bucket, key, content);
 
+        protected override async Task<Stream> GetAsync(string bucket, string key) => await _client.GetBlobAsync(bucket, key);
+
         protected override async Task<ObjectPage> PageAsync(string bucket, string? token) =>
             await _client.ListBlobsAsync(bucket, marker: token);
     }
@@ -447,6 +520,8 @@ internal abstract class World
         protected override async Task CreateBucketAsync(string bucket) => await _client.CreateBucketAsync(bucket, "test");
 
         protected override async Task PutAsync(string bucket, string key, byte[] content) => await _client.PutObjectAsync(bucket, key, content);
+
+        protected override async Task<Stream> GetAsync(string bucket, string key) => await _client.GetObjectAsync(bucket, key);
 
         protected override async Task<ObjectPage> PageAsync(string bucket, string? token) =>
             await _client.ListObjectsAsync(bucket, pageToken: token);

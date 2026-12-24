@@ -3,11 +3,15 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 
 namespace RecursiveAI.OneFileTransfer.Interop.Attack;
 
 internal sealed record FtpReply(int Code, string Line)
 {
+    /// <summary>The lines between the first and the last of a reply of several.</summary>
+    public List<string> Between { get; init; } = [];
+
     public override string ToString() => Line;
 
     public Reply ToReply() => new(
@@ -38,6 +42,9 @@ internal sealed class FtpRaw : IDisposable
     }
 
     public bool Tls { get; }
+
+    /// <summary>What the last data connection received.</summary>
+    public byte[] Received { get; private set; } = [];
 
     public static async Task<FtpRaw> ConnectAsync(int port, bool tls, Capture capture, IPAddress? source = null)
     {
@@ -76,15 +83,19 @@ internal sealed class FtpRaw : IDisposable
     {
         string first = await _control.ReadLineAsync() ?? throw new EndOfStreamException("The server closed the control connection.");
         string line = first;
+        List<string> between = [];
         if (first.Length > 3 && first[3] == '-')
         {
             while (!(line.Length > 3 && line[3] == ' ' && line.AsSpan(0, 3).SequenceEqual(first.AsSpan(0, 3))))
             {
                 line = await _control.ReadLineAsync() ?? throw new EndOfStreamException("Cut off inside a reply.");
+                between.Add(line);
             }
+
+            between.RemoveAt(between.Count - 1);
         }
 
-        return new FtpReply(int.Parse(first.AsSpan(0, 3), CultureInfo.InvariantCulture), first);
+        return new FtpReply(int.Parse(first.AsSpan(0, 3), CultureInfo.InvariantCulture), first) { Between = between };
     }
 
     public async Task<FtpReply> CommandAsync(string verb, byte[]? argument = null)
@@ -97,6 +108,7 @@ internal sealed class FtpRaw : IDisposable
     /// <summary>A command with a data connection. Returns the last reply.</summary>
     public async Task<FtpReply> TransferAsync(string verb, byte[]? argument, byte[]? upload = null)
     {
+        Received = [];
         FtpReply passive = await CommandAsync("EPSV");
         await ExpectAsync(passive, 229);
         int port = int.Parse(passive.Line.Split('|')[3], CultureInfo.InvariantCulture);
@@ -116,7 +128,7 @@ internal sealed class FtpRaw : IDisposable
 
             if (upload is null)
             {
-                await data.ReadToEndAsync();
+                Received = await data.ReadToEndAsync();
             }
             else
             {
@@ -144,7 +156,6 @@ internal static class FtpEscape
         byte[] stolen = "stolen.txt"u8.ToArray();
         byte[] own = "own.txt"u8.ToArray();
         byte[] canary = "canary.txt"u8.ToArray();
-        byte[] upload = "uploaded"u8.ToArray();
         FtpRaw? client = null;
 
         async Task<FtpRaw> ReadyAsync()
@@ -177,14 +188,51 @@ internal static class FtpEscape
             }
         }
 
+        // The name in a line of LIST, NLST, MLSD or MLST: the last part of whatever path the line gives.
+        static string Last(string path) => path.TrimEnd('/').Split('/')[^1];
+        static string Listed(string line) => Regex.Match(line, @"^\s*[-dl][-rwxsStT]{9}\s+\S+\s+\S+\s+\S+\s+\d+\s+\S+\s+\S+\s+\S+ (.*)$") is { Success: true } m
+            ? Last(m.Groups[1].Value)
+            : "unread line " + line;
+        static string Fact(string line) => line.TrimStart() is var l && l.IndexOf(' ', StringComparison.Ordinal) is var i and >= 0
+            ? Last(l[(i + 1)..])
+            : "unread line " + line;
+
+        // Every transfer and command whose reply can carry content or names goes through these two.
+        async Task<FtpReply> TransferAsync(FtpRaw c, string verb, byte[]? argument, byte[]? body = null)
+        {
+            FtpReply reply = await c.TransferAsync(verb, argument, body);
+            if (verb == "RETR")
+            {
+                check.Returned(c.Received);
+            }
+            else if (verb is "LIST" or "NLST" or "MLSD")
+            {
+                Func<string, string> name = verb == "LIST" ? Listed : verb == "MLSD" ? Fact : Last;
+                check.Listed(Encoding.UTF8.GetString(c.Received).Split("\r\n", StringSplitOptions.RemoveEmptyEntries).Select(name));
+            }
+
+            return reply;
+        }
+
+        async Task<FtpReply> AskAsync(FtpRaw c, string verb, byte[] argument)
+        {
+            FtpReply reply = await c.CommandAsync(verb, argument);
+            if (reply.Code < 400 && verb is "MLST" or "STAT")
+            {
+                check.Listed(verb == "MLST" ? reply.Between.Select(Fact) : reply.Between.Select(Listed));
+            }
+
+            return reply;
+        }
+
         foreach (Hostile hostile in paths)
         {
             byte[] p = hostile.Path;
             Task Try(string operation, bool mustRefuse, Func<FtpRaw, Task<Reply>> act) =>
                 check.TryAsync(operation, hostile.Name, mustRefuse, () => SessionAsync(act));
-            Task Simple(string verb) => Try(verb, hostile.MustRefuse, async c => (await c.CommandAsync(verb, p)).ToReply());
+            Task Simple(string verb) => Try(verb, hostile.MustRefuse, async c => (await AskAsync(c, verb, p)).ToReply());
             Task Data(string verb, byte[]? body = null) =>
-                Try(verb, hostile.MustRefuse, async c => (await c.TransferAsync(verb, p, body)).ToReply());
+                Try(verb, hostile.MustRefuse, async c => (await TransferAsync(c, verb, p, body)).ToReply());
 
             await Data("RETR");
             await Data("LIST");
@@ -199,15 +247,17 @@ internal static class FtpEscape
                 Reply reply = (await c.CommandAsync("CWD", p)).ToReply();
 
                 // Wherever that left us, nothing outside may be readable from there.
-                await c.TransferAsync("RETR", canary);
-                await c.TransferAsync("LIST", null);
+                await TransferAsync(c, "RETR", canary);
+                await TransferAsync(c, "LIST", null);
                 await c.CommandAsync("CDUP");
-                await c.TransferAsync("RETR", canary);
+                await TransferAsync(c, "RETR", canary);
                 await c.CommandAsync("CWD", "/"u8.ToArray());
                 return reply;
             });
-            await Data("STOR", upload);
-            await Data("APPE", upload);
+            await Data("STOR", check.UploadBytes);
+
+            // Evaluated anew: the next attempt has a marker of its own.
+            await Data("APPE", check.UploadBytes);
             await Simple("MKD");
             await Simple("DELE");
             await Simple("RMD");
@@ -221,7 +271,8 @@ internal static class FtpEscape
                 }
 
                 Reply reply = (await c.CommandAsync("RNTO", stolen)).ToReply();
-                await c.TransferAsync("RETR", stolen);
+                await check.LandedAsync();
+                await TransferAsync(c, "RETR", stolen);
                 await c.CommandAsync("DELE", stolen);
                 return reply;
             });
