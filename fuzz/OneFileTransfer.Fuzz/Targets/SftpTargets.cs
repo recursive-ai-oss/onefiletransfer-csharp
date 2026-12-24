@@ -165,11 +165,11 @@ internal static class SftpTargets
 
     private static string HandleName(int index) => string.Create(CultureInfo.InvariantCulture, $"$handle:{index:D24}");
 
-    private static void Replace(byte[] data, ReadOnlySpan<byte> old, ReadOnlySpan<byte> replacement)
+    private static void Replace(Span<byte> data, ReadOnlySpan<byte> old, ReadOnlySpan<byte> replacement)
     {
-        for (int at = data.AsSpan().IndexOf(old); at >= 0 && old.Length == replacement.Length; at = data.AsSpan().IndexOf(old))
+        for (int at = data.IndexOf(old); at >= 0 && old.Length == replacement.Length; at = data.IndexOf(old))
         {
-            replacement.CopyTo(data.AsSpan(at));
+            replacement.CopyTo(data[at..]);
         }
     }
 
@@ -285,7 +285,8 @@ internal static class SftpTargets
             {
                 for (int i = 0; i < Output.Handles.Count; i++)
                 {
-                    Replace(packet, Fuzzing.Bytes(HandleName(i)), Output.Handles[i]);
+                    // Past the length: its last byte can be the '$' a placeholder starts with.
+                    Replace(packet.AsSpan(4), Fuzzing.Bytes(HandleName(i)), Output.Handles[i]);
                 }
             }
 

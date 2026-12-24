@@ -31,6 +31,7 @@ internal static class S3Targets
             "GET /bkt/o anon\nauthorization: AWS4-HMAC-SHA256 Credential=FUZZKEY/20200101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=00\nx-amz-date: 20200101T000000Z\nhost: s3.test\n\n",
             "GET /bkt/o?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=FUZZKEY%2F20200101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20200101T000000Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host&X-Amz-Signature=00 anon\n\n",
         ]),
+        ((string[])[ "PUT /bkt/a/1\n\nx", "PUT /bkt/b\n\ny", "GET /bkt?list-type=2&max-keys=1\n\n", "GET /bkt?list-type=2&max-keys=1&continuation-token={token}\n\n", "GET /bkt?list-type=2&delimiter=%2F&max-keys=1\n\n", "GET /bkt?list-type=2&delimiter=%2F&max-keys=1&continuation-token={token}\n\n" ]),
     ]).Select(requests => Fuzzing.Bytes(string.Join("\n~\n", requests)));
 
     // Requests against the handler. They are signed here, so that what is behind the signature is reached; one that brings
@@ -45,7 +46,7 @@ internal static class S3Targets
             BaseHostName = "s3.test",
             OnError = sandbox.Report,
         });
-        var remembered = new Dictionary<string, string>(StringComparer.Ordinal) { ["{upload}"] = "none", ["{etag}"] = "\"none\"" };
+        var remembered = new Dictionary<string, string>(StringComparer.Ordinal) { ["{upload}"] = "none", ["{etag}"] = "\"none\"", ["{token}"] = "none" };
         foreach (byte[] record in Fuzzing.Split(data, "\n~\n", 16))
         {
             if (ScriptedRequest.Read(record, remembered) is not { } request)
@@ -72,10 +73,17 @@ internal static class S3Targets
                 remembered["{upload}"] = upload.Groups[1].Value;
             }
 
+            if (Regex.Match(body, "<NextContinuationToken>([^<]+)</NextContinuationToken>", RegexOptions.NonBacktracking) is { Success: true } token)
+            {
+                remembered["{token}"] = token.Groups[1].Value;
+            }
+
             // What the server writes is well formed.
             if (body.StartsWith("<?xml", StringComparison.Ordinal))
             {
-                using var reader = XmlReader.Create(new MemoryStream(exchange.Response));
+                // A listing repeats the prefix or delimiter asked for, and one with a control character can only be written as a
+                // character reference that XML 1.0 does not allow: the service's own way, for which it offers encoding-type=url.
+                using var reader = XmlReader.Create(new MemoryStream(exchange.Response), new XmlReaderSettings { CheckCharacters = false });
                 try
                 {
                     while (reader.Read())
