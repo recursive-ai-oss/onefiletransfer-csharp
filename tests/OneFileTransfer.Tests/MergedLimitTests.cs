@@ -61,6 +61,52 @@ public sealed class MergedLimitTests
         Assert.Equal([part], await store.ListPartsAsync(path, id));
     }
 
+    // What a listing is read for must all be among the fields it asks for.
+    [Fact]
+    public async Task AGcsListingAsksForEveryFieldItReads()
+    {
+        Dictionary<string, string> item = new()
+        {
+            ["name"] = "d/f",
+            ["size"] = "7",
+            ["generation"] = "42",
+            ["updated"] = "2026-01-02T03:04:05Z",
+            ["md5Hash"] = "XUFAKrxLKna5cZ2REBfFkg==",
+        };
+        var handler = new FakeHandler((request, _) =>
+        {
+            string query = Uri.UnescapeDataString(request.RequestUri!.Query);
+            string fields = query[(query.IndexOf("fields=", StringComparison.Ordinal) + 7)..].Split('&')[0];
+            string[] items = fields[(fields.IndexOf('(') + 1)..fields.IndexOf(')')].Split(',');
+            string[] top = fields[(fields.IndexOf(')') + 2)..].Split(',');
+            var reply = new List<string> { "\"items\":[{" + string.Join(',', item.Where(p => items.Contains(p.Key)).Select(p => $"\"{p.Key}\":\"{p.Value}\"")) + "}]" };
+            if (top.Contains("prefixes"))
+            {
+                reply.Add("\"prefixes\":[\"d/g/\"]");
+            }
+
+            if (top.Contains("nextPageToken"))
+            {
+                reply.Add("\"nextPageToken\":\"more\"");
+            }
+
+            return FakeHandler.Reply(HttpStatusCode.OK, "{" + string.Join(',', reply) + "}");
+        });
+        var client = new GcsClient(new GcsClientSettings
+        {
+            Credentials = GoogleCredentialProviders.Static(new GoogleAccessToken("test-token")),
+            HttpHandler = handler,
+        });
+
+        ObjectPage page = await client.ListObjectsAsync("bucket", "d/", "/");
+
+        ObjectItem file = page.Items[0];
+        Assert.Equal(("d/f", 7L, "42", item["md5Hash"]), (file.Key, file.Length, file.ETag, file.ContentMd5));
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), file.LastModified);
+        Assert.Equal(("d/g/", true), (page.Items[1].Key, page.Items[1].IsPrefix));
+        Assert.Equal("more", page.ContinuationToken);
+    }
+
     [Fact]
     public async Task PartsThatOnlyClaimTheirLengthDoNotShutOtherUsersOut()
     {
