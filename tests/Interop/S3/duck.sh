@@ -32,12 +32,17 @@ if [ -z "${DUCK_INSIDE:-}" ]; then
     repo=$(realpath "$here/../../..")
     oft_bridge_out "$WORK"
     status=0
+    # Whatever of this run lies below the home directory is mounted again, read-only, over the directory that replaces it.
+    keep=()
+    for dir in "$(realpath "$DUCK_ROOT")" "$(dirname "$(realpath "$S3_DLL")")" ${STORE_DLL:+"$(dirname "$(realpath "$STORE_DLL")")"}; do
+        keep+=(--ro-bind "$dir" "$dir")
+    done
     env -i ${OFT_TARGET:+OFT_TARGET="$OFT_TARGET" OFT_TARGET_ENDPOINT="${OFT_TARGET_ENDPOINT:-}" OFT_TARGET_BUCKET="${OFT_TARGET_BUCKET:-}" STORE_DLL="${STORE_DLL:-}" OFT_COPIES="$WORK/copies"} PATH="$dotnet_root:/usr/bin:/bin" HOME="$account_home" LANG=C.UTF-8 XDG_RUNTIME_DIR="$WORK/xdg" DUCK_INSIDE=1 \
         DUCK_ROOT="$(realpath "$DUCK_ROOT")" S3_DLL="$(realpath "$S3_DLL")" WORK="$WORK" \
         DOTNET_ROOT="$dotnet_root" DOTNET_CLI_TELEMETRY_OPTOUT=1 \
         bwrap --die-with-parent --unshare-net --unshare-pid --dev-bind / / --proc /proc --tmpfs /tmp \
         --bind "$WORK/home" "$account_home" --ro-bind "$dotnet_root" "$dotnet_root" \
-        --ro-bind "$repo" "$repo" --bind "$WORK" "$WORK" "$here/duck.sh" || status=$?
+        --ro-bind "$repo" "$repo" "${keep[@]}" --bind "$WORK" "$WORK" "$here/duck.sh" || status=$?
     [ -z "${oft_bridge_pid:-}" ] || kill "$oft_bridge_pid" 2>/dev/null
     exit $status
 fi
