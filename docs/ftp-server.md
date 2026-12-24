@@ -96,7 +96,7 @@ An upload that is cut off is kept for resume where the storage target can, and d
 
 ## Limits and stopping
 
-The host's limits apply: connections overall and per address (421), command length (8 KiB; 500 and close), time to log in including the TLS handshake (1 minute), idle time for the control connection and for each read or write on a data connection (5 minutes), and file size. Establishing a data connection, handshake included, has its own timeout (30 seconds). Transfers use a fixed buffer, and listings are sent as they are read.
+The host's limits apply: connections overall and per address and sessions per user (421), command length (8 KiB; 500 and close), time to log in including the TLS handshake (1 minute), idle time for the control connection and for each read or write on a data connection (5 minutes), and file size. Establishing a data connection, handshake included, has its own timeout (30 seconds). Transfers use a fixed buffer, and listings are sent as they are read.
 
 A graceful stop closes idle connections with 421 and lets transfers finish until the caller's patience runs out, then cuts them off (keeping uploads as above). A client that has just transferred a file may still ask after it: until 2 seconds after the transfer's final reply, `SIZE`, `MDTM`, `MFMT`, `MLST`, `NOOP` and `QUIT` are answered. Any other command gets 421, and then the connection is closed. RFC 959 allows 421 as the answer to any command once the server knows it must shut down, and its alternating dialogue (section 5.4) is why the reply does not arrive unasked right behind a 226.
 

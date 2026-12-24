@@ -331,6 +331,14 @@ public sealed class TransferHost
 
     internal const string BusyErrorCode = "ServerBusy";
 
+    internal const string SessionLimitErrorCode = "TooManySessions";
+
+    internal const string PendingUploadLimitErrorCode = "TooManyPendingUploads";
+
+    // Too many right now, as against too large: the same request can succeed later, and a client has to be told so.
+    internal static bool IsTryLater(Exception error) =>
+        error is LimitExceededException { ErrorCode: BusyErrorCode or SessionLimitErrorCode or PendingUploadLimitErrorCode };
+
     internal int LoginsWaiting => _throttle.Waiting;
 
     // For a protocol whose peers are judged only after the fact: refuses one that is serving a wait, and nobody else.
@@ -555,7 +563,7 @@ public sealed class TransferHost
         if (!admitted)
         {
             Audit(connection, AuditAction.Login, AuditOutcome.Denied, user.Name, detail: "too many sessions");
-            throw new LimitExceededException("Too many sessions for this user.");
+            throw new LimitExceededException("Too many sessions for this user.") { ErrorCode = SessionLimitErrorCode };
         }
 
         session.CutOffWhenEnded();

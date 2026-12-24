@@ -29,7 +29,7 @@ public sealed partial class TransferSession
         if (Ledger.PendingUploads(User.Name) >= Host.Limits.MaxPendingUploadsPerUser)
         {
             Audit(AuditAction.Upload, AuditOutcome.Denied, path, "too many pending uploads");
-            throw new LimitExceededException("Too many pending uploads.");
+            throw new LimitExceededException("Too many pending uploads.") { ErrorCode = TransferHost.PendingUploadLimitErrorCode };
         }
 
         VirtualPath storePath = StorePath(path);

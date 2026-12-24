@@ -184,7 +184,9 @@ A request head the HTTP server cannot read, such as one with unencoded non-ASCII
 `InvalidRequest`. Behind ASP.NET Core, Kestrel refuses such a request itself, with no error document.
 
 Refusals carry the S3 error code. Permission and hook refusals are `AccessDenied`, a full quota is `QuotaExceeded`, a file over
-the size limit `EntityTooLarge`, and a failure of the storage target `ServiceUnavailable`.
+the size limit `EntityTooLarge`, and a failure of the storage target `ServiceUnavailable`. A request from a user who already has
+as many sessions as allowed, and a multipart upload over the number that may be pending, get `503 SlowDown` with `Retry-After`
+([limits](limits.md#sessions-and-pending-uploads)).
 
 ## Tested clients
 

@@ -275,7 +275,7 @@ public sealed class FileUpload : IAsyncDisposable
                 }
 
                 await EndAsync(State.Aborted, AuditOutcome.Denied, "too many pending uploads").ConfigureAwait(false);
-                throw new LimitExceededException("Too many pending uploads.");
+                throw new LimitExceededException("Too many pending uploads.") { ErrorCode = TransferHost.PendingUploadLimitErrorCode };
             }
 
             await _session.StoreCallAsync(

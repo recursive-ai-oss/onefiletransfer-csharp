@@ -109,7 +109,7 @@ public sealed partial class WebDavHandler
             {
                 // The certificate names nobody: ask for a password instead.
             }
-            catch (LimitExceededException e) when (e.ErrorCode == TransferHost.BusyErrorCode)
+            catch (LimitExceededException)
             {
                 exchange.StatusCode = 503;
                 exchange.ResponseHeaders["Retry-After"] = "1";

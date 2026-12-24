@@ -5,7 +5,7 @@ public static class HttpStatus
 {
     /// <summary>
     /// The status for a failure: authentication 401 (429 while backing off), permission and rejection 403, not found 404,
-    /// conflict 409, limit 413, protocol 400, not supported 501, storage 502, quota 507, anything else 500. A
+    /// conflict 409, limit 413 (503 when there are too many at once rather than too much), protocol 400, not supported 501, storage 502, quota 507, anything else 500. A
     /// <see cref="FileTransferException.ReplyCode"/> from 400 to 599 wins, except for storage failures, whose code came from
     /// the server behind the store.
     /// </summary>
@@ -28,7 +28,7 @@ public static class HttpStatus
             FailureKind.Permission or FailureKind.Rejected => 403,
             FailureKind.NotFound => 404,
             FailureKind.Conflict => 409,
-            FailureKind.Limit => failure.ErrorCode == Sessions.TransferHost.BusyErrorCode ? 503 : 413,
+            FailureKind.Limit => Sessions.TransferHost.IsTryLater(failure) ? 503 : 413,
             FailureKind.Protocol => 400,
             FailureKind.NotSupported => 501,
             FailureKind.RemoteStorage => 502,

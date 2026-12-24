@@ -31,8 +31,9 @@ The callbacks and `RunAsync` are described in [events and commits](events-and-co
 
 Basic over TLS, with the password check cached as described in [the HTTP server notes](http-server.md). A client
 certificate that the TLS settings accept is tried first when there is no `Authorization` field; one the provider does not
-know gets the password challenge. Plaintext needs `AllowBasicOverPlaintext`. A password that is not valid UTF-8 is read as
-Latin-1.
+know gets the password challenge. A request from a user who already has as many sessions as allowed gets 503 with
+`Retry-After`, however it logs in ([limits](limits.md#sessions-and-pending-uploads)). Plaintext needs
+`AllowBasicOverPlaintext`. A password that is not valid UTF-8 is read as Latin-1.
 
 ## Paths
 

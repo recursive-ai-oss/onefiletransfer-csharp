@@ -41,6 +41,14 @@ Only so many logins from one address are in progress at once (fewer once it has 
 
 When no place comes free, or there is no room to wait, the client is told that the server is busy: S3 `503 SlowDown`, the other HTTP logins 503 with `Retry-After` (AS2 as well), FTP `421`. SSH has no such answer, so over SFTP the login is refused. The audit record is a denied login with a detail beginning `server busy`, nothing counts towards back-off, and code of your own gets a `LimitExceededException` whose `ErrorCode` is `ServerBusy`.
 
+## Sessions and pending uploads
+
+Each HTTP request in progress is one session of its user, and so is each FTP or SFTP login. One more than `MaxSessionsPerUser` is refused at once, and the client is told to try again: S3 `503 SlowDown`, WebDAV and AS2 503, all with `Retry-After`, and FTP `421`. Over SFTP the login is refused. It is not a failed login and nothing counts towards back-off. The audit record is a denied login with the detail `too many sessions`, and code of your own gets a `LimitExceededException` whose `ErrorCode` is `TooManySessions`.
+
+An HTTP request does not wait for a session to come free: a session lasts as long as its request, so there is no telling how long the wait would be, and S3 tools send a request again after a 503. A tool that runs far more requests at once than a user may have can still use up its retries; lower its concurrency or raise the limit.
+
+A multipart upload begun when the user already has `MaxPendingUploadsPerUser` pending gets `503 SlowDown` too (`ErrorCode` `TooManyPendingUploads`). A place comes free when an upload is completed or aborted.
+
 ## HTTP response rate
 
 A response has to be taken at 240 bytes per second or better once 30 seconds of waiting are used up, or the connection is reset. These are the figures used for request bodies, and the rate is also the documented default of ASP.NET Core's Kestrel for responses: far below any link a person would use (a 56 kbit/s modem carries about 7 kB a second), so it only removes peers that are not really receiving. Only time spent waiting for the peer counts, over the whole connection, and bytes the operating system has accepted into its buffers count as taken. So a fast start earns time, and with large buffers a peer that stops reading altogether is usually closed by the idle timeout (5 minutes for one write) before the rate runs out. Raise `MinResponseBytesPerSecond` to be stricter. Hosting on Kestrel uses Kestrel's limits instead.
