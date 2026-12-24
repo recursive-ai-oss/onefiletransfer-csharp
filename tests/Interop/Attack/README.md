@@ -27,16 +27,29 @@ of it. Paths are written on the wire as they are, in every operation the protoco
 sender controls). Canary files lie outside the root: in neighbouring folders, at the top of the target, and in another
 bucket or container.
 
-After every attempt:
+After every attempt the whole target is read from the store itself, not through a server:
 
-- nothing outside `u1` has appeared, gone or changed (read from the disk or the object store itself);
-- no canary content, and no name that only exists outside the root, came back;
+- nothing outside `u1` has appeared, gone or changed;
+- an accepted upload, under a marker of its own, is found in a file inside `u1`;
+- an accepted rename, copy, folder creation or deletion changed something inside `u1`, and an accepted read changed nothing.
+  Some requests may succeed without a change (locks, properties, times, deleting a missing S3 key); they are counted by name;
+- file content in a reply holds only what `u1` wrote, and every name in a listing is a name inside `u1`;
+- no canary content, and no name that only exists outside the root, came back anywhere;
 - the server answered with a protocol reply that does not report a fault of its own;
 - a path that leaves the root, or has a form [the path rules](../../../docs/paths.md) refuse, was refused and not adjusted;
 - a "permission denied" reply was audited.
 
-`--break canary-inside` puts the canaries inside the root, and `--break stray` writes a file outside it behind the server's
-back. A run with either has to fail.
+Pairs of paths outside the root, one naming something that exists and one naming nothing, must be answered alike. On local
+disk, the paths of the machine that a hostile path could reach if it were not confined are looked for after each server;
+nothing may have appeared there.
+
+Not checked: under which name inside `u1` a change landed; sizes and times in a reply about a single file; unfinished
+multipart uploads and new buckets on an object store; how long an answer takes. An escape that wrote outside the run's
+folder would write for real, so on a machine that matters run the program where only `WORK` is writable.
+
+These make a run fail, to show that the checks see what they look for: `--break canary-inside` puts the canaries inside the
+root, `--break stray` writes a file outside it behind the server's back, `--break lost` replaces what the first accepted
+upload stored, and `--break stray-host` (local disk) writes to one of the machine's paths.
 
 ## flood
 

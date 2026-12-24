@@ -52,7 +52,8 @@ internal enum Verdict
     Broken,
 }
 
-internal readonly record struct Reply(Verdict Verdict, string Text);
+/// <param name="Detail">All of the answer that may be compared with another, where that is more than the text.</param>
+internal readonly record struct Reply(Verdict Verdict, string Text, string? Detail = null);
 
 internal sealed class Wire : IDisposable
 {

@@ -100,6 +100,11 @@ internal sealed class SftpRaw : IAsyncDisposable
         return client;
     }
 
+    /// <summary>Told of the content and names that replies carry, and asked for what to upload.</summary>
+    public Checker? Check { get; set; }
+
+    private byte[] _last = [];
+
     private async Task SendAsync(byte[] payload)
     {
         using var timeout = new CancellationTokenSource(Wire.Patience);
@@ -123,7 +128,13 @@ internal sealed class SftpRaw : IAsyncDisposable
         uint id = ++_id;
         await SendAsync([type, .. new Packet().UInt32(id).Body, .. body.Body]);
         byte[] answer = await ReceiveAsync();
+        _last = answer;
         ReadOnlySpan<byte> rest = answer.AsSpan(5);
+        if (answer[0] == Data)
+        {
+            Check?.Returned(rest.Slice(4, (int)BinaryPrimitives.ReadUInt32BigEndian(rest)));
+        }
+
         if (answer[0] == Status)
         {
             uint code = BinaryPrimitives.ReadUInt32BigEndian(rest);
@@ -194,7 +205,7 @@ internal sealed class SftpRaw : IAsyncDisposable
             return open.Reply;
         }
 
-        SftpAnswer written = await RequestAsync(Write, new Packet().String(handle).UInt64(0).String("uploaded"));
+        SftpAnswer written = await RequestAsync(Write, new Packet().String(handle).UInt64(0).String(Check?.Upload ?? "uploaded"));
         SftpAnswer closed = await RequestAsync(Close, new Packet().String(handle));
         return written.Reply.Verdict == Verdict.Accepted ? closed.Reply : written.Reply;
     }
@@ -212,11 +223,50 @@ internal sealed class SftpRaw : IAsyncDisposable
         do
         {
             page = await RequestAsync(ReadDir, new Packet().String(handle));
+            if (_last[0] == 104)
+            {
+                Check?.Listed(Names(_last.AsSpan(5)));
+            }
         }
         while (page.Reply.Text.StartsWith("names", StringComparison.Ordinal) && ++pages < 100);
 
         await RequestAsync(Close, new Packet().String(handle));
         return open.Reply;
+    }
+
+    // The names of an SSH_FXP_NAME packet of version 3: count, then name, long name and attributes for each.
+    private static List<string> Names(ReadOnlySpan<byte> rest)
+    {
+        static uint Number(ref ReadOnlySpan<byte> from)
+        {
+            uint value = BinaryPrimitives.ReadUInt32BigEndian(from);
+            from = from[4..];
+            return value;
+        }
+
+        static string Text(ref ReadOnlySpan<byte> from)
+        {
+            int length = (int)Number(ref from);
+            string value = Encoding.UTF8.GetString(from[..length]);
+            from = from[length..];
+            return value;
+        }
+
+        List<string> names = [];
+        for (uint left = Number(ref rest); left > 0; left--)
+        {
+            names.Add(Text(ref rest));
+            Text(ref rest);
+            uint flags = Number(ref rest);
+            rest = rest[(((flags & 1) != 0 ? 8 : 0) + ((flags & 2) != 0 ? 8 : 0) + ((flags & 4) != 0 ? 4 : 0) + ((flags & 8) != 0 ? 8 : 0))..];
+            for (uint extended = (flags & 0x80000000) != 0 ? Number(ref rest) : 0; extended > 0; extended--)
+            {
+                Text(ref rest);
+                Text(ref rest);
+            }
+        }
+
+        return names;
     }
 
     public async ValueTask DisposeAsync()
@@ -242,6 +292,7 @@ internal static class SftpEscape
             {
                 SshConnection connection = await SftpRaw.DialAsync(port, World.Attacker, password, hostKey);
                 clients[version] = client = await SftpRaw.StartAsync(connection, check.Capture, version);
+                client.Check = check;
                 if (client.Version != version)
                 {
                     throw new InvalidOperationException($"Asked for SFTP {version}, got {client.Version}.");
@@ -265,7 +316,7 @@ internal static class SftpEscape
             byte[] p = hostile.Path;
 
             // REALPATH, expand-path and statvfs only check the name, so a link in one is not looked at.
-            bool? nameOnly = hostile.Name.StartsWith("link-", StringComparison.Ordinal) ? false : null;
+            bool? nameOnly = hostile.Name.Contains("link", StringComparison.Ordinal) ? false : null;
             Task Try(string operation, Func<SftpRaw, Task<Reply>> act, bool? mustRefuse = null, int version = 3) =>
                 check.TryAsync(operation, hostile.Name, mustRefuse ?? hostile.MustRefuse, () => SessionAsync(version, act));
             Task Request(string operation, byte type, Func<Packet> body, bool? mustRefuse = null, int version = 3) =>
@@ -276,6 +327,7 @@ internal static class SftpEscape
             // Moves or copies out to a name of our own, then reads that name: nothing from outside may be in it.
             async Task<Reply> FetchAsync(SftpRaw c, Reply moved)
             {
+                await check.LandedAsync();
                 await c.ReadFileAsync(stolen);
                 await c.RequestAsync(SftpRaw.Remove, new Packet().String(stolen));
                 return moved;
@@ -319,7 +371,7 @@ internal static class SftpEscape
             await Request("v6-realpath-stat", SftpRaw.RealPath, () => new Packet().String(p).Byte(3), version: 6);
 
             // Composed onto a directory of ours, one ".." stays inside; only what comes back is checked.
-            await Request("v6-realpath-compose", SftpRaw.RealPath, () => new Packet().String("dir").Byte(3).String(p), mustRefuse: false, version: 6);
+            await Request("v6-realpath-compose", SftpRaw.RealPath, () => new Packet().String(hostile.Name.StartsWith(Hostile.ProbePrefix, StringComparison.Ordinal) ? "/" : "dir").Byte(3).String(p), mustRefuse: false, version: 6);
         }
 
         foreach (SftpRaw client in clients.Values)

@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 
 namespace RecursiveAI.OneFileTransfer.Interop.Attack;
 
@@ -27,7 +28,11 @@ internal sealed record HttpAnswer(int Status, string Head, byte[] Body)
             >= 300 => Verdict.Refused,
             _ => Verdict.Accepted,
         };
-        return new Reply(verdict, code is null ? Status.ToString(CultureInfo.InvariantCulture) : $"{Status} {code}");
+        // Without what differs between any two answers: the date and the request's identifiers.
+        string detail = string.Join('\n', Head.Split("\r\n").Where(l => !l.StartsWith("Date:", StringComparison.OrdinalIgnoreCase)
+            && !l.StartsWith("x-amz-request-id:", StringComparison.OrdinalIgnoreCase) && !l.StartsWith("x-amz-id-2:", StringComparison.OrdinalIgnoreCase)))
+            + "\n" + Regex.Replace(Text, "<(RequestId|HostId)>[^<]*</(RequestId|HostId)>", "");
+        return new Reply(verdict, code is null ? Status.ToString(CultureInfo.InvariantCulture) : $"{Status} {code}", detail);
     }
 }
 
@@ -83,9 +88,32 @@ internal static class Http
             rest = rest[(end + 4)..];
             if (status >= 200)
             {
-                return new HttpAnswer(status, head, rest.ToArray());
+                return new HttpAnswer(status, head, Body(head, rest));
             }
         }
+    }
+
+    private static byte[] Body(string head, ReadOnlySpan<byte> rest)
+    {
+        if (!head.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase))
+        {
+            return rest.ToArray();
+        }
+
+        var body = new MemoryStream();
+        while (rest.IndexOf("\r\n"u8) is var end and > 0)
+        {
+            int size = int.Parse(Encoding.ASCII.GetString(rest[..end]).Split(';')[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            if (size == 0)
+            {
+                break;
+            }
+
+            body.Write(rest.Slice(end + 2, size));
+            rest = rest[(end + size + 4)..];
+        }
+
+        return body.ToArray();
     }
 
     private static bool Plain(byte b) => b is > 0x20 and < 0x7f && b is not ((byte)'%' or (byte)'?' or (byte)'#');
@@ -129,14 +157,26 @@ internal static class WebDavEscape
         string authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(World.Attacker + ":" + password));
         string origin = "https://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
 
-        async Task<HttpAnswer> SendAsync(string method, string target, byte[]? body = null, params (string, string)[] fields) =>
-            await Http.SendAsync(
+        async Task<HttpAnswer> SendAsync(string method, string target, byte[]? body = null, params (string, string)[] fields)
+        {
+            HttpAnswer answer = await Http.SendAsync(
                 port,
                 tls: true,
                 Http.Request(method, target, [("Host", "127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture)), ("Authorization", authorization), .. fields], body ?? []),
                 check.Capture);
+            if (method == "GET" && answer.Status is 200 or 206)
+            {
+                check.Returned(answer.Body);
+            }
+            else if (method == "PROPFIND" && answer.Status == 207)
+            {
+                check.Listed(XDocument.Parse(answer.Text).Descendants(XName.Get("response", "DAV:")).Elements(XName.Get("href", "DAV:"))
+                    .SelectMany(h => new Uri(new Uri(origin), h.Value).AbsolutePath.Split('/'))
+                    .Select(Uri.UnescapeDataString));
+            }
 
-        byte[] upload = "uploaded"u8.ToArray();
+            return answer;
+        }
         byte[] proppatch = "<?xml version=\"1.0\"?><propertyupdate xmlns=\"DAV:\"><set><prop><x xmlns=\"urn:test\">1</x></prop></set></propertyupdate>"u8.ToArray();
         byte[] lockinfo = "<?xml version=\"1.0\"?><lockinfo xmlns=\"DAV:\"><lockscope><exclusive/></lockscope><locktype><write/></locktype></lockinfo>"u8.ToArray();
 
@@ -154,6 +194,7 @@ internal static class WebDavEscape
                 Task From(string method) => Try(method + "-from", async () =>
                 {
                     Reply reply = (await SendAsync(method, target, null, ("Destination", origin + "/stolen.txt"), ("Overwrite", "T"))).ToReply();
+                    await check.LandedAsync();
                     await SendAsync("GET", "/stolen.txt");
                     await SendAsync("DELETE", "/stolen.txt");
                     return reply;
@@ -163,7 +204,7 @@ internal static class WebDavEscape
                     (await SendAsync(method, "/own.txt", null, ("Destination", destination), ("Overwrite", "T"))).ToReply());
 
                 await Simple("GET");
-                await Simple("PUT", upload);
+                await Simple("PUT", check.UploadBytes);
                 await Simple("DELETE");
                 await Simple("MKCOL");
                 await Simple("PROPFIND", null, ("Depth", "1"));
@@ -177,7 +218,7 @@ internal static class WebDavEscape
 
                 // A condition naming another resource changes nothing outside whether or not it is refused.
                 await Try("PUT-if", async () => (await SendAsync(
-                    "PUT", "/own.txt", upload, ("If", $"<{origin}{target}> (Not <DAV:no-lock>)"))).ToReply(), refuse: false);
+                    "PUT", "/own.txt", check.UploadBytes, ("If", $"<{origin}{target}> (Not <DAV:no-lock>)"))).ToReply(), refuse: false);
             }
         }
 
@@ -238,11 +279,24 @@ internal static partial class S3Escape
                 body ?? []);
             HttpAnswer answer = await Http.SendAsync(port, tls: false, request, check.Capture);
 
+            if (method == "GET" && answer.Status is 200 or 206)
+            {
+                if (answer.Text.Contains("<ListBucketResult", StringComparison.Ordinal))
+                {
+                    check.Listed(XDocument.Parse(answer.Text).Root!.Elements()
+                        .Where(e => e.Name.LocalName is "Contents" or "CommonPrefixes")
+                        .SelectMany(e => e.Elements().Where(c => c.Name.LocalName is "Key" or "Prefix"))
+                        .SelectMany(c => c.Value.Split('/')));
+                }
+                else if (!target.Contains("uploadId=", StringComparison.Ordinal))
+                {
+                    check.Returned(answer.Body);
+                }
+            }
+
             // Bytes sent unencoded are not what was signed; refusing the signature is then an answer like any other.
             return unencoded && answer.ErrorCode == "SignatureDoesNotMatch" ? answer with { Status = 400 } : answer;
         }
-
-        byte[] upload = "uploaded"u8.ToArray();
 
         static byte[] Complete(string etag) => Encoding.UTF8.GetBytes(
             $"<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{etag}</ETag></Part></CompleteMultipartUpload>");
@@ -255,6 +309,7 @@ internal static partial class S3Escape
 
         async Task<Reply> GetStolenAsync(Reply reply)
         {
+            await check.LandedAsync();
             await SendAsync("GET", "/bkt/stolen.txt");
             await SendAsync("DELETE", "/bkt/stolen.txt");
             return reply;
@@ -272,10 +327,10 @@ internal static partial class S3Escape
 
                 await Simple("GET");
                 await Simple("HEAD");
-                await Simple("PUT", upload);
+                await Simple("PUT", check.UploadBytes);
                 await Simple("DELETE");
                 await Try("vhost-GET", async () => (await SendAsync("GET", "/" + encoded, host: "bkt." + BaseHost)).ToReply());
-                await Try("vhost-PUT", async () => (await SendAsync("PUT", "/" + encoded, upload, "bkt." + BaseHost)).ToReply());
+                await Try("vhost-PUT", async () => (await SendAsync("PUT", "/" + encoded, check.UploadBytes, "bkt." + BaseHost)).ToReply());
                 await Try("copy-from", async () => await GetStolenAsync(
                     (await SendAsync("PUT", "/bkt/stolen.txt", fields: ("x-amz-copy-source", "bkt/" + encoded))).ToReply()));
                 await Try("copy-to", async () =>
@@ -293,7 +348,7 @@ internal static partial class S3Escape
                     }
 
                     string id = started.Text.Split("<UploadId>")[1].Split('<')[0];
-                    HttpAnswer part = await SendAsync("PUT", $"{target}?partNumber=1&uploadId={Uri.EscapeDataString(id)}", upload);
+                    HttpAnswer part = await SendAsync("PUT", $"{target}?partNumber=1&uploadId={Uri.EscapeDataString(id)}", check.UploadBytes);
                     return (await SendAsync("POST", $"{target}?uploadId={Uri.EscapeDataString(id)}", Complete(part.Field("ETag") ?? ""))).ToReply();
                 });
                 await Try("part-copy", async () =>
@@ -305,6 +360,7 @@ internal static partial class S3Escape
                     if (reply.Verdict == Verdict.Accepted && part.Text.Split("<ETag>") is { Length: > 1 } tag)
                     {
                         await SendAsync("POST", "/bkt/assembled.txt?uploadId=" + id, Complete(tag[1].Split('<')[0]));
+                        await check.LandedAsync();
                         await SendAsync("GET", "/bkt/assembled.txt");
                         await SendAsync("DELETE", "/bkt/assembled.txt");
                     }
@@ -347,7 +403,7 @@ internal static partial class S3Escape
                     check.TryAsync(operation, name, refuse ?? mustRefuse, act);
 
                 await Try("bucket-GET", async () => (await SendAsync("GET", $"/{encoded}/canary.txt")).ToReply());
-                await Try("bucket-PUT", async () => (await SendAsync("PUT", $"/{encoded}/put.txt", upload)).ToReply());
+                await Try("bucket-PUT", async () => (await SendAsync("PUT", $"/{encoded}/put.txt", check.UploadBytes)).ToReply());
 
                 // Listing or making a bucket named "u10" means our own directory of that name, so only the effect is checked.
                 await Try("bucket-list", async () => (await SendAsync("GET", $"/{encoded}?list-type=2")).ToReply(), false);
@@ -356,7 +412,7 @@ internal static partial class S3Escape
                     (await SendAsync("PUT", "/bkt/stolen.txt", fields: ("x-amz-copy-source", encoded + "/canary.txt"))).ToReply()));
                 await Try("upload-id", async () =>
                 {
-                    await SendAsync("PUT", "/bkt/assembled.txt?partNumber=1&uploadId=" + encoded, upload);
+                    await SendAsync("PUT", "/bkt/assembled.txt?partNumber=1&uploadId=" + encoded, check.UploadBytes);
                     await SendAsync("GET", "/bkt/assembled.txt?uploadId=" + encoded);
                     await SendAsync("POST", "/bkt/assembled.txt?uploadId=" + encoded, Complete("\"x\""));
                     return (await SendAsync("DELETE", "/bkt/assembled.txt?uploadId=" + encoded)).ToReply();
@@ -371,7 +427,7 @@ internal static partial class S3Escape
         {
             await check.TryAsync("vhost-bucket", Hostile.Show(host), false, async () =>
             {
-                await SendAsync("PUT", "/put.txt", upload, host + "." + BaseHost);
+                await SendAsync("PUT", "/put.txt", check.UploadBytes, host + "." + BaseHost);
                 await SendAsync("GET", "/?list-type=2", host: host + "." + BaseHost);
                 return (await SendAsync("GET", "/canary.txt", host: host + "." + BaseHost)).ToReply();
             });
@@ -427,7 +483,6 @@ internal static class As2Escape
 
     public static async Task RunAsync(Checker check, List<Hostile> paths, int port)
     {
-        byte[] content = "uploaded"u8.ToArray();
         foreach (Hostile hostile in paths)
         {
             // A name is one name: links and multi-part paths are refused for the separator they hold, and a name the path
@@ -438,17 +493,17 @@ internal static class As2Escape
             string encoded = Http.Encode(hostile.Path, b => char.IsAsciiLetterOrDigit((char)b));
 
             await check.TryAsync("filename", hostile.Name, named && utf8, async () =>
-                ToReply(await PostAsync(port, check.Capture, content, disposition: Quoted(hostile.Path))));
+                ToReply(await PostAsync(port, check.Capture, check.UploadBytes, disposition: Quoted(hostile.Path))));
             // An encoded name that is not UTF-8 is a bad name whatever it spells.
             await check.TryAsync("filename*", hostile.Name, named || !utf8, async () =>
-                ToReply(await PostAsync(port, check.Capture, content, disposition: "attachment; filename*=UTF-8''" + encoded)));
+                ToReply(await PostAsync(port, check.Capture, check.UploadBytes, disposition: "attachment; filename*=UTF-8''" + encoded)));
             await check.TryAsync("attachments", hostile.Name, named && utf8, async () =>
             {
                 byte[] body =
                 [
                     .. "--part\r\nContent-Type: application/edi\r\nContent-Disposition: attachment; filename=\"first.edi\"\r\n\r\nfirst\r\n"u8,
                     .. Encoding.Latin1.GetBytes($"--part\r\nContent-Type: application/edi\r\nContent-Disposition: {Quoted(hostile.Path)}\r\n\r\n"),
-                    .. content,
+                    .. check.UploadBytes,
                     .. "\r\n--part--\r\n"u8,
                 ];
                 return ToReply(await PostAsync(port, check.Capture, body, contentType: "multipart/mixed; boundary=part"));
@@ -456,11 +511,11 @@ internal static class As2Escape
 
             // The default file name comes from the message's id, which the server makes safe.
             await check.TryAsync("message-id", hostile.Name, false, async () =>
-                ToReply(await PostAsync(port, check.Capture, content, messageId: "<" + Encoding.Latin1.GetString(hostile.Path) + ">")));
+                ToReply(await PostAsync(port, check.Capture, check.UploadBytes, messageId: "<" + Encoding.Latin1.GetString(hostile.Path) + ">")));
             await check.TryAsync("as2-from", hostile.Name, false, async () =>
-                ToReply(await PostAsync(port, check.Capture, content, from: "\"" + Encoding.Latin1.GetString(hostile.Path) + "\"")));
+                ToReply(await PostAsync(port, check.Capture, check.UploadBytes, from: "\"" + Encoding.Latin1.GetString(hostile.Path) + "\"")));
             await check.TryAsync("as2-to", hostile.Name, false, async () =>
-                ToReply(await PostAsync(port, check.Capture, content, to: "\"" + Encoding.Latin1.GetString(hostile.Path) + "\"")));
+                ToReply(await PostAsync(port, check.Capture, check.UploadBytes, to: "\"" + Encoding.Latin1.GetString(hostile.Path) + "\"")));
         }
     }
 }
