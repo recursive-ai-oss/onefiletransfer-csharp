@@ -21,6 +21,9 @@ internal sealed class UsageLedger
     /// <summary>The quota reserved for each suspended upload. Guarded by <see cref="SyncRoot"/>.</summary>
     public Dictionary<(VirtualPath StorePath, string UserName), long> Suspended { get; } = [];
 
+    /// <summary>Uploads that are still open, neither stored, suspended nor discarded. Guarded by <see cref="SyncRoot"/>.</summary>
+    public HashSet<FileUpload> Live { get; } = [];
+
     /// <summary>Multipart uploads by id. Guarded by <see cref="SyncRoot"/>.</summary>
     public Dictionary<string, MultipartRecord> Multipart { get; } = new(StringComparer.Ordinal);
 

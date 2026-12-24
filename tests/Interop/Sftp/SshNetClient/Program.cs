@@ -206,8 +206,9 @@ Check("download resumed after a cut, over an existing longer local file", () =>
     return $"cut ({broke}); carried on from {there}";
 });
 
-// The old file on the server is longer than the new one, or shorter than the point of the cut.
-foreach ((string kind, int oldBytes, int cutAt) in new[] { ("longer", 16 * MiB, 5 * MiB), ("shorter", 2 * MiB, 6 * MiB) })
+// The old file on the server is longer than the new one, or shorter than the point of the cut. The cuts lie late enough that
+// an S3 target, which keeps whole parts of 8 MiB, has often taken one; when it has not, nothing is kept and the size is 0.
+foreach ((string kind, int oldBytes, int cutAt) in new[] { ("longer", 16 * MiB, 10 * MiB), ("shorter", 2 * MiB, 11 * MiB) })
 {
     Check($"upload resumed after a cut, over an existing {kind} file", () =>
     {
@@ -234,8 +235,15 @@ foreach ((string kind, int oldBytes, int cutAt) in new[] { ("longer", 16 * MiB, 
         long there;
         using (SftpClient client = Connect(relayPort, Password(password)))
         {
-            there = client.GetAttributes(name).Size;
-            Expect(there > 0 && there < replacement.Length, $"the server reports {there} bytes to resume from");
+            // Until the server has noticed the cut and kept what arrived, it reports the old file, and would refuse to add
+            // to it: a client asks again.
+            var patience = System.Diagnostics.Stopwatch.StartNew();
+            while ((there = client.GetAttributes(name).Size) == oldBytes && patience.Elapsed < TimeSpan.FromSeconds(30))
+            {
+                Thread.Sleep(200);
+            }
+
+            Expect(there != oldBytes && there < replacement.Length, $"the server reports {there} bytes to resume from");
             using var remote = client.Open(name, FileMode.Open, FileAccess.Write);
             using var source = File.OpenRead(Local("new-" + kind));
             remote.Seek(there, SeekOrigin.Begin);

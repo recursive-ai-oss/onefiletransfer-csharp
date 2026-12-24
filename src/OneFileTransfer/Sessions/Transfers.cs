@@ -88,6 +88,9 @@ public sealed class FileUpload : IAsyncDisposable
 
     internal TransferSession Session => _session;
 
+    // A newer upload of the same file by the same user has started since this one did.
+    internal bool Superseded { get; set; }
+
     private bool _checked;
 
     /// <summary>Appends data. A failure other than misuse means this upload can no longer complete.</summary>
@@ -286,6 +289,7 @@ public sealed class FileUpload : IAsyncDisposable
     /// <summary>Keeps the upload so that <see cref="TransferSession.ResumeUploadAsync"/> can continue it.</summary>
     /// <exception cref="OperationNotSupportedException">The store cannot keep partial uploads; dispose to discard.</exception>
     /// <exception cref="LimitExceededException">The user has too many pending uploads; the upload is discarded.</exception>
+    /// <exception cref="PathConflictException">The user has started another upload of the file since; dispose to discard.</exception>
     public async ValueTask SuspendAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -294,6 +298,11 @@ public sealed class FileUpload : IAsyncDisposable
             if (_state is not (State.Open or State.Interrupted))
             {
                 throw new InvalidOperationException("The upload has already ended.");
+            }
+
+            if (Superseded)
+            {
+                throw new PathConflictException("A newer upload of this file has started, so this one is not kept.");
             }
 
             if (_upload is not IResumableUpload resumable || _session.User.Store is not IResumableFileStore)
@@ -434,7 +443,9 @@ public sealed class FileUpload : IAsyncDisposable
             detail = "cleanup failed: " + e.GetType().Name;
         }
 
-        Finish();
+        _session.Ledger.Release(_charge);
+        _charge = 0;
+        _session.Untrack(this);
 
         // An upload that was to replace a file and ends here was refused, or dropped. Its sender may still resume it, and
         // would then add the end of the new file to the old one: the store is told, so that adding is refused. Where the
@@ -451,6 +462,7 @@ public sealed class FileUpload : IAsyncDisposable
             }
         }
 
+        Ended();
         _session.Audit(AuditAction.Upload, outcome, Path, bytes: length, detail: detail);
     }
 
@@ -459,6 +471,15 @@ public sealed class FileUpload : IAsyncDisposable
         _session.Ledger.Release(_charge);
         _charge = 0;
         _session.Untrack(this);
+        Ended();
+    }
+
+    private void Ended()
+    {
+        lock (_session.Ledger.SyncRoot)
+        {
+            _session.Ledger.Live.Remove(this);
+        }
     }
 
     private enum State

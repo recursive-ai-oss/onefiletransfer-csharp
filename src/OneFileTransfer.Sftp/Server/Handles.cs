@@ -146,6 +146,7 @@ internal sealed class WriteHandle : Handle
     private readonly SortedDictionary<long, byte[]> _ahead = [];
     private FileUpload? _upload;
     private FileTransferException? _failure;
+    private bool _cut;
     private long _required;
 
     private WriteHandle(
@@ -262,6 +263,7 @@ internal sealed class WriteHandle : Handle
             throw _failure;
         }
 
+        ThrowIfCut();
         try
         {
             if (offset < 0 || offset > long.MaxValue - data.Length)
@@ -280,7 +282,7 @@ internal sealed class WriteHandle : Handle
             }
 
             // A client that carries on a new file the server has lost all trace of: appending would drop the missing start.
-            if (_append && offset > 0 && _upload is { Length: 0 } && !KeptAreKnown)
+            if (_append && offset > 0 && _upload is { Length: 0 } && (!KeptAreKnown || _session.IsBeingUploaded(Path, except: _upload)))
             {
                 throw NothingKept();
             }
@@ -300,6 +302,14 @@ internal sealed class WriteHandle : Handle
                 Hold(offset, data);
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The channel is ending, as when the connection is lost: not a failed write. What the upload took stays in order,
+            // and AbandonAsync keeps it.
+            _cut = true;
+            Release();
+            throw;
+        }
         catch (FileTransferException e)
         {
             // The client may carry on and close the handle. That must not publish a file with a hole or a missing piece.
@@ -313,8 +323,18 @@ internal sealed class WriteHandle : Handle
         }
     }
 
+    // Nothing more goes into an upload that lost part of a write to the end of its channel, and it is not published.
+    private void ThrowIfCut()
+    {
+        if (_cut)
+        {
+            throw new TransferProtocolException("The upload was cut off.");
+        }
+    }
+
     public override async ValueTask CloseAsync(CancellationToken cancellationToken)
     {
+        ThrowIfCut();
         if (_failure is null && _ahead.Count > 0)
         {
             await FailAsync(new TransferProtocolException("The file has a gap: data before a later write never arrived.")).ConfigureAwait(false);

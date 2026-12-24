@@ -43,6 +43,9 @@ whole, after the upload that was lost, or is deleted. It applies to every user o
 killed process leaves does not say whose it was. A custom target that keeps uploads can report its own losses through
 `IResumableFileStore.HasLostUploadAsync`.
 
+The server also refuses to add to a file, on every target, while the same user has an upload of it open or suspended:
+an upload that was cut may not have been noticed yet, and the file there is still the older one.
+
 What this does not cover:
 
 - A refusal counts on every protocol: an upload over a file that the server refused (quota, file size, the pre-commit hook)
